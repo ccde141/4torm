@@ -6,6 +6,19 @@ import { normalizeMcpConfig } from './mcp-config.js';
 import type { McpServerConfig } from './mcp-types.js';
 import { mcpServersFile } from '../../services/data-paths.js';
 
+const updates = new Map<string, Promise<void>>();
+
+/** Serializes an MCP read/modify/write and its synchronous post-commit changes. */
+export async function withMcpConfigUpdate<T>(dataDir: string, update: () => Promise<T>): Promise<T> {
+  const file = path.resolve(mcpServersFile(dataDir));
+  const key = process.platform === 'win32' ? file.toLowerCase() : file;
+  const result = (updates.get(key) ?? Promise.resolve()).then(update);
+  const settled = result.then(() => {}, () => {});
+  updates.set(key, settled);
+  try { return await result; }
+  finally { if (updates.get(key) === settled) updates.delete(key); }
+}
+
 export async function readMcpConfigs(dataDir: string): Promise<McpServerConfig[]> {
   let raw: string;
   try { raw = await fs.readFile(mcpServersFile(dataDir), 'utf8'); }

@@ -20,7 +20,7 @@ export default function TidePageMain({ entities, onViewSession, onDeleteSession 
   const sessionRunning = !!entities.selectedSession && entities.tasks.some(task =>
     task.agentId === entities.selectedSession!.agentId
     && task.targetSessionId === entities.selectedSession!.id && taskRunning(task));
-  return <div style={{ flex: 1, padding: 'var(--space-4)', overflowY: 'auto' }}>
+  return <div className="tide-workspace__main" style={{ flex: 1, padding: 'var(--space-4)', overflowY: 'auto' }}>
     {entities.detailError && <p role="alert" className="agent-detail__error">{entities.detailError}</p>}
     {selection?.kind === 'session' && entities.selectedSession ? (
       <TideSessionView session={entities.selectedSession} onClose={entities.clearSelection}
@@ -34,13 +34,15 @@ export default function TidePageMain({ entities, onViewSession, onDeleteSession 
       <TideTaskDetail key={entities.selectedTask.id} task={entities.selectedTask} runs={entities.runs}
         agentName={entities.agents.find(agent => agent.id === entities.selectedTask!.agentId)?.name}
         runState={entities.runState}
-        running={taskRunning(entities.selectedTask)}
+        running={taskRunning(entities.selectedTask)
+          || entities.runState?.status === 'queued' || entities.runState?.status === 'running'}
         onViewSession={onViewSession} onDeleteSession={onDeleteSession}
         onUpdated={() => { void entities.refresh(); void entities.refreshTask().catch(() => {}); }} />
     ) : <div style={emptyCenter}>
       <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-tertiary)',
         textShadow: 'var(--text-halo)' }}>
-        {entities.selectedAgent ? t('tide.page.selectTask') : t('tide.page.selectAgent')}
+        {selection?.kind === 'task' ? (entities.detailError ? null : t('tide.detail.loading'))
+          : entities.selectedAgent ? t('tide.page.selectTask') : t('tide.page.selectAgent')}
       </span>
     </div>}
   </div>;

@@ -4,9 +4,10 @@
 
 import { buildTextureBackground, gridBackgroundUrl, getTextureDefaults, type TextureLayer } from '../utils/skin-textures';
 import { backendUrl } from '../lib/backend-client';
-import { hexToRgb, darkenColor, toRgba, onAccentColor, readJson, uploadBinary, deleteFile, fileUrl } from './skin-helpers';
+import { darkenColor, toRgba, onAccentColor, readJson, uploadBinary, deleteFile, fileUrl } from './skin-helpers';
 import { persistSkinConfig } from './skin-persistence';
-import { DEFAULT_SKIN, DEFAULT_TEXTURE, normalizeSkinConfig } from './skin-config';
+import { DEFAULT_GRID_OPACITY, DEFAULT_SKIN, DEFAULT_TEXTURE, normalizeGridOpacity, normalizeSkinConfig } from './skin-config';
+import { selectSkinBackground, type PrimarySurfaceMode } from './skin-surface';
 import type { VideoBackgroundParams } from './skin-video-config';
 import {
   CONTOUR_DEFAULTS,
@@ -25,6 +26,7 @@ export type { BackgroundType, ContourParams, WindParams, SkinBackgroundConfig, S
 export { CONTOUR_DEFAULTS, CONTOUR_RECOMMENDED, WIND_DEFAULTS, WIND_RECOMMENDED, DEFAULT_BACKGROUND, DEFAULT_BADGE };
 
 export type { TextureLayer };
+export type { PrimarySurfaceMode } from './skin-surface';
 export type TextureBlend = 'normal' | 'overlay' | 'soft-light' | 'screen' | 'multiply';
 export type TextureSize = 'cover' | 'contain' | 'repeat';
 
@@ -33,6 +35,8 @@ export interface SkinTextureConfig {
   layers: TextureLayer[];
   /** 透明度 0-1 */
   opacity: number;
+  /** 细线网格独立不透明度，0–1，缺省 0.18。 */
+  gridOpacity?: number;
   /** 模糊（px） */
   blur: number;
   /** 混合模式 */
@@ -54,8 +58,10 @@ export interface SkinTextureConfig {
 export interface SkinConfig {
   /** 主色（强调色）— 控制 --color-accent 系列 */
   primaryColor: string;
-  /** 氛围光 — 控制 --ambient-glow 系列 */
-  secondaryColor: string;
+  /** Default atmosphere rails: 0..2 multiplier; moving highlights are independent. */
+  atmosphereLineOpacity?: number;
+  /** Legacy configuration field, retained for round-trip compatibility only. */
+  secondaryColor?: string;
   /** 底纹（可选，缺省 = none） */
   texture?: SkinTextureConfig;
   /** 动态背景（可选，缺省 = none） */
@@ -89,14 +95,6 @@ function applyConfig(config: SkinConfig): void {
   // 压在强调色上的前景：按强调色亮度选深/浅，保证对比度（亮色→深字，暗色→浅字）
   root.style.setProperty('--color-on-accent', onAccentColor(primary));
 
-  const secondary = config.secondaryColor || DEFAULT_SKIN.secondaryColor;
-  const rgb = hexToRgb(secondary);
-  if (rgb) {
-    root.style.setProperty('--ambient-glow-1', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.35)`);
-  } else {
-    root.style.setProperty('--ambient-glow-1', 'rgba(59, 130, 246, 0.35)');
-  }
-
   applyTextureVars(config, root);
 }
 
@@ -106,24 +104,16 @@ function applyTextureVars(config: SkinConfig, root: HTMLElement): void {
   const sizeMode = texture.size ?? 'cover';
   const hasCustom = layers.includes('custom') && !!texture.customImage;
   const hasGrid = layers.includes('grid');
+  const gridOnly = !hasCustom && hasGrid;
 
-  const imageRepeat = sizeMode !== 'repeat' ? 'no-repeat' : 'repeat';
-  const imageSize = sizeMode !== 'repeat' ? sizeMode : 'auto';
-
-  // 单伪元素承多层背景（逗号分隔，靠前者在上）。网格恒在自定义图之上。
-  const imgList: string[] = [], repeatList: string[] = [], sizeList: string[] = [];
-  if (hasGrid) { imgList.push(gridBackgroundUrl()); repeatList.push('repeat'); sizeList.push('auto'); }
-  if (hasCustom) {
-    imgList.push(buildTextureBackground('custom', backendUrl(texture.customImage!)));
-    repeatList.push(imageRepeat); sizeList.push(imageSize);
-  }
-
-  root.style.setProperty('--texture', imgList.length ? imgList.join(', ') : 'none');
-  root.style.setProperty('--texture-repeat', repeatList.length ? repeatList.join(', ') : 'repeat');
-  root.style.setProperty('--texture-size', sizeList.length ? sizeList.join(', ') : 'auto');
-  root.style.setProperty('--texture-opacity', String(texture.opacity));
-  root.style.setProperty('--texture-blur', `${texture.blur}px`);
-  root.style.setProperty('--texture-blend', texture.blend);
+  root.style.setProperty('--skin-grid', hasGrid ? gridBackgroundUrl() : 'none');
+  root.style.setProperty('--skin-grid-opacity', String(texture.gridOpacity ?? DEFAULT_GRID_OPACITY));
+  root.style.setProperty('--texture', hasCustom ? buildTextureBackground('custom', backendUrl(texture.customImage!)) : 'none');
+  root.style.setProperty('--texture-repeat', sizeMode === 'repeat' ? 'repeat' : 'no-repeat');
+  root.style.setProperty('--texture-size', sizeMode === 'repeat' ? 'auto' : sizeMode);
+  root.style.setProperty('--texture-opacity', String(gridOnly ? DEFAULT_GRID_OPACITY : texture.opacity));
+  root.style.setProperty('--texture-blur', gridOnly ? '0px' : `${texture.blur}px`);
+  root.style.setProperty('--texture-blend', gridOnly ? 'normal' : texture.blend);
 }
 
 export async function loadSkinConfig(): Promise<SkinConfig> {
@@ -159,6 +149,10 @@ function scheduleWrite(): void {
  */
 export function saveSkinConfig(patch: Partial<SkinConfig>): SkinConfig {
   const next = { ...cached, ...patch };
+  const texture = patch.texture;
+  if (texture?.gridOpacity !== undefined) {
+    next.texture = { ...texture, gridOpacity: normalizeGridOpacity(texture.gridOpacity) };
+  }
   cached = next;
   applyConfig(next);
   scheduleWrite();
@@ -189,6 +183,11 @@ export function toggleTextureLayer(layer: TextureLayer): SkinConfig {
   return saveSkinConfig({ texture });
 }
 
+/** Choose the primary surface while retaining the saved media and grid overlay. */
+export function setPrimarySurface(mode: PrimarySurfaceMode): SkinConfig {
+  return saveSkinConfig({ texture: selectSkinBackground(cached.texture, mode) });
+}
+
 /** 上传自定义图片（File → data URL → 持久化 + 自动切到 custom 类型） */
 const TEXTURE_EXT: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
@@ -196,49 +195,65 @@ const TEXTURE_EXT: Record<string, string> = {
   'image/avif': 'avif',
 };
 
+function isUploadedTexturePath(path?: string): path is string {
+  return path !== undefined && path !== DEFAULT_TEXTURE.customPath
+    && /^skin-textures\/custom-\d+\.(?:png|jpg|gif|webp|svg|bmp|avif)$/.test(path);
+}
+
 export async function uploadCustomTexture(file: File): Promise<SkinConfig> {
   const ext = TEXTURE_EXT[file.type] ?? 'png';
   const version = Date.now();
   const storePath = `skin-textures/custom-${version}.${ext}`;
 
-  // 先删旧的用户文件；随包提供的默认图必须保留。
-  const prev = cached.texture;
-  if (prev?.customPath && prev.customPath !== DEFAULT_TEXTURE.customPath) {
-    await deleteFile(prev.customPath);
-  }
-
+  const previous = cached.texture ?? DEFAULT_TEXTURE;
   await uploadBinary(storePath, file);
-
+  const current = cached.texture ?? DEFAULT_TEXTURE;
+  if (current.customImage !== previous.customImage || current.customPath !== previous.customPath) {
+    if (current.customPath !== storePath) await deleteFile(storePath);
+    return getSkinConfig();
+  }
   const defaults = getTextureDefaults('custom');
-  const hadCustom = !!prev?.layers?.includes('custom');
-  const layers = prev?.layers?.includes('custom') ? prev.layers : [...(prev?.layers ?? []), 'custom' as TextureLayer];
-  const texture: SkinTextureConfig = {
-    layers,
-    opacity: hadCustom && typeof prev?.opacity === 'number' ? prev.opacity : defaults.opacity,
-    blur: prev?.blur ?? defaults.blur,
-    blend: (prev?.blend ?? defaults.blend) as TextureBlend,
-    size: prev?.size ?? 'cover',
+  const texture: SkinTextureConfig = { ...current,
+    // A selection made during upload takes priority. Keep the completed image available for later.
+    layers: current.layers.includes('custom') || current.layers !== previous.layers
+      ? current.layers : [...current.layers, 'custom'],
+    opacity: current.customImage ? current.opacity : defaults.opacity,
     customImage: fileUrl(storePath, version),
     customPath: storePath,
   };
-  return saveSkinConfig({ texture });
+  const next = saveSkinConfig({ texture });
+  const oldPath = current.customPath;
+  if (isUploadedTexturePath(oldPath) && oldPath !== storePath) {
+    // Retire the previous file only after the replacement reference is durable.
+    void persistSkinConfig(next).then(() => deleteFile(oldPath), () => {});
+  }
+  return next;
 }
 
-/** 清除自定义图片 + 退回 none（同时删除存储文件） */
-export function clearCustomTexture(): SkinConfig {
+/** Detach the wallpaper before reclaiming its uploaded file. */
+export async function clearCustomTexture(): Promise<SkinConfig> {
   const current = cached.texture ?? DEFAULT_TEXTURE;
-  if (current.customPath && current.customPath !== DEFAULT_TEXTURE.customPath) {
-    void deleteFile(current.customPath);
-  }
-  // 只移除自定义图层，网格若开着则保留
-  return saveSkinConfig({
+  const next = saveSkinConfig({
     texture: {
       ...current,
-      layers: current.layers.filter(l => l !== 'custom'),
       customImage: undefined,
       customPath: undefined,
     },
   });
+  if (writeTimer) clearTimeout(writeTimer);
+  writeTimer = null;
+  try {
+    await persistSkinConfig(next);
+  } catch (error) {
+    const latest = cached.texture;
+    if (latest && !latest.customImage && !latest.customPath) {
+      patchTexture({ customImage: current.customImage, customPath: current.customPath });
+    }
+    throw error;
+  }
+  if (isUploadedTexturePath(current.customPath)
+    && cached.texture?.customPath !== current.customPath) await deleteFile(current.customPath);
+  return getSkinConfig();
 }
 
 /** 微调底纹参数（保持类型不变） */

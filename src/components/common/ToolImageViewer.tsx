@@ -20,7 +20,7 @@ export default function ToolImageViewer({ source, name, onClose, owner }: {
     const element = owner?.current;
     if (element) return observePreviewVisibility(element, () => {}, { onHidden: finish });
   }, [owner, finish]);
-  const content = <dialog ref={dialog} className="tool-image-viewer" tabIndex={-1}
+  const content = <dialog ref={dialog} className="tool-image-viewer glass-panel-backing" tabIndex={-1}
     data-phase={closing ? 'closing' : 'open'} aria-label={t('chat.images.open', { name })}
     onCancel={event => { event.preventDefault(); event.stopPropagation(); close(); }}
     onClose={() => { if (dialog.current && !dialog.current.open) finish(); }}

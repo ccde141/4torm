@@ -42,13 +42,48 @@ test('信风工作流定义的读写只经过中心接口', async t => {
 
   const profile = { id: 'p-1', name: '持续检查', cadence: { kind: 'relative', gapSec: 30 },
     overlap: 'skip', lapBound: null, carryOver: 'accumulate' };
+  const empty = await invoke(app, 'readWorkflowProfileCatalog', { workflowId: 'wf-1' });
+  assert.equal(empty.statusCode, 200);
+  assert.deepEqual(empty.json().profiles, []);
   assert.equal((await invoke(app, 'saveWorkflowProfiles', {
     workflowId: 'wf-1', profiles: [profile],
-  })).statusCode, 200);
+  })).statusCode, 400);
+  const created = await invoke(app, 'saveWorkflowProfiles', {
+    workflowId: 'wf-1', profiles: [profile], expectedRevision: empty.json().revision,
+  });
+  assert.equal(created.statusCode, 200);
   assert.deepEqual((await invoke(app, 'loadWorkflowProfiles', { workflowId: 'wf-1' })).json(), [profile]);
-  assert.deepEqual((await invoke(app, 'deleteWorkflowProfile', {
+  assert.equal((await invoke(app, 'deleteWorkflowProfile', {
     workflowId: 'wf-1', profileId: 'p-1',
-  })).json(), { deleted: true, profileId: 'p-1' });
+  })).statusCode, 400);
+
+  const agentProfile = { ...profile, id: 'p-2', name: 'Agent 新档案' };
+  await router.invoke({ feature: 'tradewind', method: 'saveWorkflowProfile',
+    input: { workflowId: 'wf-1', profile: agentProfile, expectedRevision: created.json().revision } }, {
+    actor: { type: 'agent', id: 'coordinator', actingAs: 'human' }, audience: 'agent',
+    enabledFeatures: new Set(['tradewind']), permissions: new Set(['design']), requestId: 'profile-cas',
+  });
+  const staleSave = await invoke(app, 'saveWorkflowProfiles', {
+    workflowId: 'wf-1', profiles: [{ ...profile, name: '旧页面覆盖' }], expectedRevision: created.json().revision,
+  });
+  const staleDelete = await invoke(app, 'deleteWorkflowProfile', {
+    workflowId: 'wf-1', profileId: 'p-1', expectedRevision: created.json().revision,
+  });
+  for (const result of [staleSave, staleDelete]) {
+    assert.equal(result.statusCode, 409);
+    assert.equal(result.json().errorCode, 'TRADEWIND_PROFILES_CONFLICT');
+  }
+  const latest = await invoke(app, 'readWorkflowProfileCatalog', { workflowId: 'wf-1' });
+  assert.deepEqual(latest.json().profiles, [profile, agentProfile]);
+  const removed = await invoke(app, 'deleteWorkflowProfile', {
+    workflowId: 'wf-1', profileId: 'p-1', expectedRevision: latest.json().revision,
+  });
+  assert.equal(removed.statusCode, 200);
+  assert.equal(removed.json().deleted, true);
+  assert.equal(removed.json().profileId, 'p-1');
+  const afterDelete = await invoke(app, 'readWorkflowProfileCatalog', { workflowId: 'wf-1' });
+  assert.deepEqual(afterDelete.json().profiles, [agentProfile]);
+  assert.equal(removed.json().revision, afterDelete.json().revision);
 
   assert.equal((await app.inject({ method: 'POST', url: '/api/tradewind/workflow/save',
     payload: { workflowId: 'wf-old', name: '旧入口', graph } })).statusCode, 404);

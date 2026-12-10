@@ -3,7 +3,7 @@ layout: home
 
 hero:
   name: "4torm"
-  text: "Multi-Agent Collaboration Platform"
+  text: "Multi-Agent Collaboration Workbench"
   tagline: Keep AI agents around like long-term team members, ready to collaborate when needed
   image:
     src: /favicon.svg
@@ -22,30 +22,32 @@ hero:
 features:
   - icon: 🌬️
     title: Monsoon · Chat
-    details: Hold ongoing conversations with one agent, use tools, organize a team, or arrange and follow collaboration across workspaces
+    details: Hold ongoing conversations with one agent, steer mid-turn, organize an agent team in place, or delegate work across workspaces and collect results
     link: /en/modes/chat
     linkText: Read the guide
   - icon: 🌀
     title: Convection · Meeting Rooms
-    details: Let several agents discuss one topic in turn, with private advice from a meeting assistant
+    details: Run ordered single- or multi-round discussions while a private meeting assistant watches the room and advises you on the side
     link: /en/modes/convection
     linkText: Read the guide
   - icon: 🏢
     title: Cyclone · Workshops
-    details: Organize permanent seats in a visual collaboration structure, with private conversations and group rooms as needed
+    details: Arrange persistent seats and contact links on a collaboration graph so each seat steadily delivers value and internalizes experience—through private chats, group rooms, bulletins, and dispatches
     link: /en/modes/cyclone
     linkText: Read the guide
   - icon: 🔀
     title: Tradewind · Workflows
-    details: Arrange nodes on a visual canvas and pass tasks and results along connected paths
+    details: Compose strict dependency graphs or conditional handoff routes with human checkpoints and meeting nodes, letting envelopes converge or loop back for revision
     link: /en/modes/tradewind
     linkText: Read the guide
   - icon: 🌊
     title: Tide · Automation
-    details: Wake agents on a schedule for recurring checks, organization, reporting, and other work
+    details: Wake existing agents on intervals or daily schedules in rolling sessions or a designated Monsoon thread, with optional self-continuation from the last run
     link: /en/modes/tide
     linkText: Read the guide
   - icon: 🧩
     title: Tools · Skills · MCP
-    details: Extend agents with local tools, specialized skills, and external services
+    details: "The capability base across all five workspaces: local tools for execution, SKILL.md for reusable methods, and MCP for external services"
+    link: /en/extend/tools
+    linkText: Extensions
 ---

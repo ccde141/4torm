@@ -3,7 +3,7 @@ import type {
   FeatureOperationHandler,
   FeatureRecordHandler,
 } from '../../../engine/collaboration/contracts.js';
-import { ConvectionSessionCatalog } from '../application/session-catalog.js';
+import { ConvectionSessionCatalog, convectionRunProbe } from '../application/session-catalog.js';
 import type { ConvectionRuntimeSource } from '../domain/session-snapshot.js';
 import type { ConvectionCommands } from '../application/round-commands.js';
 import { convectionControlHandlers, convectionControlManifests } from './control-methods.js';
@@ -39,7 +39,7 @@ export function createConvectionModule(dependencies: {
   const catalog = new ConvectionSessionCatalog(dependencies.source);
   const methods = [
     ...convectionReadManifests(),
-    ...convectionControlManifests(), ...convectionSessionManifests(),
+    ...convectionControlManifests(Boolean(dependencies.rounds)), ...convectionSessionManifests(),
     ...(dependencies.discussions ? convectionDiscussionManifests() : []),
     ...(dependencies.rounds ? convectionRoundManifests() : []),
     ...(dependencies.workspace ? [convectionWorkspaceManifest()] : []),
@@ -66,8 +66,8 @@ export function createConvectionModule(dependencies: {
       },
     },
     handlers: {
-      ...convectionReadHandlers(dependencies.sessions),
-      ...convectionControlHandlers(dependencies.commands),
+      ...convectionReadHandlers(dependencies.sessions, dependencies.rounds),
+      ...convectionControlHandlers(dependencies.commands, dependencies.rounds),
       ...convectionSessionHandlers(dependencies.sessions),
       ...(dependencies.discussions
         ? convectionDiscussionHandlers(dependencies.discussions) : {}),
@@ -84,13 +84,11 @@ export function createConvectionModule(dependencies: {
     observation: { query: (context, query) => catalog.observe(query, context.audience) },
     operations: dependencies.operations ?? snapshotOperationHandler(async () => (
       await dependencies.source.snapshots()).flatMap(session => {
-      const run = session.activeRound ?? session.lastRound;
-      if (!run) return [];
+      const run = session.activeRound;
+      if (!run) return session.lastRound ? [convectionRunProbe(session.lastRound, session.title, session.pausedRunId)] : [];
       return [{
         operationId: session.sessionId, runId: run.runId, title: session.title,
-        status: session.activeRound ? 'running' : session.lastRound!.status,
-        phase: run.round, updatedAt: session.activeRound?.startedAt ?? session.lastRound!.updatedAt,
-        ...(session.lastRound?.error ? { errorMessage: session.lastRound.error } : {}),
+        status: 'running' as const, phase: run.round, updatedAt: run.startedAt,
       }];
     })),
     ...(dependencies.records ? { records: dependencies.records } : {}),

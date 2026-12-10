@@ -47,6 +47,33 @@ export function registerMonsoonSessions(
     } catch (error) { return sendError(reply, error); }
   });
 
+  const actions = [
+    ['PATCH', 'tier', 'setSessionTier'],
+    ['POST', 'open', 'openSession'],
+    ['POST', 'branch', 'branchSession'],
+  ] as const;
+  for (const [method, suffix, command] of actions) {
+    app.route({ method, url: `/sessions/:agentId/:sessionId/${suffix}`, handler: async (request, reply) => {
+      try {
+        const identity = identifiers(request.params, ['agentId', 'sessionId']);
+        const body = request.body ?? {};
+        if (!record(body)) throw new Error('会话参数无效');
+        const result = await invoke(router, command, { ...body, ...identity }, request);
+        if (!result) return reply.status(404).send({ error: '会话不存在' });
+        return reply.status(command === 'branchSession' ? 201 : 200).send(result);
+      } catch (error) { return sendError(reply, error); }
+    } });
+  }
+
+  app.patch('/sessions/:agentId/:sessionId/collaboration', async (request, reply) => {
+    try {
+      const identity = identifiers(request.params, ['agentId', 'sessionId']);
+      if (!record(request.body)) throw new Error('季风协作模式无效');
+      const result = await invoke(router, 'setCollaborationMode', { ...request.body, ...identity }, request);
+      return result ? reply.send(result) : reply.status(404).send({ error: '会话不存在' });
+    } catch (error) { return sendError(reply, error); }
+  });
+
   app.put('/sessions/:agentId/:sessionId', async (request, reply) => {
     try {
       const { agentId, sessionId } = identifiers(request.params, ['agentId', 'sessionId']);

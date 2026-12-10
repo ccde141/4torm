@@ -1,0 +1,58 @@
+.chat__message--tool .chat__bubble.delegate-card {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur));
+}
+.chat__bubble .delegate-card__text {
+  max-height: 200px;
+  margin: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  white-space: pre-wrap;
+  font: var(--text-xs) var(--font-mono);
+}
+.chat__bubble .delegate-card__text--result { max-height: 300px; }
+
+.team-tool-card .monsoon-dispatch-fields dt { display: none; }
+.monsoon-transcript .team-tool-card {
+  border-color: var(--monsoon-agent-border);
+  border-inline-start-color: var(--monsoon-agent-line-color);
+  background: var(--glass-panel-surface);
+}
+.monsoon-transcript .monsoon-turn__worklog .team-tool-card { background: rgb(255 255 255 / .025); }
+
+/* One ink surface holds the whole receipt, with a hairline between its fields. */
+.monsoon-workspace :is(.monsoon-dispatch-fields, pre.monsoon-dispatch-output) {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--monsoon-code-border);
+  border-radius: var(--radius-sm);
+  background: var(--monsoon-code-surface);
+  color: var(--monsoon-code-ink);
+  text-shadow: none;
+}
+.monsoon-workspace .monsoon-dispatch-fields dt {
+  display: block;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--glass-text-secondary);
+}
+.monsoon-workspace .monsoon-dispatch-fields dd { margin: var(--space-1) 0 0; }
+.monsoon-workspace .monsoon-dispatch-fields dd + dt {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--monsoon-code-border);
+}
+.monsoon-workspace .monsoon-dispatch-fields pre {
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  background: transparent;
+}
+.monsoon-workspace :is(.monsoon-dispatch-fields pre, pre.monsoon-dispatch-output) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: var(--text-xs)/1.55 var(--font-mono);
+}

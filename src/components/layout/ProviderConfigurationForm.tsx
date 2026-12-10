@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { updateProvider, type ProviderEntry } from '../../llm';
 import {
   configurationPatch,
@@ -13,6 +13,7 @@ import type {
   ProviderConfigurationValue,
 } from '../../llm/provider-catalog';
 import { useLocale } from '../../i18n/LocaleContext';
+import { GlassOptionPicker } from '../common/GlassOptionPicker';
 
 export function ProviderConfigurationForm({ provider, configuration, onRefresh }: {
   provider: ProviderEntry;
@@ -43,41 +44,47 @@ function ConfigurationField({ provider, configuration, field, value, language, o
   onRefresh: () => void;
 }) {
   const { t } = useLocale();
+  const id = useId();
   const [draft, setDraft] = useState(value === null || value === undefined ? '' : String(value));
   const [error, setError] = useState('');
-  const save = async () => {
-    const parsed = parseConfigurationInput(draft, field, language);
+  const [saving, setSaving] = useState(false);
+  const save = async (input: string) => {
+    if (saving) return;
+    const parsed = parseConfigurationInput(input, field, language);
     if ('error' in parsed) return setError(parsed.error);
     const patch = configurationPatch(provider, field.path, parsed.value);
     const candidate = { ...provider, ...patch };
     const constraintError = validateConfigurationConstraints(candidate, configuration, language);
     if (constraintError) return setError(constraintError);
+    setSaving(true);
     try {
       await updateProvider(provider.id, patch as Partial<ProviderEntry>);
+      if (field.kind === 'select') setDraft(input);
       setError('');
       onRefresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('model.provider.configurationSaveFailed'));
-    }
+    } finally { setSaving(false); }
   };
-  return <label style={fieldStyle}>
-    <span style={fieldTitleStyle}>{field.label[language]}</span>
+  const label = field.label[language];
+  return <div style={fieldStyle}>
+    {field.kind === 'select' ? <span style={fieldTitleStyle}>{label}</span>
+      : <label style={fieldTitleStyle} htmlFor={id}>{label}</label>}
     {field.kind === 'select'
-      ? <select value={draft} onChange={event => { setDraft(event.target.value); setError(''); }}
-          onBlur={save} aria-invalid={Boolean(error)}
-          style={{ ...inputStyle, borderColor: error ? '#f87171' : undefined }}>
-          {field.nullable && <option value="">{t('model.provider.inheritServer')}</option>}
-          {field.options.map(option => <option key={option.value} value={option.value}>{option.label[language]}</option>)}
-        </select>
-      : <input type="number" inputMode="decimal" value={draft}
+      ? <GlassOptionPicker label={label} value={draft} disabled={saving} invalid={Boolean(error)}
+          options={[
+            ...(field.nullable ? [{ value: '', label: t('model.provider.inheritServer') }] : []),
+            ...field.options.map(option => ({ value: option.value, label: option.label[language] })),
+          ]} onChange={selection => void save(selection)} />
+      : <input id={id} type="number" inputMode="decimal" value={draft}
           min={field.min} max={field.max} step={field.kind === 'integer' ? 1 : field.step ?? 'any'}
           placeholder={field.nullable ? t('model.provider.inheritServer') : undefined}
           onChange={event => { setDraft(event.target.value); setError(''); }}
-          onBlur={save} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+          onBlur={() => void save(draft)} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
           aria-invalid={Boolean(error)} style={{ ...inputStyle, borderColor: error ? '#f87171' : undefined }} />}
     <span style={descriptionStyle}>{field.description[language]}</span>
     {error && <span role="alert" style={errorStyle}>{error}</span>}
-  </label>;
+  </div>;
 }
 
 const panelStyle: React.CSSProperties = { paddingTop: 'var(--space-3)', background: 'transparent', borderTop: '1px solid var(--border-color)' };

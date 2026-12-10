@@ -7,13 +7,21 @@ export class WorkflowLoadGate {
   isCurrent(sequence: number): boolean { return sequence === this.sequence; }
   pendingRun(): Promise<boolean> | null { return this.activeRun; }
 
-  run<T>(read: () => Promise<T>, apply: (value: T) => void): Promise<boolean> {
+  run<T>(read: () => Promise<T>, apply: (value: T) => void,
+    present?: (commit: () => boolean, value: T) => Promise<void>): Promise<boolean> {
     const sequence = this.next();
     const operation = (async () => {
       const value = await read();
       if (!this.isCurrent(sequence)) return false;
-      apply(value);
-      return true;
+      if (!present) { apply(value); return true; }
+      let committed = false;
+      await present(() => {
+        if (committed || !this.isCurrent(sequence)) return false;
+        apply(value);
+        committed = true;
+        return true;
+      }, value);
+      return committed;
     })();
     const tracked = operation.then(
       value => { if (this.activeRun === tracked) this.activeRun = null; return value; },

@@ -1,0 +1,137 @@
+:root {
+  --work-hover-time: 80ms;
+  --work-press-time: 0ms;
+  --work-enter-time: var(--motion-panel-duration);
+  --work-exit-time: var(--motion-panel-exit);
+  --work-ease: var(--ease-emphasized);
+  --work-control-transition: translate var(--work-hover-time) var(--work-ease), border-color var(--work-hover-time) var(--work-ease),
+    color var(--work-hover-time) var(--work-ease), background-color var(--work-hover-time) var(--work-ease), box-shadow var(--work-hover-time) var(--work-ease);
+  --work-frame-radius: 14px;
+  --work-idle-lamp: #d8e1ec;
+  --work-idle-edge: rgb(198 214 232 / 0.13);
+  --work-working-lamp: #7cc4ff;
+  --work-working-edge: rgb(86 154 224 / 0.42);
+  --work-success-lamp: #7ce6aa;
+  --work-success-edge: rgb(64 168 114 / 0.40);
+  --work-attention-lamp: #d2adff;
+  --work-attention-edge: rgb(146 106 198 / 0.42);
+  --work-error-lamp: #ff9494;
+  --work-error-edge: rgb(196 86 96 / 0.46);
+}
+[data-work-tone="working"], [data-indicator="working"] { --work-lamp: var(--work-working-lamp); --work-edge: var(--work-working-edge); }
+[data-work-tone="success"], [data-work-tone="ready"], [data-indicator="unread"] { --work-lamp: var(--work-success-lamp); --work-edge: var(--work-success-edge); }
+[data-work-tone="attention"], [data-indicator="attention"] { --work-lamp: var(--work-attention-lamp); --work-edge: var(--work-attention-edge); }
+[data-work-tone="error"], [data-indicator="error"] { --work-lamp: var(--work-error-lamp); --work-edge: var(--work-error-edge); }
+[data-work-tone="idle"], [data-indicator="idle"] { --work-lamp: var(--work-idle-lamp); --work-edge: var(--work-idle-edge); }
+.work-group-status-icon { flex: none; color: var(--work-lamp, var(--work-idle-lamp)); }
+@keyframes work-group-status-breathe {
+  0%, 100% { opacity: .78; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .work-group-status-icon { transition: color 180ms var(--work-ease); }
+  [data-work-tone="working"] .work-group-status-icon {
+    animation: work-group-status-breathe var(--motion-loop-duration) var(--motion-loop-ease) infinite;
+  }
+}
+.work-surface, .work-tile {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--work-radius, var(--work-frame-radius));
+  background: var(--glass-panel-surface);
+  box-shadow: var(--glass-panel-edge), var(--work-shadow, 0 6px 22px rgb(3 6 12 / 0.18));
+  -webkit-backdrop-filter: var(--glass-panel-filter);
+  backdrop-filter: var(--glass-panel-filter);
+  color: var(--color-text-primary);
+}
+.work-tile {
+  --work-cut: 6px;
+  --work-inlay: transparent var(--work-cut), transparent calc(var(--work-cut) + 0.5px);
+  --work-stroke: var(--work-edge, var(--glass-border));
+  --work-tile-fill: linear-gradient(135deg, var(--work-inlay)) padding-box,
+    linear-gradient(315deg, var(--work-inlay)) padding-box,
+    linear-gradient(115deg, var(--work-sheen, transparent), transparent 62%), var(--glass-panel-surface);
+  border-color: var(--work-stroke);
+  background: var(--work-tile-fill);
+}
+.work-tile[data-indicator]:not([data-indicator="idle"]) {
+  --work-inlay: var(--work-lamp) calc(var(--work-cut) * 0.6), transparent calc(var(--work-cut) + 0.5px);
+}
+.work-tile:is([aria-pressed="true"],[aria-current="true"],[aria-selected="true"]) {
+  --work-sheen: rgb(225 236 250 / 0.085);
+  --work-stroke: color-mix(in srgb, var(--work-edge, var(--glass-border-hover)) 60%, var(--work-lamp, var(--color-accent)));
+}
+.work-control {
+  transition: var(--work-control-transition);
+}
+/* Apply to a positioned shell. Its children can sample the glass while its scroll area moves independently. */
+:where(.glass-panel-backing) {
+  --panel-backing-surface: var(--glass-panel-surface);
+  --panel-backing-filter: var(--glass-panel-filter);
+}
+.glass-primary-rail {
+  --panel-backing-surface: var(--glass-primary-rail-surface);
+  --panel-backing-filter: var(--glass-primary-rail-filter);
+  box-shadow: var(--glass-panel-edge);
+}
+.glass-secondary-rail {
+  --panel-backing-surface: var(--glass-secondary-rail-surface);
+  --panel-backing-filter: var(--glass-secondary-rail-filter);
+  --pill-accent: var(--rail-mark);
+  text-shadow: var(--glass-small-text-shadow);
+  -webkit-text-stroke: var(--glass-reading-text-stroke);
+  paint-order: stroke fill;
+}
+.glass-secondary-rail :is(button, input) {
+  text-shadow: inherit;
+}
+.glass-secondary-rail :is(.work-tile, .ui-pill, .ui-btn, .ui-portal-btn) {
+  --glass-panel-surface: var(--glass-rail-item-surface);
+  --ui-control-filter: var(--glass-rail-item-filter);
+}
+.glass-secondary-rail .icon-add-btn {
+  background: var(--glass-rail-item-surface);
+  -webkit-backdrop-filter: var(--glass-rail-item-filter);
+  backdrop-filter: var(--glass-rail-item-filter);
+}
+:where(.glass-chat-panel) {
+  --panel-backing-surface: var(--chat-panel-surface, var(--glass-bg-strong));
+  --panel-backing-filter: var(--chat-panel-filter, blur(var(--chat-panel-blur, var(--glass-blur))));
+}
+.glass-panel-backing, .glass-chat-panel, .secondary-panel {
+  isolation: isolate;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.glass-panel-backing::before, .glass-chat-panel::before, .secondary-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--panel-backing-surface);
+  -webkit-backdrop-filter: var(--panel-backing-filter);
+  backdrop-filter: var(--panel-backing-filter);
+}
+/* The title bar and the tall rail share one screen-aligned tint gradient. */
+.glass-primary-rail::before { background-attachment: fixed; }
+@media (hover: hover) and (pointer: fine) {
+  .work-control:hover:not(:disabled):not([aria-disabled="true"]) {
+    translate: 0 -1px;
+    --work-sheen: rgb(225 236 250 / 0.055);
+  }
+}
+.work-control:active:not(:disabled):not([aria-disabled="true"]) {
+  translate: 0 0.5px;
+  transition-duration: var(--work-press-time);
+}
+.work-control:focus-visible {
+  outline: 2px solid var(--work-lamp, var(--color-accent));
+  outline-offset: -2px;
+}
+@keyframes work-panel-out { from { transform: translateY(0); opacity: 1; } to { transform: translateY(4px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  :root { --work-hover-time: 0ms; --work-press-time: 0ms; --work-enter-time: 0ms; --work-exit-time: 0ms; }
+  .work-control, .work-control:hover, .work-control:active { translate: none !important; }
+}

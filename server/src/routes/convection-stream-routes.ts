@@ -3,7 +3,7 @@ import type { ConvectionRoundKind } from '../modules/convection/public.js';
 import type { PreparedConvectionRound } from '../modules/convection/public.js';
 import { endSSE, initSSE, pushSSE, pushSSEError, startHeartbeat } from '../utils/sse.js';
 import { humanContext } from './collaboration-context.js';
-import { routeText } from './convection-route-input.js';
+import { routeRecord, routeText } from './convection-route-input.js';
 import type { ConvectionRouteOptions } from './convection-route-types.js';
 
 export async function registerConvectionStreamRoutes(
@@ -25,9 +25,9 @@ async function streamRound(
   roundKind: ConvectionRoundKind,
 ): Promise<void> {
   const sessionId = routeText(request.params, 'sessionId') as string;
-  const message = routeText(request.body, 'message') as string;
+  const body = routeRecord(request.body);
   const prepared = await options.router.prepareTransport('convection', 'discussionRound', {
-    sessionId, round: roundKind, message,
+    ...body, sessionId, round: roundKind,
   }, humanContext(request)) as PreparedConvectionRound;
   let stopHeartbeat: () => void = () => undefined;
   let failure: unknown;

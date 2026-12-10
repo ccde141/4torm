@@ -58,6 +58,19 @@ function answeredAsk(message: DisplayMessage | null): Extract<DisplayBlock, { ki
   return block?.kind === 'ask' ? block : undefined;
 }
 
+export function answeredSeatQuestionIndex(history: DisplayMessage[], optimistic: DisplayMessage | null): number {
+  const answer = answeredAsk(optimistic);
+  if (!answer) return -1;
+  const matching = (message: DisplayMessage) => message.blocks?.some(block => block.kind === 'ask'
+    && block.question === answer.question && (!block.answered || block.reply === answer.reply));
+  const referenced = optimistic?.replyToQuestionMessageId;
+  const original = referenced ? history.findIndex(message => message.id === referenced && matching(message)) : -1;
+  if (original >= 0) return original;
+  const settled = history.findLastIndex(message => message.blocks?.some(block => block.kind === 'ask'
+    && block.question === answer.question && block.answered && block.reply === answer.reply));
+  return settled >= 0 ? settled : history.findLastIndex(matching);
+}
+
 export function buildSeatDisplayHistory(
   history: DisplayMessage[],
   optimistic: DisplayMessage | null,
@@ -74,9 +87,7 @@ export function buildSeatDisplayHistory(
   // 此时一次迟到的 status reload 可能已经把“已回答 Ask”放进 history，
   // runner 中又仍保留同一条乐观回答。无论历史卡尚未回答还是已经回答，
   // 同一个问题的最新卡片都应由 runner 的即时状态接管，不能再追加第二张。
-  const askIndex = withoutOptimistic.findLastIndex(message => message.blocks?.some(block => (
-    block.kind === 'ask' && block.question === answer.question
-  )));
+  const askIndex = answeredSeatQuestionIndex(withoutOptimistic, optimistic);
   if (askIndex < 0) return [...withoutOptimistic, optimistic];
   return withoutOptimistic.map((message, index) => index === askIndex ? {
     ...message,

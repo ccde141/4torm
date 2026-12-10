@@ -1,6 +1,6 @@
 import { frameworkError } from '../shared/framework-error.js';
 import {
-  COLLABORATION_FEATURES,
+  COLLABORATION_FEATURES, isCollaborationFeatureId,
   type AgentToolDefinition, type CollaborationContext, type CollaborationFeature,
 } from './contracts.js';
 import type { CollaborationRouter } from './router.js';
@@ -78,9 +78,8 @@ function exactKeys(value: Record<string, unknown>, keys: string[]): void {
 }
 
 function parseFeature(value: unknown): CollaborationFeature {
-  if (typeof value !== 'string'
-    || !(COLLABORATION_FEATURES as readonly string[]).includes(value)) throw invalid();
-  return value as CollaborationFeature;
+  if (!isCollaborationFeatureId(value)) throw invalid();
+  return value;
 }
 
 function identifier(value: unknown): string {

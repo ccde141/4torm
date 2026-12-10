@@ -12,7 +12,9 @@ import { recoverTideCompaction } from './compaction-recovery.js';
 import { advanceTideUsage } from '../domain/token-usage.js';
 import { recordModelRequest, type ModelRequestUsage } from '../../../engine/shared/model-request-usage.js';
 import type { TideChangeFeed } from '../application/change-feed.js';
+import type { SeasonSessionPort } from '../sessions/season-session-port.js';
 import { staleState, corruptState, runtimeIoError } from './run-state-errors.js';
+import { parseTideRunRecord, type TideRunRecord } from '../domain/run.js';
 import {
   parseTideRunState,
   type TideRunState,
@@ -33,6 +35,8 @@ export interface TideRunStateRepository {
   recordCompactionProgress(taskId: string, runId: string, event: CompactionProgress,
     sessionId?: string, sourceRevision?: number): Promise<TideRunState>;
   acknowledgeCompactionNotice(taskId: string): Promise<void>;
+  savePendingOutcome(taskId: string, runId: string, outcome: TideRunRecord): Promise<TideRunState>;
+  clearPendingOutcome(taskId: string, runId: string): Promise<TideRunState>;
   finish(
     taskId: string,
     runId: string,
@@ -47,7 +51,8 @@ export class FileTideRunStateRepository implements TideRunStateRepository {
   private readonly notifier = new OperationNotifier();
   private readonly writes = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly dataDir: string, private readonly changes?: TideChangeFeed) {}
+  constructor(private readonly dataDir: string, private readonly changes?: TideChangeFeed,
+    private readonly seasonSessions?: Pick<SeasonSessionPort, 'read'>) {}
 
   create(taskId: string, trigger: TideRunTrigger, agentId?: string, acknowledgeNotice = false): Promise<TideRunState> {
     return this.serial(taskId, async () => {
@@ -167,8 +172,9 @@ export class FileTideRunStateRepository implements TideRunStateRepository {
     error?: { code: string; message: string },
   ): Promise<TideRunState> {
     const current = await this.getRun(taskId, runId);
-    const settled = current && await recoverTideCompaction(this.dataDir, current, new Date().toISOString());
+    const settled = current && await recoverTideCompaction(this.dataDir, current, new Date().toISOString(), this.seasonSessions);
     return this.update(taskId, runId, state => {
+      if (state.status === 'completed' || state.status === 'failed' || state.status === 'aborted') return state;
       const now = new Date().toISOString();
       const finished: TideRunState = { ...state, status, updatedAt: now, finishedAt: now };
       if (state.compaction?.type === 'compact-start' && settled?.compaction?.id === state.compaction.id) {
@@ -182,13 +188,28 @@ export class FileTideRunStateRepository implements TideRunStateRepository {
     });
   }
 
+  savePendingOutcome(taskId: string, runId: string, outcome: TideRunRecord): Promise<TideRunState> {
+    const pendingOutcome = parseTideRunRecord(outcome);
+    if (pendingOutcome.taskId !== taskId || pendingOutcome.runId !== runId) throw staleState(taskId, runId);
+    return this.update(taskId, runId, state => ({ ...state, pendingOutcome }));
+  }
+
+  clearPendingOutcome(taskId: string, runId: string): Promise<TideRunState> {
+    return this.update(taskId, runId, state => {
+      if (!state.pendingOutcome) return state;
+      const next = { ...state };
+      delete next.pendingOutcome;
+      return next;
+    });
+  }
+
   async recoverCrashed(): Promise<number> {
     let recovered = 0;
     for (const file of await this.files()) {
       const state = await this.readFile(file);
       if (state.status !== 'queued' && state.status !== 'running') continue;
       const now = new Date().toISOString();
-      const recoveredState = await recoverTideCompaction(this.dataDir, state, now);
+      const recoveredState = await recoverTideCompaction(this.dataDir, state, now, this.seasonSessions);
       await this.writeAt(file, { ...recoveredState, status: 'crashed', updatedAt: now, finishedAt: now });
       this.notifier.publish({ operationId: state.taskId, runId: state.runId });
       this.changes?.publish({ scope: 'run', taskId: state.taskId,
@@ -216,6 +237,7 @@ export class FileTideRunStateRepository implements TideRunStateRepository {
     if (!current || current.runId !== runId) throw staleState(taskId, runId);
     const updated = change(current);
     const file = (await this.taskFiles(taskId))[0] ?? this.legacyFile(taskId);
+    if (current === updated) return structuredClone(updated);
     await this.writeAt(file, updated);
     this.notifier.publish({ operationId: taskId, runId });
     this.changes?.publish({ scope: 'run', taskId, runId, agentId: updated.agentId });

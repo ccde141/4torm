@@ -95,8 +95,8 @@ const Header = memo(function Header({ title, subtitle, onNavigate }: HeaderProps
   }, [invalidateSearch]);
 
   return (
-    <header className="header">
-      <div>
+    <header className="header glass-panel-backing glass-primary-rail">
+      <div className="header__page-heading" key={title}>
         <h1 className="header__title">{title}</h1>
         {subtitle && <p className="header__subtitle">{subtitle}</p>}
       </div>
@@ -168,10 +168,11 @@ const Header = memo(function Header({ title, subtitle, onNavigate }: HeaderProps
         <div className="header__skin-wrapper">
           <button
             ref={skinBtnRef}
-            className={`header__btn${skinOpen ? ' header__btn--active' : ''}`}
+            className="header__btn"
             onClick={() => setSkinOpen(o => !o)}
             title={t('header.skin')}
             aria-label={t('header.skin')}
+            aria-haspopup="dialog"
             aria-expanded={skinOpen}
           >
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">

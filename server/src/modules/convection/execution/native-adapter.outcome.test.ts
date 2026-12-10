@@ -3,6 +3,22 @@ import test from 'node:test';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { runConvectionReActNativeWith } from './native-adapter.js';
 
+test('convection publishes measured native tool preparation without raw arguments', async () => {
+  const events: unknown[] = [];
+  await runConvectionReActNativeWith({
+    dataDir: 'unused', model: 'test:model', temperature: 0, agentId: 'a', sessionId: 's', label: 'A',
+    messages: [{ role: 'user', content: 'Review.' }], toolDefs: [],
+    onEvent: event => { if (event.type === 'tool-progress') events.push(event); },
+  }, {
+    callModel: async (_messages, _options, _chunk, _signal, _tools, _reasoning, toolProgress) => {
+      toolProgress?.({ stage: 'preparing', tool: 'read_file', argumentChars: 25, elapsed: 2600 });
+      return { content: 'Ready.', finishReason: 'stop' };
+    },
+    callAgentTool: async () => 'unused',
+  });
+  assert.deepEqual(events, [{ type: 'tool-progress', stage: 'preparing', tool: 'read_file', argumentChars: 25, elapsed: 2600, label: 'A' }]);
+});
+
 test('convection native adapter retains preparation and recovery across its model wrapper', async () => {
   const order: string[] = [];
   await runConvectionReActNativeWith({

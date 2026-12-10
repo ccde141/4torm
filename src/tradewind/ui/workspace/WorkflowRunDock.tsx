@@ -13,16 +13,16 @@ export function WorkflowRunDock({ runs, selectedId, onSelect }: WorkflowRunDockP
   const active = activeWorkflowRuns(runs);
   if (!active.length) return null;
   return <nav className="tw-run-dock" aria-label={copy.runDock}>
-    <span className="tw-run-dock__label">{copy.runDock}<b>{active.length}</b></span>
+    <span className="tw-run-dock__label">{copy.runDock}<span>{active.length}</span></span>
     <div className="tw-run-dock__items">
       {active.map(run => <button key={run.workflowId} type="button"
-        className={`tw-run-dock__item${run.workflowId === selectedId ? ' is-active' : ''}`}
+        className="tw-run-dock__item work-control"
+        data-work-tone={run.needsAttention || run.status === 'paused' ? 'attention' : 'working'}
         aria-current={run.workflowId === selectedId ? 'true' : undefined}
         title={[run.name, run.detail, run.startedAt && new Date(run.startedAt).toLocaleString()].filter(Boolean).join(' · ')}
         onClick={() => onSelect(run.workflowId)}>
-        <i className={`tw-run-state tw-run-state--${run.status}`} />
         <span className="tw-run-dock__name">{run.name}</span>
-        <small>{copy[run.status]}</small>
+        <small>{run.needsAttention && run.status !== 'paused' ? copy.needsAttention : copy[run.status]}</small>
       </button>)}
     </div>
   </nav>;

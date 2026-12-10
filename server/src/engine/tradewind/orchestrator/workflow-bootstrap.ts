@@ -8,13 +8,17 @@ import { EnvelopeRouter, countWorkInputs } from '../foundation/envelope-router';
 import type { EventBus } from '../foundation/event-bus';
 import { activeNodeRunners } from '../nodes/agent';
 import { beginAgentActivity, type AgentActivityHandle } from '../../shared/agent-activity.js';
+import { atomicWriteFile } from '../../shared/atomic-io.js';
+import { frameworkError } from '../../shared/framework-error.js';
 import { initContactRegistry } from '../execution/contact-registry';
 import { ContextBuilder } from './context-builder';
 import { NodeActivator } from './node-activator';
 import { ArchiveManager, type ExecutionMeta } from './archive-manager';
-import type { LoopContext } from './orchestrator';
+import type { LoopContext, OrchestratorResume } from './orchestrator';
 import { HandoffRuntime } from './handoff-runtime.js';
 import { HandoffOutputExecutor } from './handoff-output.js';
+import { handoffRecoveryPath } from './handoff-checkpoint.js';
+import { tradewindWorkspaceDir } from '../../../services/data-paths.js';
 
 interface WorkflowBootstrapInput {
   executionId: string;
@@ -26,6 +30,7 @@ interface WorkflowBootstrapInput {
   initialInput: string;
   loopContext?: LoopContext;
   trigger?: ExecutionMeta['trigger'];
+  resume?: OrchestratorResume;
   executors: Map<string, NodeExecutor>;
   nodes: Map<string, WorkflowNode>;
   inputBuffers: Map<string, InputBuffer>;
@@ -49,25 +54,51 @@ export async function prepareWorkflowExecution(
   input: WorkflowBootstrapInput,
 ): Promise<PreparedWorkflowExecution> {
   // 顺序与原编排器一致：工作区 → buffer/router/context/activator → meta → 快照 → 活动与联系表。
-  await fs.mkdir(path.join(input.dataDir, 'tradewind', 'workflows', input.workflowId, 'workspace'),
-    { recursive: true });
+  await fs.mkdir(tradewindWorkspaceDir(input.dataDir, input.workflowId), { recursive: true });
   assertPreparing(input);
   prepareBuffers(input);
-  const handoff = input.graph.orchestration === 'handoff' ? new HandoffRuntime(input) : undefined;
+  const resumedNodes = resumeNodes(input);
+  const activateQueued = (nodeId: string) => {
+    if (!input.signal.aborted && resumedNodes?.has(nodeId)) activateNode(input, activator, nodeId);
+  };
+  const handoff = input.graph.orchestration === 'handoff' ? new HandoffRuntime({
+    graph: input.graph, executionId: input.executionId, runDir: input.runDir,
+    eventBus: input.eventBus, signal: input.signal, mode: input.mode,
+    workflowId: input.loopContext ? undefined : input.workflowId,
+    ...(input.resume ? { resume: input.resume.checkpoint, onQueued: activateQueued } : {}),
+  }) : undefined;
   const activator = createActivator(input, handoff);
-  const archive = new ArchiveManager(input.runDir, input.executionId, input.workflowId, input.trigger);
+  const archive = new ArchiveManager(input.runDir, input.executionId, input.workflowId, input.trigger, input.mode);
   // 准备阶段也交给生命周期持有，保持外部 stop 对已准备归档的可见性。
   input.onArchive(archive);
-  await archive.writeStart();
+  if (!input.resume) {
+    await archive.writeStart();
+    assertPreparing(input);
+    await saveGraphSnapshot(input);
+  }
   assertPreparing(input);
-  await saveGraphSnapshot(input);
-  assertPreparing(input);
-  registerActivities(input);
+  registerActivities(input, resumedNodes);
   registerContacts(input);
   const notes = noteContents(input);
   const downstream = downstreamLabels(input);
+  if (input.resume) await archive.writeResume(input.resume.meta);
   return { archive, handoff, settle: () => activator.whenIdle(),
-    activate: () => activateNodes(input, activator, notes, downstream) };
+    activate: () => {
+      configureNodes(input, notes, downstream);
+      if (input.resume) activateQueued(input.resume.checkpoint.nodeId);
+      else for (const node of input.graph.nodes) activateNode(input, activator, node.id);
+    } };
+}
+
+function resumeNodes(input: WorkflowBootstrapInput): Set<string> | undefined {
+  if (!input.resume) return undefined;
+  const path = handoffRecoveryPath(input.graph);
+  const from = path?.indexOf(input.resume.checkpoint.nodeId) ?? -1;
+  if (input.mode !== input.resume.checkpoint.mode || input.loopContext || !path || from < 1) {
+    throw frameworkError({ code: 'TRADEWIND_RECOVERY_UNAVAILABLE', kind: 'conflict',
+      message: '信风运行没有可继续的交接位置', source: 'tradewind.execution', retryable: false });
+  }
+  return new Set(path.slice(from));
 }
 
 function assertPreparing(input: WorkflowBootstrapInput): void {
@@ -108,17 +139,21 @@ function createActivator(input: WorkflowBootstrapInput, handoff?: HandoffRuntime
 }
 
 async function saveGraphSnapshot(input: WorkflowBootstrapInput): Promise<void> {
-  try {
-    await fs.writeFile(path.join(input.runDir, 'graph-snapshot.json'), JSON.stringify(input.graph, null, 2));
-  } catch (error) {
-    if (input.graph.orchestration === 'handoff') throw error;
+  const file = path.join(input.runDir, 'graph-snapshot.json');
+  const data = JSON.stringify(input.graph, null, 2);
+  if (input.graph.orchestration === 'handoff') {
+    await atomicWriteFile(file, data, input.signal);
+    return;
   }
+  try {
+    await fs.writeFile(file, data);
+  } catch { /* 保留旧严格流图快照的尽力记录语义。 */ }
 }
 
-function registerActivities(input: WorkflowBootstrapInput): void {
+function registerActivities(input: WorkflowBootstrapInput, resumedNodes?: ReadonlySet<string>): void {
   // 外层持有同一 Map，准备失败时也能释放已经登记的 Agent 活动。
   for (const node of input.graph.nodes) {
-    if (node.type !== 'agent') continue;
+    if (node.type !== 'agent' || (resumedNodes && !resumedNodes.has(node.id))) continue;
     const agentId = (node.config as { agentId?: string }).agentId;
     if (!agentId || input.agentActivities.has(agentId)) continue;
     input.agentActivities.set(agentId, beginAgentActivity(agentId, 'tradewind'));
@@ -160,8 +195,8 @@ function downstreamLabels(input: WorkflowBootstrapInput): Map<string, string[]> 
   return downstream;
 }
 
-function activateNodes(
-  input: WorkflowBootstrapInput, activator: NodeActivator,
+function configureNodes(
+  input: WorkflowBootstrapInput,
   notes: Map<string, string[]>, downstream: Map<string, string[]>,
 ): void {
   // Entry 的 buffer 无入线立即就绪；其他节点保持等待信封到齐。
@@ -175,8 +210,11 @@ function activateNodes(
     if (note) node.config._notes = note;
     const labels = downstream.get(node.id);
     if (labels?.length) node.config._downstreamLabels = labels;
-    input.eventBus.emit({ timestamp: new Date().toISOString(),
-      nodeId: node.id, eventTypeId: BUILTIN_EVENT_IDS.NODE_ACTIVATE });
-    activator.activate(node.id);
   }
+}
+
+function activateNode(input: WorkflowBootstrapInput, activator: NodeActivator, nodeId: string): void {
+  void input.eventBus.emit({ timestamp: new Date().toISOString(),
+    nodeId, eventTypeId: BUILTIN_EVENT_IDS.NODE_ACTIVATE }).catch(error => input.onError(nodeId, error as Error));
+  activator.activate(nodeId);
 }

@@ -6,19 +6,17 @@ For example, to prepare a launch proposal: the Entry supplies the goal; a Resear
 
 ## Build a Workflow
 
-The workflow list on the left separates **Strict dependencies** from **Conditional handoff**. Choose a flow type before creating a workflow. After selecting one, switch between **Design**, **Run**, and **Run history**. The question mark beside the list explains the two flow types.
+Before you select a specific workflow, the Tradewind overview shows recent workflow activity, external collaboration requests, and Tradewind coordinator settings. The workflow list on the left separates **Strict dependencies** from **Conditional handoff**. Choose a flow type before creating a workflow, then switch between **Design**, **Run**, and **Run history**. The question mark beside the list explains the two flow types.
 
 In **Design**, drag nodes from the palette onto the canvas and connect them to define handoffs. Click a node to configure its role and content on the right. You can also describe the goal, responsibilities, and human review points in Monsoon and ask an Agent to create or edit a Tradewind workflow. You can still return to the canvas to adjust it afterward.
 
 A new workflow appears as a **Local draft** until it is saved. An empty canvas can also be saved; the check before starting determines whether it can run. **Open workspace** first saves the current draft, then creates and opens that workflow's shared file directory.
 
-![The two flow types and a conditional handoff graph, with a return connection from Review to Creation](/images/tradewind/workflow-editor.png)
-
-Screenshots use sample product-page and usage-guide data, shown in the Chinese interface.
-
 The common nodes have distinct jobs: **Entry** supplies the initial task; **Agent** binds an existing Agent to do work; **Pause** waits for your review before passing content on; and **Exit** collects results. Strict dependency workflows can also include a **Meeting Room**. Use a **Note** to give an Agent continuing guidance; it supplies instructions without running as a work step.
 
 The handoff between nodes is called an “envelope”: it tells the next node what has been done and what to do next, rather than copying the previous node's entire conversation. Nodes can also use the same workflow workspace files.
+
+![Tradewind conditional handoff workflow canvas](/images/tradewind/canvas.webp)
 
 ## Choose a Flow Type
 
@@ -46,13 +44,15 @@ Starting switches to **Run**, which shows the graph as it was when that executio
 
 ## Let an Agent Advance the Workflow
 
-In Monsoon, describe the task goal, node responsibilities, and handoff requirements, and ask an Agent to create or adjust a Tradewind workflow and start it. It can also read and use an existing workflow.
+With Tradewind enabled, a Monsoon Agent can directly inspect workflows, runs, nodes, and public meeting discussion. To create or change a workflow, describe the goal, node responsibilities, and handoff requirements in Monsoon so the Tradewind coordinator can take the delegation. Starting or intervening in a run requires execution authorization in the delegation (`allowExecution`). A design-only request saves the workflow for a later start.
 
 Before changing a workflow, the Agent reads its full specification. Large graphs can be read in further pages of the same revision, avoiding edits based only on a truncated list summary. Saving still checks the revision; changed content must be read again. Unchanged node positions, sizes, notes, and connection details are preserved.
 
-After starting the run, the Agent can check progress, read node conversations and run records, and send additional requirements to Agent nodes. An accepted message has entered the queue; the Agent must still inspect the reply or execution state to confirm the result. At a Meeting Room in a strict dependency workflow, it can join the discussion, chat privately with the meeting assistant, adjust attendance and speaking order among configured members, and end the meeting so its minutes pass downstream. You review and release Pause nodes on the Tradewind page.
+During a run, the coordinator can check progress, node conversations, and run records within the delegated scope. With execution authorization, it can also send further requirements to Agent nodes. An accepted message has entered the queue. Check the node's reply or execution state to confirm that it was handled. At a Meeting Room in a strict dependency workflow, an execution-authorized coordinator can join the discussion, chat privately with the meeting assistant, adjust attendance and speaking order among configured members, and end the meeting so its minutes pass downstream.
 
-When requested, Monsoon can also stop a specific workflow execution or pause and resume a node's processing round. Resuming reruns the paused round; completed tool side effects are not undone. A separate conversational round can be aborted on its own, while a round holding a formal envelope must be paused or its workflow execution stopped. Control requests check execution, node, and round identities, and accepted requests still require confirmation of the final state. Human Pause nodes remain yours to review and release.
+An execution-authorized coordinator can also stop a specific workflow execution or pause and resume a node's processing round. Resuming reruns the paused round. Tool operations already performed remain in effect. A separate conversational round can be aborted on its own. For a round holding a formal envelope, pause processing or stop the workflow execution. Check the final state after a control request is accepted.
+
+You can review and release a Pause node yourself on the Tradewind page. The coordinator may review it only with explicit administration authorization (`allowAdminister`). It reads the entire pending envelope before checking it against the delegated acceptance criteria and deciding whether to release it or submit a revision. The checkpoint stays open when material is missing or the result falls short. Administration authorization also governs continuing an interrupted run from its checkpoint.
 
 With the corresponding Tradewind actions enabled, the Agent can also read loop profiles, add or update one profile, and start it when requested. Updating a workflow or an individual loop profile requires the revision that was read. After a conflict, the Agent should read it again before editing to avoid overwriting concurrent changes. Saving configuration does not start work. Loops currently use a relative wait after each round finishes.
 
@@ -80,15 +80,21 @@ Workflow cards on the left use color to show their latest run: **blue** means ru
 
 In **Run**, inspect node states, the envelope being handled, waiting queues, and recent handoffs. Use the conversation button on an Agent node to open its conversation, tool activity, and current work directly. Open a Pause node awaiting review to confirm or edit its envelope before letting that branch continue. For a finished execution, conversation buttons open the corresponding archive. Different workflows can run at the same time, including different flow types. Switch between them through **Active workflows** without stopping the others.
 
-![The run graph shows completed and active nodes, envelope progress, and direct conversation buttons](/images/tradewind/workflow-running.png)
+<DocVideo src="/media/tradewind-run.mp4" caption="Start an interactive run, follow active nodes on the canvas, and open a live node conversation" />
 
 **Run history** keeps each run's graph, start and end times, and status. Browse **Results**, **Node context**, **Meetings**, **Envelopes**, and **All events**. Filter events by time and type to inspect who sent an envelope, when it was sent and received, and the related execution activity. You can also open that execution's graph from its record.
 
+![Run history — Results](/images/tradewind/archive-delivery.webp)
+
+![Run history — Node context](/images/tradewind/archive-context.webp)
+
+![Run history — Envelope handoffs](/images/tradewind/archive-envelopes.webp)
+
 Node and meeting archives show input messages, Agent replies, and tool content, without system prompts or internal reasoning. Long bodies and event lists have further pages. Some archives may not have been saved while a run is in progress. Missing older records are identified rather than replaced with the current conversation.
 
-![Run history with archived node input, tool calls, and the Agent's delivery reply](/images/tradewind/run-history.png)
-
 Strict dependencies wait for the expected branches to finish their handoffs; conditional handoff waits for each Entry's envelope to be delivered. One envelope reaching the Exit does not necessarily mean the entire run has finished.
+
+If a conditional handoff workflow stops unexpectedly, open **Run history** to see whether the original run can continue from where it stopped. If a node has been used separately since the interruption, the interface explains why the run cannot resume directly.
 
 **Stop Workflow** ends the current workflow's run. Unfinished content will not be passed downstream. Completed node output and run records remain available for review. The workflow definition and shared files remain in place so you can run it again later.
 

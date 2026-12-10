@@ -1,5 +1,4 @@
-import { backendFetch } from '../../../lib/backend-client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useConfirm } from '../../../components/common/ConfirmDialog';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { closeWorkspaceTab, openWorkspaceTab, reconcileWorkspaceTabs,
@@ -7,15 +6,15 @@ import { closeWorkspaceTab, openWorkspaceTab, reconcileWorkspaceTabs,
 import { chairStreamKey } from './ChairDrawer';
 import { CycloneSidebar } from './CycloneSidebar';
 import { CycloneWorkspacePane } from './CycloneWorkspacePane';
-import { readCycloneError, type CycloneView } from './cyclone-page-model';
+import { createCycloneComposerDrafts } from './cyclone-composer-drafts';
 import { projectWorkspaceStatus } from './cyclone-workspace-status';
-import { resolveLoadedSeatEditor } from './seat-editor-state';
 import type { SeatDraft } from './SeatPanel';
 import { useRoomStreamRunners } from './useRoomStreamRunners';
 import { useSeatStreamRunners } from './useSeatStreamRunners';
 import { useWorkshopDispatches } from './useWorkshopDispatches';
 import { useRoomExternalActivity } from './useRoomExternalActivity';
 import { useCycloneCatalog } from './useCycloneCatalog';
+import { useCycloneWorkspaceView } from './useCycloneWorkspaceView';
 import { useWorkshopSummary } from './useWorkshopSummary';
 import { useWorkshopOperationStatus } from './useWorkshopOperationStatus';
 import {
@@ -30,16 +29,21 @@ import {
 } from './cyclone-control-client';
 import type { CycloneEntityReceipt } from './cyclone-control-client';
 import '../../../styles/components/cyclone.css';
+import '../overview/cyclone-overview.css';
 import { useCycloneActivityNavigation } from './useCycloneActivityNavigation';
 import { useSupervisorStreamRunners } from './useSupervisorStreamRunners';
-export default function CyclonePage({ active, preselectOperation, onClearPreselect }: {
+import { supervisorStreamKey } from './supervisor-client';
+export default function CyclonePage({ active, preselectOperation, onClearPreselect, onNavigate }: {
   active?: boolean; preselectOperation?: string | null;
   onClearPreselect?: () => void;
+  onNavigate?: (page: string, sessionId?: string) => void;
 }) {
   const { t, locale } = useLocale();
   const confirm = useConfirm();
   const { agents, workshops, workshopsLoaded, refreshWorkshops } = useCycloneCatalog(active);
   const [activeWid, setActiveWid] = useState<string | null>(null);
+  const [drafts] = useState(createCycloneComposerDrafts);
+  useSyncExternalStore(drafts.subscribe, drafts.markerVersion, drafts.markerVersion);
   const { seats, rooms, chairAgentId, bulletin, loadedWorkshopId,
     error: workshopError, refresh: loadWorkshop, setBulletin } = useWorkshopSummary(activeWid, !!active);
   const { operations: workshopOperations, uncertain: workshopUncertain,
@@ -48,8 +52,9 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
   const [, forceChairRunTick] = useState(0);
   const [, forceTabStatusTick] = useState(0);
   const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceTab[]>([]);
-  const [view, setView] = useState<CycloneView>(null);
-  const viewRef = useRef(view); viewRef.current = view;
+  const workspaceTabsRef = useRef(workspaceTabs); workspaceTabsRef.current = workspaceTabs;
+  const { view, viewRef, setView, selectView, openEditSeat, cancelEditor, panelRef, switchPanel } =
+    useCycloneWorkspaceView(activeWid, t('cyclone.shell.loadSeatFailed'));
   const supervisorRunners = useSupervisorStreamRunners(activeWid, view?.kind === 'supervisor', locale);
   const activeWidRef = useRef(activeWid); activeWidRef.current = activeWid;
   const activeRoomId = view?.kind === 'room' ? view.id : null;
@@ -144,22 +149,26 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     previousWorkshopRef.current = activeWid;
   }, [activeWid]);
 
+  const selectWorkshop = (id: string | null) => {
+    cancelEditor();
+    switchPanel(() => { setActiveWid(id); setWorkspaceTabs([]); setView(null); },
+      activeWid === id && view === null);
+  };
   const openWorkspaceView = useCallback((tab: WorkspaceTab) => {
-    setWorkspaceTabs(current => openWorkspaceTab(current, tab));
-    setView({ kind: tab.kind, id: tab.id });
-  }, []);
+    selectView({ kind: tab.kind, id: tab.id }, () => setWorkspaceTabs(current => openWorkspaceTab(current, tab)));
+  }, [selectView]);
   const activityNavigationError = useCycloneActivityNavigation({
     active, preselectOperation, onClearPreselect, workshopsLoaded, workshops,
     activeWid, setActiveWid, loadedWorkshopId, seats, rooms, openWorkspaceView,
   });
   const closeWorkspaceView = useCallback((tab: WorkspaceTab) => {
     const activeKey = viewRef.current?.kind === 'seat' || viewRef.current?.kind === 'room' ? tabKey(viewRef.current) : null;
-    const result = closeWorkspaceTab(workspaceTabs, activeKey, tabKey(tab));
+    const result = closeWorkspaceTab(workspaceTabsRef.current, activeKey, tabKey(tab));
     setWorkspaceTabs(result.tabs);
     if (activeKey !== tabKey(tab)) return;
     const fallback = result.tabs.find(item => tabKey(item) === result.activeKey);
-    setView(fallback ? { kind: fallback.kind, id: fallback.id } : null);
-  }, [workspaceTabs]);
+    selectView(fallback ? { kind: fallback.kind, id: fallback.id } : null);
+  }, [selectView]);
   const openSeat = useCallback((seatId: string) => {
     const seat = seats.find(item => item.id === seatId);
     if (seat) openWorkspaceView({ kind: 'seat', id: seat.id, title: seat.title });
@@ -173,7 +182,7 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     await loadWorkshop(activeWid);
   }
   async function workshopCreated(workshop: CycloneEntityReceipt) {
-    await refreshWorkshops(); setActiveWid(workshop.id); setView(null);
+    await refreshWorkshops(); selectWorkshop(workshop.id);
   }
   async function openWorkshopWorkspace() {
     if (!activeWid) return;
@@ -182,12 +191,22 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     );
   }
   async function deleteWorkshop(workshopId: string, title: string) {
+    const workshopRooms = loadedWorkshopId === workshopId ? rooms : [];
+    const workshopSeats = loadedWorkshopId === workshopId ? seats : [];
     if (!(await confirm({ title: t('cyclone.shell.deleteWorkshopTitle', { title }), message: t('cyclone.shell.deleteWorkshopMessage'), confirmText: t('common.delete'), danger: true }))) return;
-    if (activeWid === workshopId) rooms.forEach(room => seatRunners.kill(chairStreamKey(room.id)));
     if (!await runControl(
       () => deleteCycloneWorkshop(workshopId), t('cyclone.shell.deleteWorkshopFailed'),
     )) return;
-    if (activeWid === workshopId) { setActiveWid(null); setView(null); setChairOpen(false); }
+    drafts.clearWorkshop(workshopId);
+    supervisorRunners.kill(supervisorStreamKey(workshopId));
+    for (const seat of workshopSeats) seatRunners.kill(seat.id);
+    for (const room of workshopRooms) {
+      roomRunners.kill(room.id);
+      seatRunners.kill(chairStreamKey(room.id));
+    }
+    if (activeWidRef.current === workshopId) {
+      setActiveWid(null); setView(null); setWorkspaceTabs([]); setChairOpen(false);
+    }
     await refreshWorkshops();
   }
   async function createSeat(draft: SeatDraft) {
@@ -199,19 +218,6 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     await refreshWorkshops(); await loadWorkshop(activeWid);
     openWorkspaceView({ kind: 'seat', id: seat.id, title: seat.title });
   }
-  async function openEditSeat(seatId: string) {
-    if (!activeWid) return;
-    setView({ kind: 'loading-seat', id: seatId });
-    const response = await backendFetch(`/api/cyclone/workshop/${activeWid}/seat/${seatId}/status`);
-    if (!response.ok) {
-      const error = await readCycloneError(response, t('cyclone.shell.loadSeatFailed'));
-      setView(current => current?.kind === 'loading-seat' && current.id === seatId ? { ...current, error } : current);
-      return;
-    }
-    const seat = await response.json();
-    const draft: SeatDraft = { agentId: seat.agentId, title: seat.title, rolePrompt: seat.rolePrompt || '', duty: seat.duty || '', overrideAgentRole: !!seat.overrideAgentRole };
-    setView(current => resolveLoadedSeatEditor(current, seatId, draft));
-  }
   async function editSeat(seatId: string, draft: SeatDraft) {
     if (!activeWid) return;
     if (!await runControl(
@@ -220,13 +226,19 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     await loadWorkshop(activeWid); openWorkspaceView({ kind: 'seat', id: seatId, title: draft.title });
   }
   async function deleteSeat(seatId: string, title: string) {
-    if (!activeWid || !(await confirm({ title: t('cyclone.shell.deleteSeatTitle', { title }), message: t('cyclone.shell.deleteSeatMessage'), confirmText: t('common.delete'), danger: true }))) return;
-    seatRunners.kill(seatId);
+    const workshopId = activeWid;
+    if (!workshopId || !(await confirm({ title: t('cyclone.shell.deleteSeatTitle', { title }), message: t('cyclone.shell.deleteSeatMessage'), confirmText: t('common.delete'), danger: true }))) return;
     if (!await runControl(
-      () => deleteCycloneSeat(activeWid, seatId), t('cyclone.shell.deleteSeatFailed'),
+      () => deleteCycloneSeat(workshopId, seatId), t('cyclone.shell.deleteSeatFailed'),
     )) return;
-    const tab = workspaceTabs.find(item => item.kind === 'seat' && item.id === seatId); if (tab) closeWorkspaceView(tab);
-    await refreshWorkshops(); await loadWorkshop(activeWid);
+    drafts.discard(workshopId, `seat:${seatId}`);
+    seatRunners.kill(seatId);
+    if (activeWidRef.current === workshopId) {
+      const tab = workspaceTabsRef.current.find(item => item.kind === 'seat' && item.id === seatId);
+      if (tab) closeWorkspaceView(tab);
+      await loadWorkshop(workshopId);
+    }
+    await refreshWorkshops();
   }
   async function deleteRoom(roomId: string, title: string) {
     if (!activeWid || !(await confirm({ title: t('cyclone.shell.deleteRoomTitle', { title }), message: t('cyclone.shell.deleteRoomMessage'), confirmText: t('common.delete'), danger: true }))) return;
@@ -234,9 +246,14 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
     if (!await runControl(
       () => deleteCycloneRoom(workshopId, roomId), t('cyclone.shell.deleteRoomFailed'),
     )) return;
+    drafts.discard(workshopId, `room:${roomId}`);
+    drafts.discard(workshopId, `chair:${roomId}`);
     roomRunners.kill(roomId); seatRunners.kill(chairStreamKey(roomId));
-    const tab = workspaceTabs.find(item => item.kind === 'room' && item.id === roomId); if (tab) closeWorkspaceView(tab);
-    if (activeWidRef.current === workshopId) { setChairOpen(false); await loadWorkshop(workshopId); await refreshDispatches(); }
+    if (activeWidRef.current === workshopId) {
+      const tab = workspaceTabsRef.current.find(item => item.kind === 'room' && item.id === roomId);
+      if (tab) closeWorkspaceView(tab);
+      setChairOpen(false); await loadWorkshop(workshopId); await refreshDispatches();
+    }
     await refreshWorkshops();
   }
   async function createRoom(config: { title: string; topic: string; mode: 'build' | 'plan'; participantSeatIds: string[];
@@ -257,26 +274,29 @@ export default function CyclonePage({ active, preselectOperation, onClearPresele
       style={{ position: 'absolute', top: 8, right: 18, zIndex: 2 }}>
       {activityNavigationError || workshopError || operationError}</p>}
     <CycloneSidebar workshops={workshops} activeWid={activeWid} seats={seats} rooms={rooms} view={view}
-      status={workspaceStatus}
-      onCreateWorkshop={() => setView({ kind: 'create-workshop' })}
-      onOpenSupervisor={() => setView({ kind: 'supervisor' })}
-      onSelectWorkshop={id => { setActiveWid(id); setWorkspaceTabs([]); setView(null); }}
+      status={workspaceStatus} drafts={drafts}
+      onCreateWorkshop={() => selectView({ kind: 'create-workshop' })}
+      onOpenSupervisor={() => selectView({ kind: 'supervisor' })}
+      onOverview={() => selectWorkshop(null)}
+      onSelectWorkshop={selectWorkshop}
       onDeleteWorkshop={(id, title) => void deleteWorkshop(id, title)} onOpenWorkspace={() => void openWorkshopWorkspace()}
-      onCreateSeat={() => setView({ kind: 'create-seat' })} onOpenSeat={seat => openSeat(seat.id)}
+      onCreateSeat={() => selectView({ kind: 'create-seat' })} onOpenSeat={seat => openSeat(seat.id)}
       onEditSeat={id => void openEditSeat(id)} onDeleteSeat={(id, title) => void deleteSeat(id, title)}
-      onCreateRoom={() => setView({ kind: 'create-room' })} onOpenRoom={room => openWorkspaceView({ kind: 'room', ...room })}
+      onCreateRoom={() => selectView({ kind: 'create-room' })} onOpenRoom={room => openWorkspaceView({ kind: 'room', ...room })}
       onDeleteRoom={(id, title) => void deleteRoom(id, title)} />
-    <CycloneWorkspacePane active={!!active} agents={agents} activeWid={activeWid}
+    <CycloneWorkspacePane panelRef={panelRef} active={!!active} agents={agents} activeWid={activeWid}
+      onOpenSource={onNavigate ? id => onNavigate('chat', id) : undefined}
       workshopLoaded={activeWid !== null && loadedWorkshopId === activeWid} workshops={workshops} seats={seats}
       rooms={rooms} bulletin={bulletin} dispatches={dispatches} view={view} tabs={workspaceTabs}
-      status={workspaceStatus} statusError={operationError}
+      status={workspaceStatus} statusError={operationError} drafts={drafts}
       chairAgentId={chairAgentId} chairOpen={chairOpen} seatRunners={seatRunners} roomRunners={roomRunners}
       supervisorRunners={supervisorRunners}
+      onSelectWorkshop={selectWorkshop}
       externalRoom={externalRoom}
-      dispatchAction={dispatchAction} setView={setView} onWorkshopCreated={workshopCreated}
+      dispatchAction={dispatchAction} setView={selectView} onWorkshopCreated={workshopCreated}
       onCreateSeat={createSeat} onRetrySeat={id => void openEditSeat(id)}
       onEditSeat={editSeat} onCreateRoom={createRoom}
-      onSelectTab={tab => tab ? openWorkspaceView(tab) : setView(null)} onCloseTab={closeWorkspaceView}
+      onSelectTab={tab => tab ? openWorkspaceView(tab) : selectView(null)} onCloseTab={closeWorkspaceView}
       onOpenSeat={openSeat}
       onWorkshopReload={() => { if (activeWid) void loadWorkshop(activeWid); }}
       onWorkshopsReload={() => void refreshWorkshops()} onBulletinSaved={setBulletin}

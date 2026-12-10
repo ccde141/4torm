@@ -8,10 +8,12 @@ import { buildSeatToolCatalog } from '../cyclone/seat-tool-catalog.js';
 const srcRoot = path.resolve(import.meta.dirname, '..');
 
 test('后台控制工具使用统一静态定义', () => {
+  const tools = buildBackgroundExecutionToolDefs();
   assert.deepEqual(
-    buildBackgroundExecutionToolDefs().map(tool => tool.name),
+    tools.map(tool => tool.name),
     ['inspect_execution', 'wait_execution', 'terminate_execution'],
   );
+  assert.match(tools[1].description, /等待到期时返回当前状态，进程继续按自身时限运行/);
 });
 
 test('实际开放后台生命周期时，Agent 能从可后台化工具说明获知控制方式', () => {
@@ -22,6 +24,7 @@ test('实际开放后台生命周期时，Agent 能从可后台化工具说明�
   assert.equal(tools[0].description, '短工具');
   assert.match(tools[1].description, /约 3 秒/);
   assert.match(tools[1].description, /executionId/);
+  assert.match(tools[1].description, /转入后台后，进程仍按启动时的运行时限计时/);
   assert.match(tools[1].description, /inspect_execution/);
   assert.match(tools[1].description, /wait_execution/);
   assert.match(tools[1].description, /terminate_execution/);

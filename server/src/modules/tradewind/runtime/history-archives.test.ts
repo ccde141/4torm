@@ -123,3 +123,37 @@ test('节点归档限定当前快照归属并拒绝目录穿越、junction与会
   await assert.rejects(port.read(identity), /歧义/);
   await assert.rejects(port.archive({ ...input, kind: 'meeting', nodeId: 'legacy:review', round: 1 }), /歧义/);
 });
+
+test('会议新旧归档都能读取，通用接口按调用方隔离公聊与会长私聊', async t => {
+  const { root, directory } = await fixture(t);
+  const nodeId = 'legacy:review';
+  const publicMessage = { speaker: 'worker', content: 'public-meeting', timestamp: 1 };
+  const file = (round: number) => path.join(directory, 'meetings', getMeetingFileName(nodeId, round));
+  await fs.writeFile(file(1), JSON.stringify([publicMessage]));
+  await fs.writeFile(file(2), JSON.stringify({
+    publicMessages: [publicMessage], chairMessages: [{ role: 'user', content: 'private-chair' }],
+    activePublicMessages: [{ ...publicMessage, content: 'active-only' }],
+  }));
+  const router = new CollaborationRouter([createTradewindFeature({ dataDir: root }).module]);
+  const human = { actor: { type: 'human' as const, id: 'local' }, audience: 'human' as const,
+    enabledFeatures: new Set(['tradewind' as const]), permissions: new Set(['observe' as const]), requestId: 'archive-view' };
+  const agent = { ...human, actor: { type: 'agent' as const, id: 'coordinator', actingAs: 'human' as const },
+    audience: 'agent' as const };
+
+  for (const round of [1, 2]) {
+    const dedicated = await router.invoke({ feature: 'tradewind', method: 'readAgentMeetingConversation',
+      input: { ...identity, nodeId, round, scope: 'public' } }, agent) as { messages: unknown[] };
+    assert.deepEqual(dedicated.messages, [publicMessage]);
+  }
+  const query = { feature: 'tradewind' as const, method: 'readWorkflowRunArchive',
+    input: { ...identity, nodeId, round: 2, kind: 'meeting' } };
+  const operator = await router.invoke(query, human) as { text: string; revision: string };
+  const coordinator = await router.invoke(query, agent) as typeof operator;
+  assert.match(operator.text, /private-chair/);
+  assert.match(coordinator.text, /public-meeting/);
+  assert.doesNotMatch(coordinator.text, /private-chair|active-only/);
+  assert.notEqual(coordinator.revision, operator.revision);
+  await assert.rejects(router.invoke({ ...query, input: { ...query.input, includeChairMessages: true } }, agent), /参数/);
+  await assert.rejects(router.invoke({ ...query, input: { ...query.input, offset: 1, revision: operator.revision } },
+    agent), /已变化/);
+});

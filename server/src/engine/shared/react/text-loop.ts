@@ -1,3 +1,4 @@
+import { createAssistantContextMessage } from '../provider-messages.js';
 /** Text-compatible ReAct loop using framework-owned JSON envelopes. */
 
 import type { TokenUsage } from '../llm-bridge';
@@ -9,12 +10,14 @@ import {
   type TextToolResponse,
 } from '../text-tool-protocol.js';
 import { TextToolStreamGate } from '../text-tool-stream-gate.js';
+import { softClipText } from '../../../utils/soft-clip.js';
 import { ToolCallRecovery, unexecutedToolCall } from '../tool-call-recovery.js';
 import { applyPendingInput, skipTextTool } from './steering.js';
 import {
   HEARTBEAT_INTERVAL_MS,
   MAX_TURNS,
   SuspendSignal,
+  finishDirective,
   normalizeToolCallResult,
   type ReActLoopParams,
   type ReActLoopResult,
@@ -44,6 +47,9 @@ const TOOL_RESULT_TAIL = 2_500;
 interface ContinuedResponse {
   content: string;
   truncated: boolean;
+  reasoningContent?: string;
+  reasoningEnvelope?: import('../types.js').ProviderReasoningEnvelope;
+  modelHistoryState?: import('../types.js').ContextMessage['modelHistoryState'];
   failure?: { error: unknown };
 }
 
@@ -61,8 +67,10 @@ function readablePartialOutput(content: string, parsed: TextToolResponse): strin
 
 function trimToolResult(result: string): string {
   if (result.length <= TOOL_RESULT_LIMIT) return result;
-  const omitted = result.length - TOOL_RESULT_HEAD - TOOL_RESULT_TAIL;
-  return `${result.slice(0, TOOL_RESULT_HEAD)}\n\n[${omitted} characters omitted]\n\n${result.slice(-TOOL_RESULT_TAIL)}`;
+  const head = softClipText(result, TOOL_RESULT_HEAD);
+  const tail = softClipText(result, TOOL_RESULT_TAIL, 'tail');
+  const omitted = result.length - head.length - tail.length;
+  return `${head}\n\n[${omitted} characters omitted]\n\n${tail}`;
 }
 
 async function callModel(
@@ -82,22 +90,37 @@ async function callModel(
 
 async function completeTruncatedResponse(
   params: ReActLoopParams,
-  initial: string,
+  initial: Awaited<ReturnType<typeof callModel>>,
   onUsage: (usage: TokenUsage | undefined) => void,
   tokenGate: TextToolStreamGate,
 ): Promise<ContinuedResponse> {
-  let content = initial;
-  for (;;) {
+  let content = initial.content;
+  let reasoningContent = initial.reasoningContent ?? '';
+  let reasoningEnvelope = initial.reasoningEnvelope;
+  let modelHistoryState = initial.modelHistoryState;
+  let fragment = initial.content;
+  while (fragment.trim()) {
     if (params.signal?.aborted) return { content, truncated: true, failure: { error: params.signal.reason } };
     if (params.steering?.hasPending()) return { content, truncated: true };
-    const answer = { role: 'assistant' as const, content };
+    const answer = createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState);
     const hint = { role: 'user' as const, content: CONTINUATION_HINT };
     params.messages.push(answer, hint);
     let generated = '';
     try {
       const result = await callModel(params, onUsage, tokenGate, chunk => { generated += chunk; });
+      fragment = result.content;
       content += result.content;
-      if (result.finishReason !== 'length') return { content, truncated: false };
+      reasoningContent += result.reasoningContent ?? '';
+      if (result.reasoningEnvelope) reasoningEnvelope = reasoningEnvelope?.field === result.reasoningEnvelope.field
+        ? { field: result.reasoningEnvelope.field, value: [...reasoningEnvelope.value, ...result.reasoningEnvelope.value] }
+        : result.reasoningEnvelope;
+      const nextState = result.modelHistoryState;
+      if (nextState) {
+        const previousField = nextState.chainId === modelHistoryState?.chainId ? modelHistoryState.reasoningField : undefined;
+        modelHistoryState = !nextState.reasoningField && previousField
+          ? { ...nextState, reasoningField: previousField } : nextState;
+      }
+      if (result.finishReason !== 'length') return { content, truncated: false, reasoningContent, reasoningEnvelope, modelHistoryState };
     } catch (error) {
       return { content: content + generated, truncated: true, failure: { error } };
     } finally {
@@ -108,6 +131,7 @@ async function completeTruncatedResponse(
       }
     }
   }
+  return { content, truncated: true, reasoningContent, reasoningEnvelope, modelHistoryState };
 }
 
 async function executeTool(
@@ -173,8 +197,12 @@ export async function runReActLoop(params: ReActLoopParams): Promise<ReActLoopRe
     try {
       response = await callModel(params, recordUsage, tokenGate, chunk => { streamedContent += chunk; });
       const completed: ContinuedResponse = response.finishReason === 'length'
-        ? await completeTruncatedResponse(params, response.content, recordUsage, tokenGate)
+        ? await completeTruncatedResponse(params, response, recordUsage, tokenGate)
         : { content: response.content, truncated: false };
+      if (response.finishReason === 'length') response = { ...response,
+        reasoningContent: completed.reasoningContent ?? response.reasoningContent,
+        reasoningEnvelope: completed.reasoningEnvelope ?? response.reasoningEnvelope,
+        modelHistoryState: completed.modelHistoryState ?? response.modelHistoryState };
       reply = completed.content;
       truncated = completed.truncated;
       continuationFailure = completed.failure;
@@ -218,7 +246,8 @@ export async function runReActLoop(params: ReActLoopParams): Promise<ReActLoopRe
     }
     // Limited protocol text is diagnostic material, never a delivered answer or executable call.
     if (!truncated || partial || params.steering?.hasPending()) {
-      params.messages.push({ role: 'assistant', content: reply });
+      params.messages.push(createAssistantContextMessage(reply, undefined, response.reasoningContent,
+        response.reasoningEnvelope, response.modelHistoryState));
     }
     if (params.steering?.hasPending()) {
       tokenGate.finish(truncated ? !!partial : parsed.kind === 'final');
@@ -261,10 +290,10 @@ export async function runReActLoop(params: ReActLoopParams): Promise<ReActLoopRe
       // A complete text response is already in messages before the final/tool branch.
       // Completion hooks must observe that same record instead of appending a second copy.
       if (params.beforeFinish) {
-        const notices = await params.beforeFinish();
+        const { notices, continue: resume } = finishDirective(await params.beforeFinish());
         if (params.signal?.aborted) return { content: '[Interrupted]', rawContent: '', toolCalls,
           turns: turn + 1, usage, termination: abortedTermination() };
-        if (notices.length || params.steering?.hasPending()) {
+        if (resume || notices.length || params.steering?.hasPending()) {
           params.messages.push(...notices.map(content => ({ role: 'user' as const, origin: 'framework' as const, content })));
           continue;
         }

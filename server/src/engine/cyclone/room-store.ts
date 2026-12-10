@@ -6,8 +6,8 @@
 
 import type { ContextMessage, RoomData, RoomMessage, SeatContextMessage } from './types';
 import { roomFile, roomsDir, readJsonSafe, ensureDir, atomicWrite, removeStrict, genId, cycloneArchiveFile, dispatchFile } from './paths';
-import { loadWorkshop, saveWorkshop } from './workshop-store';
-import { loadSeat } from './seat-store';
+import { loadWorkshop, mutateWorkshop, saveWorkshop } from './workshop-store';
+import { loadSeat, withWorkshopSeatMutation } from './seat-store';
 import { listRoomDispatches } from './dispatch-store';
 import {
   cleanupRoomReasoning, deleteRoomReasoning, externalizeRoomReasoning, hydrateRoomReasoning,
@@ -68,6 +68,13 @@ export async function createRoom(
   dataDir: string,
   workshopId: string,
   opts: { title?: string; topic?: string; participantSeatIds?: string[]; mode?: RoomData['mode'] } = {},
+): Promise<RoomData> {
+  return withWorkshopSeatMutation(dataDir, workshopId, () => createRoomInWorkshop(dataDir, workshopId, opts));
+}
+
+async function createRoomInWorkshop(
+  dataDir: string, workshopId: string,
+  opts: NonNullable<Parameters<typeof createRoom>[2]>,
 ): Promise<RoomData> {
   const w = await loadWorkshop(dataDir, workshopId);
   if (!w) throw new Error(`工作室不存在：${workshopId}`);
@@ -139,7 +146,7 @@ export async function resetRoomContext(
   dataDir: string,
   workshopId: string,
   roomId: string,
-  opts: { scope: 'public' | 'chair' | 'both'; publicSummary?: string; chairSummary?: string;
+  opts: { scope: 'public' | 'chair' | 'both'; isolateScope?: boolean; publicSummary?: string; chairSummary?: string;
     publicRetainedMessages?: RoomMessage[]; chairRetainedMessages?: SeatContextMessage[];
     chairRetainedContext?: ContextMessage[];
     preparedArchivePath?: string; signal?: AbortSignal;
@@ -171,9 +178,9 @@ export async function resetRoomContext(
     publicMessages: opts.scope === 'public' || opts.scope === 'both' ? originalPublicMessages : undefined,
     publicExecutionDraft: opts.scope === 'public' || opts.scope === 'both' ? room.publicExecutionDraft : undefined,
     chairMessages: opts.scope === 'chair' || opts.scope === 'both' ? originalChairMessages : undefined,
-    chairActiveContext: room.chairActiveContext,
-    tokenUsage: room.tokenUsage || null,
-    chairTokenUsage: room.chairTokenUsage || null,
+    chairActiveContext: !opts.isolateScope || opts.scope !== 'public' ? room.chairActiveContext : undefined,
+    tokenUsage: !opts.isolateScope || opts.scope !== 'chair' ? room.tokenUsage || null : undefined,
+    chairTokenUsage: !opts.isolateScope || opts.scope !== 'public' ? room.chairTokenUsage || null : undefined,
     compactState: room.compactState || null,
     dispatchContextVersion: room.dispatchContextVersion || 0,
   }, null, 2));
@@ -191,8 +198,10 @@ export async function resetRoomContext(
     room.tokenUsage = undefined;
     room.publicLatestTokenUsage = undefined;
     room.publicUsageIncomplete = undefined;
-    clearCycloneChairContext(room);
-    room.chairTokenUsage = undefined;
+    if (!opts.isolateScope || opts.scope === 'both') {
+      clearCycloneChairContext(room);
+      room.chairTokenUsage = undefined;
+    }
   }
   if (opts.scope === 'chair' || opts.scope === 'both') {
     room.chairMessages = opts.chairSummary
@@ -233,11 +242,9 @@ export async function deleteRoom(
   ));
   if (activeDispatch) throw new RoomDeleteConflictError('该群聊的异步派发仍在处理中，请先完成或取消');
 
-  const w = await loadWorkshop(dataDir, workshopId);
-  if (w) {
-    w.roomIds = w.roomIds.filter(x => x !== roomId);
-    await saveWorkshop(dataDir, w);
-  }
+  await mutateWorkshop(dataDir, workshopId, workshop => {
+    workshop.roomIds = workshop.roomIds.filter(id => id !== roomId);
+  });
   await removeStrict(roomFile(dataDir, workshopId, roomId));
   await deleteRoomReasoning(dataDir, workshopId, roomId);
   await Promise.all(dispatches.map(item => removeStrict(dispatchFile(dataDir, workshopId, item.id))));

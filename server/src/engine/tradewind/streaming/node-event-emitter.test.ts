@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NodeEventEmitter } from './node-event-emitter.js';
+
+test('回放合并保留第一批思考和正文实际观测时间', () => {
+  const emitter = new NodeEventEmitter('timing-fixture');
+  emitter.emit({ type: 'reasoning', content: '甲', observedAt: 1000 });
+  emitter.emit({ type: 'reasoning', content: '乙', observedAt: 1400 });
+  emitter.emit({ type: 'token', content: '丙', observedAt: 1500 });
+  emitter.emit({ type: 'token', content: '丁', observedAt: 2100 });
+  assert.deepEqual(emitter.getRoundLog().map(event => event.observedAt), [1000, 1500]);
+});
 import { subscribeUnified } from './unified-stream.js';
 
 test('轮次回放无损合并相邻文本事件但实时事件仍逐条送达', () => {

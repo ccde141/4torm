@@ -1,3 +1,4 @@
+import { CapabilityPage } from '../capabilities/CapabilityPage';
 import { useRef, useState } from 'react';
 import { getTools, saveTools, CATEGORY_LABELS, buildToolsPrompt } from '../../store/tools';
 import type { ToolDef } from '../../store/tools';
@@ -41,10 +42,10 @@ export default function ToolsPage({ active }: { active: boolean }) {
   };
 
   return (
-    <div className="capability-page" style={{ height: '100%', overflowY: 'auto' }}>
+    <CapabilityPage>
       <div className="capability-header">
         <div className="capability-heading">
-          <h2 className="capability-title">{t('tools.page.title')}</h2>
+          <h2 data-workspace-caption className="capability-title">{t('tools.page.title')}</h2>
           <p className="capability-subtitle">
             {t('tools.page.subtitle')}
           </p>
@@ -81,7 +82,7 @@ export default function ToolsPage({ active }: { active: boolean }) {
               onEdit={() => setEditingName(tool.name)} onDelete={() => void removeTool(tool)} />
           )
         )} />
-    </div>
+    </CapabilityPage>
   );
 }
 
@@ -91,7 +92,7 @@ function ToolCard({ tool, disabled, deleting, onEdit, onDelete }: {
   const { t } = useLocale();
   const category = t(`tools.category.${tool.category}` as 'tools.category.io');
   return (
-    <div className="capability-panel capability-record">
+    <div className="capability-panel capability-record glass-panel-backing">
       <div className="tools-catalog__tool-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 'var(--space-2)' }}>
         <div className="tools-catalog__tool-heading">
           <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)', fontFamily: 'var(--font-mono)' }}>{tool.name}</span>
@@ -151,7 +152,7 @@ function ToolForm({ initial, onSave, onCancel }: {
   };
 
   return (
-    <div className="capability-panel capability-panel--active capability-form" style={{ padding: 'var(--space-5)', marginBottom: 'var(--space-4)' }}>
+    <div className="capability-panel capability-panel--active glass-panel-backing capability-form" style={{ padding: 'var(--space-5)', marginBottom: 'var(--space-4)' }}>
       <h3 style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)', margin: '0 0 var(--space-4) 0' }}>
         {initial ? t('tools.form.editTitle', { name }) : t('tools.form.createTitle')}
       </h3>

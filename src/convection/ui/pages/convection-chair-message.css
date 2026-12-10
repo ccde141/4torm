@@ -3,13 +3,23 @@
   border: 1px solid var(--glass-border);
   border-radius: var(--border-radius-lg);
   background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-bubble-filter);
+  -webkit-backdrop-filter: var(--glass-bubble-filter);
 }
 .convection-chair-turn .conv__chair-bubble--assistant {
-  border-bottom-left-radius: var(--border-radius-sm);
-  box-shadow: var(--glass-shadow);
+  border-color: var(--conv-reading-border);
+  border-radius: var(--radius-sm) var(--radius-md) var(--radius-md);
+  background: var(--glass-reading-surface);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-panel-text-shadow);
 }
+.conv__chair-bubble--assistant :is(.reasoning-block__header, .reasoning-block__body, .conv__waiting-hint, .chat__timestamp),
+.convection-chair-turn > .chat__timestamp {
+  color: var(--glass-text-secondary);
+  opacity: 1;
+  text-shadow: var(--glass-small-text-shadow);
+}
+.conv__chair-bubble--assistant :is(.md-rendered a, .md-inline-code) { color: var(--glass-reading-accent); }
 .convection-chair-turn .conv__chair-bubble--user { border-bottom-right-radius: var(--border-radius-sm); }
 .convection-chair-turn__answer { min-width: 0; overflow-wrap: anywhere; }
 .convection-chair-turn__answer--separated {

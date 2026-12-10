@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { CycloneCoordinatorTrace, type CoordinatorTraceNotice } from './coordinator-trace.js';
+import type { DelegationRecord } from '../../../engine/delegation/public.js';
+
+test('coordinator observation preserves real deltas and tool outcomes, isolates calls and reloads history', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cyclone-trace-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const trace = new CycloneCoordinatorTrace(dir);
+  const id = `d-${'a'.repeat(64)}`;
+  const record = { id, feature: 'cyclone', generation: 1 } as DelegationRecord;
+  const notices: CoordinatorTraceNotice[] = [];
+  const stop = trace.subscribe(notice => notices.push(notice));
+  await assert.rejects(trace.read('../outside'));
+  assert.equal(await trace.read(id), null);
+  const run = await trace.begin(record);
+  run.emit({ type: 'reasoning', chunk: '先核查' }); run.emit({ type: 'reasoning', chunk: '来源' });
+  run.emit({ type: 'tool-call', tool: 'read_fixture', args: { resourceId: 'fixture' } });
+  run.emit({ type: 'tool-result', tool: 'read_fixture', result: '真实结果', ok: true });
+  run.emit({ type: 'token', chunk: '核查完毕' });
+  await run.finish();
+  const saved = await new CycloneCoordinatorTrace(dir).read(id);
+  assert.deepEqual(saved?.entries.map(item => item.type), ['turn', 'reasoning', 'tool-call', 'tool-result', 'token', 'finish']);
+  assert.equal(saved?.entries[1].text, '先核查来源');
+  assert.equal(saved?.entries[3].text, '真实结果');
+  run.emit({ type: 'token', chunk: 'late' });
+  assert.deepEqual(await trace.read(id), saved);
+  assert.equal(await trace.read(`d-${'b'.repeat(64)}`), null);
+  const second = await trace.begin({ ...record, generation: 2 });
+  second.emit({ type: 'reasoning', chunk: 'x'.repeat(64_001) }); await second.finish();
+  assert.equal((await trace.read(id))?.truncated, true);
+  stop(); const count = notices.length; trace.changed(record); assert.equal(notices.length, count);
+  await writeFile(path.join(dir, 'cyclone/coordinator-traces', `${id}.json`), '{broken');
+  await assert.rejects(trace.read(id));
+});

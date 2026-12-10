@@ -7,7 +7,9 @@ import { resolveProviderSelection } from '../config/provider-selection.js';
 import { normalizeChatRequestBody } from './request-normalization.js';
 import { providerRequestHeaders } from './runtime-fetch.js';
 import { mergeCustomRequestParameters } from './custom-request-parameters.js';
-import { createVisionProbe, matchesVisionProbe, type VisionProbe } from './vision-probe.js';
+import { IMAGE_INPUT_CHECK_METHOD, type VisionProbeResult } from '../../shared/model-image-input.js';
+import { isProviderImageInputRejection } from '../../engine/shared/provider-request-error.js';
+import { hasImageInputProbeOutput, IMAGE_INPUT_SAMPLE } from './image-input-probe.js';
 
 type Capability = 'tools' | 'vision';
 export interface ToolProbeResult {
@@ -16,13 +18,11 @@ export interface ToolProbeResult {
   status: 'unknown' | 'native-confirmed' | 'text-required';
   error?: string;
 }
-export interface VisionProbeResult {
-  status: 'supported' | 'unsupported' | 'inconclusive';
-  error?: string;
-}
 interface ProbeOptions { fetchImpl?: typeof fetch; timeoutMs?: number }
 const PING = { name: 'ping', description: '连通性探测工具，调用它回复 pong',
   parameters: { type: 'object', properties: {}, required: [] } };
+const VISION_PROBE_MAX_OUTPUT_TOKENS = 512;
+const IMAGE_INPUT_PROMPT = '请简短回复。';
 
 /** Probes use the runtime's effective protocol and adapter; browser host/CORS never participates. */
 export async function probeConfiguredProvider(dataDir: string, input: unknown, options: ProbeOptions = {}) {
@@ -50,7 +50,7 @@ export async function probeConfiguredProvider(dataDir: string, input: unknown, o
       [model]: { ...current.modelCapabilities?.[model], [capability]: {
         status: capability === 'tools'
           ? (result.status === 'native-confirmed' ? 'supported' : 'unsupported') : result.status,
-        checkedAt, ...(capability === 'tools' ? { method: 'auto-tool-v2' } : {}),
+        checkedAt, method: capability === 'tools' ? 'auto-tool-v2' : IMAGE_INPUT_CHECK_METHOD,
       } },
     };
     if (capability === 'tools') {
@@ -79,23 +79,28 @@ export async function requestProbe(
   }
   const headers = providerRequestHeaders(provider, anthropic ? 'anthropic-messages' : 'openai-chat-completions',
     { 'Content-Type': 'application/json', Accept: 'application/json' });
-  const vision = createVisionProbe();
-  const body = buildProbeBody(provider, model, capability, anthropic, vision);
+  const body = buildProbeBody(provider, model, capability, anthropic);
   const signal = AbortSignal.timeout(options.timeoutMs ?? 60_000);
   try {
     const response = await (options.fetchImpl ?? fetch)(url, {
       method: 'POST', headers, body: JSON.stringify(body), signal, redirect: 'manual',
     });
     if (response.status >= 300 && response.status < 400) return failed(capability, '已拒绝模型服务重定向，未转发认证信息');
-    const value: unknown = await response.json().catch(() => undefined);
+    const raw = await response.text();
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { /* A provider may return a plain text rejection. */ }
     if (!response.ok) {
       const detail = errorDetail(value, provider) || `模型探测请求失败：HTTP ${response.status}`;
-      return rejected(capability, response.status, detail);
+      if (capability === 'vision') return imageInputFailure(response.status, raw, detail);
+      return rejectedToolProbe(response.status, detail);
     }
     if (!isRecord(value)) return failed(capability, '模型服务未返回有效的探测响应');
-    if (value.error) return failed(capability, errorDetail(value, provider) || '模型服务返回探测错误');
-    if (capability === 'vision') return matchesVisionProbe(value, vision)
-      ? { status: 'supported' } : failed(capability, '未能确认模型正确识别探测图片，请检查模型的视觉能力');
+    if (value.error) {
+      const detail = errorDetail(value, provider) || '模型服务返回探测错误';
+      return capability === 'vision' ? imageInputFailure(422, raw, detail) : failed(capability, detail);
+    }
+    if (capability === 'vision') return hasImageInputProbeOutput(value, anthropic)
+      ? { status: 'accepted' } : failed(capability, '带图请求没有返回有效的模型输出');
     const native = hasPingCall(value);
     return { reachable: true, native, status: native ? 'native-confirmed' : 'unknown' };
   } catch {
@@ -103,14 +108,13 @@ export async function requestProbe(
   }
 }
 
-export function buildProbeBody(provider: StoredProvider, model: string, capability: Capability, anthropic = false,
-  vision: VisionProbe = createVisionProbe()): Record<string, unknown> {
-  const maxTokens = capability === 'tools' ? 64 : 32;
+export function buildProbeBody(provider: StoredProvider, model: string, capability: Capability, anthropic = false): Record<string, unknown> {
+  const maxTokens = capability === 'tools' ? 64 : VISION_PROBE_MAX_OUTPUT_TOKENS;
   if (anthropic) return boundProbeOutput(mergeCustomRequestParameters({
     model, max_tokens: maxTokens,
     messages: [{ role: 'user', content: capability === 'tools' ? '请调用 ping 工具。' : [
-      { type: 'text', text: vision.prompt },
-      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: vision.image } },
+      { type: 'text', text: IMAGE_INPUT_PROMPT },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: IMAGE_INPUT_SAMPLE } },
     ] }],
     ...(capability === 'tools' ? { tools: [{ name: PING.name, description: PING.description,
       input_schema: PING.parameters }], tool_choice: { type: 'auto' } } : {}),
@@ -121,8 +125,8 @@ export function buildProbeBody(provider: StoredProvider, model: string, capabili
       { role: 'system', content: '你是一个工具调用测试助手。' },
       { role: 'user', content: '请调用 ping 工具。' },
     ] : [{ role: 'user', content: [
-      { type: 'text', text: vision.prompt },
-      { type: 'image_url', image_url: { url: `data:image/png;base64,${vision.image}` } },
+      { type: 'text', text: IMAGE_INPUT_PROMPT },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${IMAGE_INPUT_SAMPLE}` } },
     ] }],
     ...(capability === 'tools' ? { tools: [{ type: 'function', function: PING }], tool_choice: 'auto' } : {}),
   };
@@ -169,12 +173,12 @@ function errorDetail(value: unknown, provider: StoredProvider): string {
   for (const secret of secrets.sort((a, b) => b.length - a.length)) detail = detail.replaceAll(secret, '[已隐藏]');
   return detail.slice(0, 300);
 }
-function rejected(capability: Capability, status: number, error: string): ToolProbeResult | VisionProbeResult {
+function imageInputFailure(status: number, body: string, error: string): VisionProbeResult {
+  return { status: isProviderImageInputRejection(status, body) ? 'unsupported' : 'inconclusive', error };
+}
+
+function rejectedToolProbe(status: number, error: string): ToolProbeResult {
   const explicit = [400, 422].includes(status);
-  if (capability === 'vision') return {
-    status: explicit && /image|vision|multimodal|图片|视觉|多模态/i.test(error)
-      && /not support|unsupported|does not accept|不支持|无法处理/i.test(error) ? 'unsupported' : 'inconclusive', error,
-  };
   const term = '(?:tools?|tool_calls?|function.?calls?|工具|函数调用)';
   const refusal = '(?:not support(?:ed)?|unsupported|not available|not allowed|does not accept|unrecognized|unknown (?:field|parameter)|不支持|无法处理)';
   const unsupported = explicit && new RegExp(`${term}.{0,80}${refusal}|${refusal}.{0,80}${term}`, 'i').test(error);

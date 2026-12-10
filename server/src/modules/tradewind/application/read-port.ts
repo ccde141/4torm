@@ -5,7 +5,7 @@ export interface TradewindReadPort {
   nodeSnapshot(nodeId: string, identity?: TradewindReadIdentity): Promise<unknown>;
   meetingStatus(nodeId: string, identity?: TradewindReadIdentity): unknown;
   agentNodeConversation(input: { workflowId: string; executionId: string;
-    nodeId: string; limit: number }): Promise<unknown>;
+    nodeId: string; limit: number; envelopeCursor?: string }, reviewer?: string): Promise<unknown>;
   agentMeetingConversation(input: { workflowId: string; executionId: string;
     nodeId: string; scope: 'public' | 'chair'; limit: number; round?: number }): Promise<unknown>;
 }

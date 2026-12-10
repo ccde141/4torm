@@ -8,9 +8,12 @@ import {
   revertBulletinChange,
   type BulletinOp,
 } from '../../../engine/cyclone/bulletin.js';
-import { loadRoom } from '../../../engine/cyclone/room-store.js';
+import { loadRoom, tryAcquireRoomLock } from '../../../engine/cyclone/room-store.js';
 import { generateSeatDuty } from '../../../engine/cyclone/seat-duty.js';
-import { addSeat, loadSeat } from '../../../engine/cyclone/seat-store.js';
+import { addSeat, loadSeat, tryAcquireSeatLock, withWorkshopSeatMutation } from '../../../engine/cyclone/seat-store.js';
+import { listWorkshopDispatches } from '../../../engine/cyclone/dispatch-store.js';
+import { tryAcquireSupervisorLock } from '../../../engine/cyclone/supervisor-store.js';
+import { loadAgent } from '../../../engine/shared/agent-loader.js';
 import {
   createWorkshop,
   createWorkshopDraft,
@@ -40,10 +43,21 @@ export interface AddWorkshopSeatInput {
   overrideAgentRole?: boolean;
 }
 
+function conversationPreview(messages: Array<{ role?: string; content: string }>): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role === 'tool' || !message.content?.trim()) continue;
+    const content = message.content.trim();
+    return content.length > 200 ? `${content.slice(0, 200)}…` : content;
+  }
+  return undefined;
+}
+
 export class CycloneWorkshopService {
   constructor(
     private readonly dataDir: string,
     private readonly changes?: CycloneChangeFeed,
+    private readonly withIdleExecutions?: <T>(workshopId: string, action: () => Promise<T>) => Promise<T>,
   ) {}
 
   list() { return listWorkshops(this.dataDir); }
@@ -76,13 +90,32 @@ export class CycloneWorkshopService {
   }
 
   async remove(workshopId: string): Promise<void> {
-    await this.require(workshopId);
-    await deleteWorkshop(this.dataDir, workshopId);
-    this.changes?.publish(workshopId, 'workshop', workshopId);
+    const remove = () => withWorkshopSeatMutation(this.dataDir, workshopId, async () => {
+      const workshop = await this.require(workshopId);
+      const releases: Array<() => void> = [];
+      const claim = (release: (() => void) | null) => {
+        if (!release) throw workshopBusy();
+        releases.push(release);
+      };
+      try {
+        claim(tryAcquireSupervisorLock(this.dataDir, workshopId));
+        for (const seatId of workshop.seatIds) claim(tryAcquireSeatLock(workshopId, seatId));
+        for (const roomId of workshop.roomIds) claim(tryAcquireRoomLock(workshopId, roomId));
+        if ((await listWorkshopDispatches(this.dataDir, workshopId)).some(item =>
+          ['queued', 'running', 'awaiting_human'].includes(item.status))) throw workshopBusy();
+        await deleteWorkshop(this.dataDir, workshopId);
+        this.changes?.publish(workshopId, 'workshop', workshopId);
+      } finally { releases.reverse().forEach(release => release()); }
+    });
+    return this.withIdleExecutions ? this.withIdleExecutions(workshopId, remove) : remove();
   }
 
   async chair(workshopId: string, chairAgentId: string) {
     await this.require(workshopId);
+    if (chairAgentId && !await loadAgent(this.dataDir, chairAgentId)) throw frameworkError({
+      code: 'CYCLONE_WORKSHOP_CHAIR_NOT_FOUND', kind: 'validation',
+      message: '会议助理 Agent 不存在或已删除', source: 'cyclone.workshops', retryable: false,
+    });
     const workshop = await setChair(this.dataDir, workshopId, chairAgentId);
     if (!workshop) throw workshopNotFound(workshopId);
     this.changes?.publish(workshopId, 'workshop', workshopId);
@@ -111,8 +144,10 @@ export class CycloneWorkshopService {
     return {
       id: workshop.id, title: workshop.title, chairAgentId: workshop.chairAgentId,
       seats: seats.filter(Boolean).map(seat => ({ id: seat!.id, agentId: seat!.agentId,
-        title: seat!.title, duty: seat!.duty, pending: !!seat!.pending })),
-      rooms: rooms.filter(Boolean).map(room => ({ id: room!.id, title: room!.title })),
+        title: seat!.title, duty: seat!.duty, pending: !!seat!.pending,
+        preview: conversationPreview(seat!.messages) })),
+      rooms: rooms.filter(Boolean).map(room => ({ id: room!.id, title: room!.title,
+        preview: conversationPreview(room!.publicMessages) })),
       bulletin,
     };
   }
@@ -162,6 +197,11 @@ export class CycloneWorkshopService {
     await openHostDirectory(workspacePath);
     return workspacePath;
   }
+}
+
+function workshopBusy() {
+  return frameworkError({ code: 'CYCLONE_WORKSHOP_BUSY', kind: 'conflict',
+    message: '工作室正在处理中或还有待处理派发', source: 'cyclone.workshops', retryable: false });
 }
 
 function workshopNotFound(workshopId: string) {

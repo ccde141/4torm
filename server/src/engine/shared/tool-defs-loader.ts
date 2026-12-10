@@ -78,7 +78,7 @@ async function skillHint(dataDir: string, skillId: string): Promise<string> {
   return [skillId, name, description].filter(Boolean).join(' · ');
 }
 
-async function useSkillDescription(dataDir: string, skillIds: string[]): Promise<string> {
+async function buildUseSkillDescription(dataDir: string, skillIds: string[]): Promise<string> {
   const ids = [...new Set(skillIds)];
   const limit = 1200;
   // 所有 ID 必须可见；超出预算时只省略详细用途，不能隐藏可用技能。
@@ -139,7 +139,7 @@ export async function loadAgentToolBindings(
   if (skillIds.length > 0) {
     const useSkill = result.find(t => t.definition.name === 'use_skill');
     if (useSkill) {
-      useSkill.definition.description = await useSkillDescription(dataDir, skillIds);
+      useSkill.definition.description = await buildUseSkillDescription(dataDir, skillIds);
     }
   }
 

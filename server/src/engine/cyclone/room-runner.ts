@@ -19,7 +19,7 @@ import { execToolUnifiedOutcome } from '../shared/exec-tool';
 import { legacyToolArguments } from '../shared/tool-arguments.js';
 import { runReActLoopNative, type ToolCaller } from '../shared/react/native-loop';
 import { runReActLoop } from '../shared/react/text-loop';
-import { buildSeatRoomSystemPrompt } from './seat-prompt';
+import { buildSeatRoomSystemPrompt, loadRoomSeatRoster } from './seat-prompt';
 import { execBulletin, readBulletinSync } from './bulletin';
 import { buildSeatVirtualToolDefs } from './virtual-tools';
 import { assertSeatCollaborationTool, filterSeatCollaborationTools, seatCollaborationPolicy } from './seat-collaboration.js';
@@ -30,6 +30,7 @@ import { reportToSupervisor, withSupervisorReporting } from './supervisor-tools.
 import { listOtherSeats, listWorkshopSeats } from './contact-registry';
 import { loadSeat, saveSeat } from './seat-store';
 import { saveRoom } from './room-store';
+import { loadWorkshop } from './workshop-store.js';
 import type { RoomData, RoomMessageSegment, SeatData } from './types';
 import { toRoomProgressEvent } from './loop-event-forwarder';
 import type { ToolPreparationProgress } from '../shared/tool-progress';
@@ -44,7 +45,6 @@ import { dispatchAcceptance } from './dispatch-acceptance.js';
 import { createRoomMessageSegments } from './room-message-segments.js';
 import { retainRoomExecutionDraft } from './room-execution-draft.js';
 import {
-  buildCycloneMemoryPrompt,
   executeCycloneMemoryTool,
   isCycloneMemoryTool,
   withCycloneMemoryTools,
@@ -54,13 +54,12 @@ import { throwForReActFailure, type ReActTermination } from '../shared/react/out
 import { executeSeatFactTool, isSeatFactTool, withSeatFactTools } from './seat-fact-tools.js';
 import { withSeatContinuity } from './seat-continuity.js';
 import { serializeCompactionMessages } from '../shared/compaction/index.js';
-import { roomRecordText } from './room-context.js';
 
 /** 群聊执行事件 */
 export type RoomEvent = import('../shared/model-request-usage.js').ModelRequestUsageEvent
   | import('../shared/compaction/contracts.js').CompactionProgress
   | import('../shared/compaction/contracts.js').CompactionNotice
-  | { type: 'input-accepted' }
+  | { type: 'input-accepted'; timestamp?: number }
   | { type: 'history-updated' }
   | { type: 'seat-start'; speaker: string; turnId: string; agentId: string }
   | { type: 'seat-waiting'; speaker: string }
@@ -75,14 +74,6 @@ export type RoomEvent = import('../shared/model-request-usage.js').ModelRequestU
   | { type: 'usage'; speaker: string; usage: TokenUsage | null }
   | { type: 'dispatch-created'; dispatch: CycloneDispatch }
   | { type: 'error'; message: string };
-
-/** 把公共消息格式化成给工位看的上下文文本 */
-function formatPublicContext(room: RoomData): string {
-  if (room.publicMessages.length === 0) return '（暂无发言）';
-  return '以下是群聊记录：\n\n' + room.publicMessages
-    .map(m => `[${m.speaker}] ${roomRecordText(m)}`)
-    .join('\n\n');
-}
 
 interface RoomSeatResult {
   content: string;
@@ -139,7 +130,6 @@ export function makeRoomToolCaller(opts: {
           return { result, ok: false };
         }
       }
-      // bulletin 假工具：群聊工位可读取和新增公告（落款为发言工位 title）
       if (tool === 'contact_read' || tool === 'supervisor_message') {
         onEvent({ type: 'tool-call', speaker, tool, args });
         try {
@@ -152,6 +142,7 @@ export function makeRoomToolCaller(opts: {
           onEvent({ type: 'tool-result', speaker, tool, ...outcome }); return outcome;
         }
       }
+      // bulletin 虚拟工具：群聊工位可读取和新增公告（落款为发言工位 title）
       if (tool === 'bulletin') {
         onEvent({ type: 'tool-call', speaker, tool, args });
         const { result, ok } = await execBulletin(dataDir, workshopId, args, seatTitle);
@@ -217,6 +208,8 @@ async function runSeatInRoom(
   dataDir: string, workshopId: string, room: RoomData, seat: SeatData,
   signal: AbortSignal | undefined, onEvent: (ev: RoomEvent) => void,
   turnId: string, roundSeq: number, dispatchStarts: DispatchStartBuffer,
+  participants: Awaited<ReturnType<typeof loadRoomSeatRoster>>,
+  workshopTitle?: string,
 ): Promise<RoomSeatResult | null> {
   const agent = await loadAgent(dataDir, seat.agentId);
   if (!agent) {
@@ -227,10 +220,6 @@ async function runSeatInRoom(
     await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode),
     { workshopId, seatId: seat.id },
   ));
-  const memorySection = await buildCycloneMemoryPrompt(
-    dataDir, agent.id, `${room.topic}\n${formatPublicContext(room)}`,
-    { workshopId, seatId: seat.id },
-  );
   // plan 模式：只放行只读工具（dangerous !== true），砍掉写工具（write/edit/delete/run_command）。
   // contact 是虚拟工具，单独热注入，不受此过滤影响。
   const planMode = room.mode === 'plan';
@@ -268,11 +257,10 @@ async function runSeatInRoom(
   const system: ContextMessage = {
     role: 'system',
     content: buildSeatRoomSystemPrompt({
-      dataDir, workshopId, seat, agent,
+      dataDir, workshopId, workshopTitle, seat, agent,
       toolDefs: [...effectiveToolDefs, ...virtualToolDefs],
-      native, wsRelPath: wsDir, topic: room.topic,
+      native, wsRelPath: wsDir, roomTitle: room.title, mode: room.mode, topic: room.topic, participants,
       dispatchTargets: seatCollaborationPolicy(seat).dispatch ? dispatchTargets : [],
-      memorySection,
       bulletinSeenAt: seat.bulletinSeenAt,
     }),
   };
@@ -373,9 +361,13 @@ export async function speakInRoom(
   // 接受输入后先落盘；后续模型或工具失败不能让已发生的发言消失。
   await saveRoom(dataDir, workshopId, room);
 
-  onEvent({ type: 'input-accepted' });
+  onEvent({ type: 'input-accepted', timestamp: room.publicMessages.at(-1)?.timestamp });
 
   try {
+    const [participants, workshop] = await Promise.all([
+      loadRoomSeatRoster(dataDir, workshopId, room.participantSeatIds),
+      loadWorkshop(dataDir, workshopId),
+    ]);
     for (const seatId of room.participantSeatIds) {
       if (signal?.aborted) break;
       const queuedSeat = await loadSeat(dataDir, workshopId, seatId);
@@ -393,6 +385,7 @@ export async function speakInRoom(
           currentSeat = freshSeat;
           return runSeatInRoom(
             dataDir, workshopId, room, freshSeat, signal, onEvent, turnId, roundSeq, dispatchStarts,
+            participants, workshop?.title,
           );
         },
       });

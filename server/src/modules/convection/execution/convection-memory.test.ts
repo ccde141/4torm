@@ -3,33 +3,45 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import type { LoadedAgent } from '../../../engine/shared/agent-loader.js';
 import { listMemory, readMemory } from '../../../engine/shared/agent-memory.js';
+import type { ConvectionSessionData } from '../infrastructure/session-store.js';
 import {
-  buildConvectionMemoryPrompt,
   executeConvectionMemoryTool,
   withConvectionMemoryTools,
 } from './convection-memory.js';
+import { buildAgentMessages } from './participant-context.js';
 
-test('对流参与者使用各自 Agent 的长期记忆且互不串线', async t => {
+test('对流参会者有私有记忆工具，会议议题不会触发自动注入', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'convection-memory-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
-  await executeConvectionMemoryTool(dataDir, 'agent-a', 'memory_write', {
+  await executeConvectionMemoryTool(dataDir, 'agent-a', 'memory_manage', {
+    action: 'create',
     summary: 'release-alpha preference', detail: 'A 记得用户偏好灰度发布。', category: 'fact', tags: 'release-alpha',
-  });
-  await executeConvectionMemoryTool(dataDir, 'agent-b', 'memory_write', {
-    summary: 'budget-beta experience', detail: 'B 记得预算必须保留缓冲。', category: 'fact', tags: 'budget-beta',
-  });
+  }, 'room-fixture');
+  const session: ConvectionSessionData = { id: 'room-fixture', title: 'Release', chairAgentId: 'chair',
+    participantAgentIds: ['agent-a', 'agent-b'], topic: 'release-alpha preference', publicMessages: [],
+    chairMessages: [], createdAt: '', updatedAt: '' };
+  const agent: LoadedAgent = { id: 'agent-a', name: 'Agent A', model: 'fixture:model', rolePrompt: '',
+    promptProfile: 'balanced', temperature: 0.7, tools: [], toolMode: 'selected', skills: [],
+    workspace: '', sandboxLevel: 'project' };
 
-  const promptA = await buildConvectionMemoryPrompt(dataDir, 'agent-a', 'release-alpha');
-  const promptB = await buildConvectionMemoryPrompt(dataDir, 'agent-b', 'budget-beta');
-  assert.match(promptA, /灰度发布/);
-  assert.doesNotMatch(promptA, /预算必须/);
-  assert.match(promptB, /预算必须/);
-  assert.doesNotMatch(promptB, /灰度发布/);
+  for (const native of [true, false]) {
+    const { messages, toolDefs } = await buildAgentMessages(dataDir, session, agent, native);
+    assert.doesNotMatch(messages[0].content, /灰度发布/);
+    assert.deepEqual(toolDefs.map(tool => tool.name), ['recall_search', 'recall_read', 'memory_manage']);
+  }
 
   const [row] = await listMemory(dataDir, 'agent-a');
-  assert.equal((await readMemory(dataDir, 'agent-a', row.slug))?.source, 'convection');
+  const args = { id: `memory:${row.slug}` };
+  assert.match(await executeConvectionMemoryTool(dataDir, 'agent-a', 'recall_search',
+    { kind: 'memory', query: 'release-alpha' }) ?? '', /release-alpha/);
+  assert.match(await executeConvectionMemoryTool(dataDir, 'agent-a', 'recall_read', args) ?? '', /灰度发布/);
+  await assert.rejects(executeConvectionMemoryTool(dataDir, 'agent-b', 'recall_read', args), /RECALL_SOURCE_UNAVAILABLE/);
+  const entry = await readMemory(dataDir, 'agent-a', row.slug);
+  assert.equal(entry?.source, 'convection');
+  assert.equal(entry?.originSession, session.id);
 });
 
 test('对流追加记忆工具但不复制已有同名定义', () => {

@@ -40,6 +40,23 @@ export function cycloneAgentDispatchManifests(): ModuleMethodManifest[] {
       required: ['workshopId', 'roomId', 'dispatchId'],
       properties: { workshopId: id, roomId: id, dispatchId: id } },
     output: { mode: 'inline', budget: { textChars: { default: 3_000, max: 5_000 } } },
+  }, ...[
+    ['dismissCollaborationDispatch', 'dismiss_collaboration_dispatch', '忽略来源群聊中的派发，同时标记为已读。'],
+    ['markCollaborationDispatchRead', 'mark_collaboration_dispatch_read', '把来源群聊中的派发标记为已读，保留原决定。'],
+  ].map(([method, name, description]): ModuleMethodManifest => ({
+    id: method, kind: 'command', permission: 'intervene', audiences: ['agent', 'internal'],
+    agentTool: { name, description },
+    inputSchema: { type: 'object', additionalProperties: false,
+      required: ['workshopId', 'roomId', 'dispatchId'], properties: { workshopId: id, roomId: id, dispatchId: id } },
+    output: { mode: 'inline', budget: { textChars: { default: 3_000, max: 5_000 } } },
+  })), {
+    id: 'markCollaborationSeatDispatchesRead', kind: 'command', permission: 'intervene',
+    audiences: ['agent', 'internal'],
+    agentTool: { name: 'mark_collaboration_seat_dispatches_read',
+      description: '将指定工位已完成或失败的未读派发标记为已读，返回实际更新的派发 ID。' },
+    inputSchema: { type: 'object', additionalProperties: false,
+      required: ['workshopId', 'seatId'], properties: { workshopId: id, seatId: id } },
+    output: { mode: 'inline' },
   }];
 }
 
@@ -59,7 +76,23 @@ export function cycloneAgentDispatchHandlers(
       const { workshopId, roomId, dispatchId } = input as ReturnType<typeof parseInclude>;
       return service.include(workshopId, roomId, dispatchId);
     } },
+    dismissCollaborationDispatch: dispatchDecision((...ids) => service.dismiss(...ids)),
+    markCollaborationDispatchRead: dispatchDecision((...ids) => service.markRead(...ids)),
+    markCollaborationSeatDispatchesRead: { parse: value => {
+      const item = exact(value, ['workshopId', 'seatId']);
+      return { workshopId: identifier(item.workshopId), seatId: identifier(item.seatId) };
+    }, invoke: (_context, input) => {
+      const { workshopId, seatId } = input as { workshopId: string; seatId: string };
+      return service.markSeatRead(workshopId, seatId);
+    } },
   };
+}
+
+function dispatchDecision(invoke: (workshopId: string, roomId: string, dispatchId: string) => Promise<unknown>): ModuleMethodHandler {
+  return { parse: parseInclude, invoke: (_context, input) => {
+    const { workshopId, roomId, dispatchId } = input as ReturnType<typeof parseInclude>;
+    return invoke(workshopId, roomId, dispatchId);
+  } };
 }
 
 function parseList(value: unknown) {

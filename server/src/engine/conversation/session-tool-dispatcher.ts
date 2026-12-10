@@ -12,27 +12,28 @@ import {
 } from '../shared/tool-registration.js';
 import { readAgentCollaborationSnapshot } from '../collaboration/agent-gateway.js';
 import type { ToolDef } from '../shared/tool-defs-loader.js';
-import { executeFrameworkGuideTool } from './framework-guide-tool.js';
-import { executeDelegateToolOutcome, type DelegateToolEvent } from './delegate-tool.js';
+import { executeLiveFrameworkGuideTool } from './framework-guide-tool.js';
 import { FileChangeLedger } from './file-change-ledger.js';
 import { ToolDispatchRegistry, type ToolDispatchHandler } from './tool-dispatch-registry.js';
 
 type ToolArgs = Record<string, string>;
 type DispatchResult = string | ToolCallOutcome;
-type ToolEvent = DelegateToolEvent
-  | { type: 'tool-call'; tool: string; args: ToolArguments }
+type ToolEvent = { type: 'tool-call'; tool: string; args: ToolArguments }
   | { type: 'tool-result'; tool: string; result: string; ok: boolean; meta?: unknown };
 
 export interface SessionToolExtension {
   definitions: ToolDef[];
   silentTools?: readonly string[];
+  interruptibleWaitTools?: readonly string[];
   guideDefinitions?: ToolDef[];
+  refresh?(signal?: AbortSignal): Promise<boolean>;
   call(
     name: string, args: ToolArgs, signal?: AbortSignal,
   ): Promise<string | { result: string; meta?: unknown }>;
 }
 
 export interface SessionToolDispatcherInput {
+  memoryOrigin?: { source: string; sessionId: string };
   executionOwner?: import('../../services/execution-capability-registry.js').ExecutionCapabilityOwner;
   toolMediaScope?: import('../shared/tool-media-access.js').ToolMediaScope;
   dataDir: string;
@@ -41,14 +42,15 @@ export interface SessionToolDispatcherInput {
   workspace: string;
   sandboxLevel: SandboxLevel;
   signal: AbortSignal;
+  subscribeHumanInput?: (listener: () => void) => () => void;
   guideToolDefs: ToolDef[];
   ledger: FileChangeLedger;
   emit(event: ToolEvent): void;
   setPendingRegistration(proposal: ToolRegistrationProposal): void;
   sessionId?: string;
   mainAgent?: boolean;
+  collaborationRole?: 'monsoon';
   allowAsk?: boolean;
-  allowDelegate?: boolean;
   memberTools?: string[];
   extension?: SessionToolExtension;
   interceptTool?: (tool: string, args: ToolArgs) => string | null;
@@ -56,11 +58,12 @@ export interface SessionToolDispatcherInput {
 
 export function createSessionToolCaller(input: SessionToolDispatcherInput): ToolCaller {
   const registry = new ToolDispatchRegistry<ToolArgs, DispatchResult>(buildHandlers(input));
-  const extensionNames = new Set(input.extension?.definitions.map(tool => tool.name) ?? []);
   return { call: async (tool, rawArgs) => {
     const args = legacyToolArguments(rawArgs);
+    if (tool === 'delegate') return failed(input, tool, args,
+      '旧 delegate 已移除；请使用本会话已开放的异步派工能力。');
     if (input.memberTools && !input.memberTools.includes(tool)) throw new Error('TEAM_TOOL_NOT_ALLOWED');
-    if (!extensionNames.has(tool)) {
+    if (!input.extension?.definitions.some(definition => definition.name === tool)) {
       const intercepted = input.interceptTool?.(tool, args);
       if (intercepted !== undefined && intercepted !== null) {
         emitResult(input, tool, args, intercepted, true);
@@ -81,10 +84,10 @@ function buildHandlers(input: SessionToolDispatcherInput): ToolDispatchHandler<T
   handlers.push(
     exact('ask', args => executeAsk(input, args)),
     exact('register_tool', args => executeRegistration(input, args)),
-    exact('delegate', args => executeDelegate(input, args)),
     matching('background', isBackgroundExecutionTool,
       (tool, args) => executeBackground(input, tool, args)),
-    matching('memory', tool => (MEMORY_TOOL_NAMES as readonly string[]).includes(tool),
+    matching('memory', tool => (MEMORY_TOOL_NAMES as readonly string[]).includes(tool)
+      && !input.extension?.definitions.some(definition => definition.name === tool),
       (tool, args) => executeMemory(input, tool, args)),
     exact('task_board', args => executeBoard(input, args)),
     exact('framework_status', args => executeFrameworkStatus(input, args)),
@@ -111,17 +114,26 @@ async function executeExtension(
   input: SessionToolDispatcherInput, tool: string, args: ToolArgs,
 ): Promise<string> {
   const silent = input.extension?.silentTools?.includes(tool);
-  if (!silent) input.emit({ type: 'tool-call', tool, args });
+  const subscribe = input.extension?.interruptibleWaitTools?.includes(tool) ? input.subscribeHumanInput : undefined;
+  const interrupted = subscribe ? new AbortController() : undefined;
+  const release = interrupted && subscribe?.(() => interrupted.abort());
+  const signal = interrupted ? AbortSignal.any([input.signal, interrupted.signal]) : input.signal;
   try {
-    const output = await input.extension!.call(tool, args, input.signal);
+    if (!silent) input.emit({ type: 'tool-call', tool, args });
+    const output = await input.extension!.call(tool, args, signal);
     const result = typeof output === 'string' ? output : output.result;
     const meta = typeof output === 'string' ? undefined : output.meta;
     if (!silent) input.emit({ type: 'tool-result', tool, result, ok: true, ...(meta ? { meta } : {}) });
     return result;
   } catch (error) {
+    if (interrupted?.signal.aborted && !input.signal.aborted && error === interrupted.signal.reason) {
+      const result = JSON.stringify({ interrupted: 'human_input', message: '收到人类新消息，本次等待已结束。' });
+      if (!silent) input.emit({ type: 'tool-result', tool, result, ok: true });
+      return result;
+    }
     if (!silent) input.emit({ type: 'tool-result', tool, result: message(error), ok: false });
     throw error;
-  }
+  } finally { release?.(); }
 }
 
 async function executeAsk(input: SessionToolDispatcherInput, args: ToolArgs): Promise<DispatchResult> {
@@ -152,12 +164,6 @@ async function executeRegistration(
   }
 }
 
-async function executeDelegate(input: SessionToolDispatcherInput, args: ToolArgs): Promise<DispatchResult> {
-  if (input.allowDelegate === false) return failed(input, 'delegate', args,
-    '当前入口不支持 delegate，请在本轮内直接完成任务。');
-  return executeDelegateToolOutcome({ ...input, args, emit: input.emit });
-}
-
 async function executeBackground(
   input: SessionToolDispatcherInput, tool: string, args: ToolArgs,
 ): Promise<DispatchResult> {
@@ -176,7 +182,8 @@ async function executeMemory(
 ): Promise<DispatchResult> {
   input.emit({ type: 'tool-call', tool, args });
   try {
-    const result = await execMemoryTool(input.dataDir, input.agentId, 'conversation', tool, args, input.sessionId);
+    const result = await execMemoryTool(input.dataDir, input.agentId, input.memoryOrigin?.source ?? 'conversation',
+      tool, args, input.memoryOrigin?.sessionId ?? input.sessionId);
     input.emit({ type: 'tool-result', tool, result, ok: true });
     return result;
   } catch (error) {
@@ -202,7 +209,7 @@ async function executeFrameworkStatus(
   try {
     const snapshot = await readAgentCollaborationSnapshot({
       view: 'summary', limit: 10, maxTextChars: 2_000, maxTextLines: 40,
-    }, { agentId: input.agentId, sessionId: input.sessionId, signal: input.signal });
+    }, { agentId: input.agentId, sessionId: input.sessionId, signal: input.signal, role: input.collaborationRole });
     const result = JSON.stringify(snapshot);
     input.emit({ type: 'tool-result', tool: 'framework_status', result, ok: true });
     return result;
@@ -215,9 +222,8 @@ async function executeFrameworkGuide(
   input: SessionToolDispatcherInput, args: ToolArgs,
 ): Promise<DispatchResult> {
   input.emit({ type: 'tool-call', tool: 'framework_guide', args });
-  const outcome = executeFrameworkGuideTool({
-    mainAgent: !!input.mainAgent, dataDir: input.dataDir, agentId: input.agentId,
-    sessionId: input.sessionId, args, toolDefs: input.guideToolDefs,
+  const outcome = await executeLiveFrameworkGuideTool({
+    ...input, mainAgent: !!input.mainAgent, args, toolDefs: input.guideToolDefs,
   });
   input.emit({ type: 'tool-result', tool: 'framework_guide', ...outcome });
   return outcome;

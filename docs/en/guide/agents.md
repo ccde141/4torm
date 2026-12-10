@@ -4,23 +4,24 @@
 
 The Console is the management entry point for every agent. Agents created here persist and can be reused in Monsoon, Convection, Cyclone, Tradewind, and Tide. You configure one agent, not a temporary role tied to a conversation.
 
-Each card shows the agent's name, role, current status, recent activity, default model, and workspace. The summary shows the total agent count, idle count, and conversation count. Select the whole card to open details and change its configuration.
+Each card shows the agent's name, role, work style, current status, recent activity, default model, and workspace. The summary shows the total agent count, idle count, and conversation count, and lets you filter by status and work style. Select the whole card to open details and change its configuration.
 
 Status and recent activity come from actual feature runs. If some activity cannot be read, the card indicates incomplete information. An unavailable model configuration is shown separately.
 
-![Example agent cards in the Console](/images/guide/agent-console-current.png)
+![Console overview](/images/guide/console.webp)
 
 ## View Agent Details
 
-Select a card to open the detail window. Its navigation includes **Overview**, **Statistics**, **Configuration**, **Prompt**, **Tools**, **Skills**, and **Memory**.
+Select a card to open the detail window. Its navigation includes **Overview**, **Statistics**, **Configuration**, **Prompt**, **Tools**, **Skills**, **Memory**, and **Work records**.
+
+![Agent details and persistent configuration tabs](/images/guide/agent-detail.webp)
 
 - **Overview** shows the current state and recent attributable work. Select an item to inspect its feature, status, and available records. When there is a destination, you can open the original feature.
 - **Statistics** counts only visible items explicitly attributed to this agent. It indicates when some features could not be read.
 - **Configuration, Prompt, Tools, Skills, and Memory** contain the agent's persistent settings. Save configuration changes to apply them.
+- **Work records** lists this agent's compaction records from Monsoon conversations. You can search by keyword and open the source conversation.
 
 See [Memory and Recall](./memory) for saving memories, retrieval, model selection, and recall timing.
-
-![Agent details and current status](/images/guide/agent-detail-current.png)
 
 ## Create an Agent
 
@@ -28,11 +29,10 @@ Select **Create Agent** in the upper-right corner. The form has **Basic**, **Pro
 
 The **Prompt** tab starts with a general collaboration prompt covering fact-checking, tool use, handoffs, and reporting results. Adapt it to the Agent's purpose. It is a starting point for newly created Agents and does not replace prompts already saved for existing Agents.
 
-![Basic settings while creating an agent](/images/guide/agent-create-current.png)
-
 - **Name** is how the agent appears throughout the app.
 - **Role** is a short UI label. It does not replace the role prompt.
 - **Description** explains the agent's responsibility.
+- **Work style** sets the agent's default approach. In **Prompt**, choose **Rigorous engineering**, **Everyday balance**, or **Role-led creativity**. Filter by style in the Console or switch it directly at the top of the detail window.
 - **Default model** is the model the agent normally uses. If left empty, 4torm chooses the first registered model.
 - **Workspace** defaults to an independent directory for the agent; you may enter another path.
 - **Execution permission** can be **Project** or **Unrestricted**. It controls the paths accessible to built-in file tools. See [Security and Isolation](../architecture/security) for the exact boundary.
@@ -43,15 +43,13 @@ You can select an avatar image up to 20 MB. Before saving, 4torm centers and cro
 
 **Tools** determine what an agent can call. **Skills** supply methods and knowledge for particular kinds of work. Built-in framework tools are enabled for a new agent; custom and MCP tools require explicit selection.
 
-On the agent's **Tools** page, framework collaboration capabilities are grouped under Convection, Cyclone, Tradewind, and Tide. You can enable or disable a whole group; Cyclone and Tradewind also let you select individual operations.
+On the agent's **Tools** page, framework collaboration capabilities are grouped under Convection, Cyclone, Tradewind, and Tide. Each group has a single switch.
 
 The agent receives instructions for enabled capabilities. Your selection determines which operations it can call, such as creating collaboration structures or scheduled tasks, starting execution, checking progress, and reading results.
 
 Foundation, custom, and MCP tools appear in separate sections. Select the tools you need, then click **Save** to apply the changes.
 
-![Framework capability groups on the agent Tools page](/images/guide/agent-configuration-current.png)
-
-Installed skills are enabled for a new agent by default and can be deselected individually. Their instructions do not occupy conversation context continuously; the agent loads a skill through `use_skill` when needed. Tools bundled with a skill are added with that skill and need not be selected again in the ordinary tool list.
+For a new agent, only the `browser` skill is preselected when installed. You can deselect it and choose other skills as needed. The agent loads enabled instructions through `use_skill` when needed. Tools bundled with an enabled skill join the agent's tool list.
 
 A warning beside a tool name indicates that it can write or delete files, run commands, or perform similar actions. It does not mean every call displays another confirmation prompt.
 
@@ -95,6 +93,12 @@ During compaction, you can view its status or stop the operation.
 The corresponding history is replaced only after the new summary is saved successfully. Stopping or failing before that point leaves the original content in place, and you can start compaction again.
 
 After completion, select the **History summary** divider to read the summary. The original records from before compaction remain available to review.
+
+## Delegation
+
+Open **Settings** under **Configuration** in the sidebar and select **Delegation** to configure the coordinator models for Cyclone and Tradewind.
+
+Choose **Follow the originating conversation** to use the conversation model when the delegation starts. You can also choose a dedicated model for the workspace. Save your selection to apply it.
 
 ## Modify or Delete an Agent
 

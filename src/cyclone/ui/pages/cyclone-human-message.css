@@ -1,0 +1,54 @@
+.cyclone-transcript.chat__messages .chat__message--user {
+  max-inline-size: min(85%, 46rem);
+}
+.cyclone-transcript.chat__messages .chat__message--user > .chat__bubble {
+  position: relative;
+  padding: var(--space-3) var(--space-4);
+  background: var(--glass-reading-surface);
+  border: 1px solid var(--cyclone-reading-border);
+  border-radius: var(--radius-lg);
+  border-start-end-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  box-shadow: var(--glass-panel-edge);
+  overflow-wrap: anywhere;
+}
+.cyclone-transcript.chat__messages .chat__message--user > .chat__bubble::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px solid rgb(246 248 252 / .92);
+  border-inline-end-width: 2px;
+  border-radius: inherit;
+  mask-image: linear-gradient(to left, #000 3px, rgb(0 0 0 / .72) 10px, transparent 24px);
+  box-shadow: none;
+  pointer-events: none;
+}
+.cyclone-transcript .chat__message--user > .chat__bubble > :is(.md-bubble, .chat__content) {
+  color: var(--color-text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+}
+.cyclone-transcript .chat__message--user > .chat__avatar {
+  background: var(--glass-reading-surface);
+  border-color: color-mix(in srgb, var(--cyclone-reading-border) 72%, rgb(246 248 252 / .92));
+  box-shadow: none;
+  text-shadow: var(--glass-panel-text-shadow);
+}
+.cyclone-transcript .chat__message--user > .chat__bubble > .chat__bubble-actions {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  border: 0;
+}
+.cyclone-transcript .chat__message--user > .chat__bubble:has(> .chat__timestamp) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+}
+.cyclone-transcript .chat__message--user > .chat__bubble > * { grid-column: 1 / -1; }
+.cyclone-transcript .chat__message--user > .chat__bubble > .chat__timestamp { grid-column: 1; }
+.cyclone-transcript .chat__message--user > .chat__bubble > .chat__timestamp + .chat__bubble-actions { grid-column: 2; }
+@media (max-width: 600px) {
+  .cyclone-transcript.chat__messages .chat__message--user { max-inline-size: 100%; gap: var(--space-2); }
+  .cyclone-transcript .chat__message--user > .chat__avatar { width: 26px; height: 26px; }
+}

@@ -14,6 +14,8 @@ import { normalizeZhipuConfig } from '../config/zhipu-config.js';
 import { normalizeDashScopeConfig } from '../config/dashscope-config.js';
 import { normalizeMiniMaxConfig } from '../config/minimax-config.js';
 import { mergeCustomRequestParameters } from './custom-request-parameters.js';
+import { isHistoryPolicy } from '../contracts/reasoning-state.js';
+import { providerHost } from './host.js';
 
 export type { ProviderModelCapabilities, ProviderModelIdentity } from '../contracts/provider-adapter.js';
 
@@ -27,7 +29,24 @@ export async function discoverProviderRuntimeCapabilities(
 export function resolveProviderModelCapabilities(
   identity: ProviderModelIdentity,
 ): ProviderModelCapabilities {
-  return resolveProviderAdapter(identity).capabilities;
+  const adapter = resolveProviderAdapter(identity);
+  const capabilities = adapter.capabilities;
+  const policy = identity.reasoningHistory;
+  if (policy !== undefined && !isHistoryPolicy(policy)) {
+    throw new Error(`模型 ${identity.model} 的思考历史回传格式无效`);
+  }
+  if (policy && policy !== 'auto') return { ...capabilities, reasoningHistory: policy };
+  if (identity.providerType === 'openai-cloud'
+    || (adapter.id === 'openai-compatible' && providerHost(identity.baseUrl) === 'api.openai.com')) {
+    return { ...capabilities, reasoningHistory: 'omit' };
+  }
+  if (adapter.id === 'lmstudio' && /(?:^|[/_-])gpt-oss\b/i.test(identity.model)) {
+    return { ...capabilities, reasoningHistory: 'reasoning' };
+  }
+  if (adapter.id === 'minimax' && /^minimax-m3(?:\.1-flash)?$/i.test(identity.model)) {
+    return { ...capabilities, reasoningHistory: 'reasoning_content' };
+  }
+  return capabilities;
 }
 
 export function resolveMaxOutputTokens(

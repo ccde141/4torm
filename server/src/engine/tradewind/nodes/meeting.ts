@@ -31,7 +31,7 @@ import {
   type MeetingParticipant,
 } from '../execution/meeting-session';
 import type { MeetingEndResult } from '../execution/meeting-handlers';
-import { handleMeetingOpen } from '../execution/meeting-handlers';
+import { handleMeetingOpen } from '../execution/meeting-opening.js';
 import { broadcastToMeeting, setMeetingIdentity, clearMeetingIdentity } from '../streaming/meeting-broadcast';
 import { appendNodeContext } from '../foundation/node-context-store';
 import { markEnvelopePending, markEnvelopeDone } from '../foundation/node-status-store';
@@ -41,6 +41,7 @@ import path from 'node:path';
 import { getMeetingUsageFileName, getMeetingsDir } from '../foundation/archive-paths.js';
 import { ExecutionRegistry } from '../execution/execution-registry';
 import { finishMeetingCompactions, waitForMeetingCompactions } from '../execution/meeting-compaction-progress.js';
+import { tradewindWorkspaceDir } from '../../../services/data-paths.js';
 
 /** 活跃会议注册表：nodeId → { session, resolve } */
 export interface ActiveMeeting {
@@ -53,13 +54,15 @@ export interface ActiveMeeting {
   dataDir: string;
   /** 执行归档目录 */
   runDir: string;
-  /** 工作流共享 workspace 相对路径 */
-  workspace: string;
+  /** 工作流共享工作区绝对路径 */
+  readonly workspace: string;
   signal: AbortSignal;
   /** 当前轮次的 AbortController——中断当前 speak 用 */
   roundAbort: AbortController | null;
   /** 当前公共发言轮次身份；用来阻止旧停止请求误伤新一轮。 */
   roundIdentity: { runId: string; startedAt: string } | null;
+  /** A retained meeting can be replaced only after its explicit context commit settles. */
+  pendingContextWrite?: Promise<void>;
   /** 压缩归档目录 */
   compactArchiveDir: string;
   /** 团队名册（纪要注入用） */
@@ -124,6 +127,9 @@ export class MeetingExecutor implements NodeExecutor {
   }
 
   private async runMeeting(ctx: ExecutionContext, envelopes: import('../foundation/types').Envelope[]): Promise<void> {
+    const previous = activeMeetings.get(ctx.nodeId, ctx.executionId);
+    while (previous?.pendingContextWrite) await previous.pendingContextWrite;
+    if (ctx.signal.aborted) return;
 
     const config = ctx.nodeConfig as {
       chairAgentId: string;
@@ -147,13 +153,17 @@ export class MeetingExecutor implements NodeExecutor {
     const topic = envelopes.map(e => e.content).join('\n') || '工作流会议';
 
     const meetingLabel = (ctx.nodeConfig as any)._nodeLabel || ctx.nodeId;
+    const workspace = tradewindWorkspaceDir(ctx.dataDir, ctx.workflowId);
+    const chairNodes = Object.keys(ctx.nodeAgentMap).filter(id => ctx.nodeAgentMap[id] === config.chairAgentId);
 
     // 创建内存态 session
     const session = createMeetingSession({
       executionId: ctx.executionId, workflowId: ctx.workflowId,
+      workspace,
       nodeId: ctx.nodeId,
       meetingLabel,
       chairAgentId: config.chairAgentId,
+      ...(chairNodes.length === 1 && { chairNodeId: chairNodes[0] }),
       participants,
       topic,
       usageFile: path.join(getMeetingsDir(ctx.runDir), getMeetingUsageFileName(ctx.nodeId)),
@@ -161,14 +171,11 @@ export class MeetingExecutor implements NodeExecutor {
 
     ctx.emit(BUILTIN_EVENT_IDS.MEETING_START, {
       chairAgentId: config.chairAgentId,
-      participants: participants.map(p => p.label),
+      participants: session.participants.map(p => p.label),
     });
 
     // 提前注册到 activeMeetings，使 /status 端点在 opening 阶段可用
-    const workspaceRel = `data/tradewind/workflows/${ctx.workflowId}/workspace`;
-    const projectDir = path.resolve(ctx.dataDir, '..');
-    const workspaceAbs = path.resolve(projectDir, workspaceRel);
-    const compactArchiveDir = path.join(workspaceAbs, 'transcripts', 'bak', `meeting_${meetingLabel}`);
+    const compactArchiveDir = path.join(workspace, 'transcripts', 'bak', `meeting_${meetingLabel}`);
 
     const teamRoster: Array<{ label: string; role: string }> = [];
     for (const [nid, role] of Object.entries(ctx.nodeRoleMap)) {
@@ -187,7 +194,7 @@ export class MeetingExecutor implements NodeExecutor {
       workflowId: ctx.workflowId,
       dataDir: ctx.dataDir,
       runDir: ctx.runDir,
-      workspace: workspaceRel,
+      get workspace() { return session.workspace!; },
       signal: ctx.signal,
       roundAbort: null,
       roundIdentity: null,
@@ -196,7 +203,8 @@ export class MeetingExecutor implements NodeExecutor {
     });
     setMeetingIdentity(ctx.nodeId, ctx.workflowId, ctx.executionId);
     ctx.signal.addEventListener('abort', () => {
-      void waitForMeetingCompactions(session).then(() => {
+      const current = activeMeetings.get(ctx.nodeId, ctx.executionId);
+      void Promise.all([waitForMeetingCompactions(session), current?.pendingContextWrite]).then(() => {
         if (activeMeetings.get(ctx.nodeId, ctx.executionId)?.session !== session) return;
         activeMeetings.delete(ctx.nodeId, ctx.executionId);
         clearMeetingIdentity(ctx.nodeId, ctx.executionId);
@@ -213,7 +221,6 @@ export class MeetingExecutor implements NodeExecutor {
     try {
       await handleMeetingOpen({
         dataDir: ctx.dataDir,
-        workspace: `data/tradewind/workflows/${ctx.workflowId}/workspace`,
         session,
         envelopeContent,
         signal: ctx.signal,
@@ -252,12 +259,12 @@ export class MeetingExecutor implements NodeExecutor {
     const broadcastBlock = formatMeetingBroadcast({
       meetingLabel,
       topic: session.topic,
-      participants: participants.map(p => p.label),
+      participants: session.participants.map(p => p.label),
       minutes: endResult.minutes,
       transcript: endResult.transcript,
     });
 
-    for (const participant of participants) {
+    for (const participant of session.participants) {
       const runner = activeNodeRunners.get(participant.nodeId, ctx.executionId);
       if (runner) {
         runner.appendSystemMessage(broadcastBlock);
@@ -278,7 +285,7 @@ export class MeetingExecutor implements NodeExecutor {
     const handoffContent = draft.seal(
       [
         `话题：${session.topic}`,
-        `参与者：${participants.map(p => p.label).join('、')}`,
+        `参与者：${session.participants.map(p => p.label).join('、')}`,
         `完整纪要与对话快照已注入会议参与者的上下文，下游节点请基于自身角色继续工作。`,
       ].join('\n'),
     );

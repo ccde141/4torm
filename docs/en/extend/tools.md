@@ -8,7 +8,7 @@ Global tools, skill tools, and MCP tools all enter an agent's available tool set
 
 Enable tools in the Console agent configuration. New agents select framework tools by default. Custom and MCP tools require explicit selection; tools bundled with enabled skills are added automatically.
 
-A dangerous marker identifies write, delete, or command capability and supports restrictions such as Cyclone `plan` mode. It does not imply a confirmation prompt before every call.
+A dangerous marker identifies write, delete, or command capability. Cyclone `plan` rooms omit marked tools from each speaker's tool list. Collaboration actions such as contacts keep their own permissions. The marker does not add a confirmation prompt to every call.
 
 ## Tool Catalog
 
@@ -16,10 +16,13 @@ Open **Capabilities → Tools**. The catalog has separate **Framework tools** an
 
 Framework collaboration capabilities are grouped by feature, with foundation tools listed separately. Expand a group to view tool purposes and parameter definitions. Framework definitions are read-only. To enable or disable tools for an agent, open that agent's **Tools** configuration in the Console.
 
+![Tool catalog and capability groups](/images/extend/tools.webp)
+
 ## Built-In Tools
 
 | Tool | Purpose |
 |------|---------|
+| `read_image` | Read a local image file for vision-capable models |
 | `read_file` | Read file content |
 | `write_file` | Create or overwrite a file |
 | `edit_file` | Replace exact file content |
@@ -31,11 +34,11 @@ Framework collaboration capabilities are grouped by feature, with foundation too
 | `webfetch_advanced` | Fetch dynamic pages through a browser |
 | `use_skill` | Load enabled skill instructions on demand |
 
-Feature-owned capabilities such as `ask`, taskboards, the Monsoon session team, and `delegate` in supported workspaces are not global tools. Framework definitions live in `server/src/tools/framework/catalog.json`, are read-only in the Tools page, and cannot be replaced by user definitions.
+`webfetch` reads static pages and API responses over HTTP. Use `webfetch_advanced` for dynamic rendering, which requires Playwright Chromium on the backend. When running from source, install it separately from the repository root with `npx playwright install chromium`.
+
+Feature-owned capabilities such as `ask`, taskboards, the Monsoon agent team, and internal subtask delegation in Cyclone and Tradewind are not global tools. Built-in definitions are maintained by the system, appear read-only in the Tools page, and cannot be replaced by custom definitions.
 
 ## Create and Manage Tools
-
-![Framework tools grouped by feature and a separate custom tools section, shown in Chinese](/images/extend/tool-registry-current.png)
 
 In **Custom tools**, select **Add custom tool**, provide a stable unique name, purpose, JSON Schema arguments, dangerous marker, execution lifecycle, and either a command template or custom JavaScript executor, then select **Register tool**. Existing custom tools can be edited or deleted.
 
@@ -164,7 +167,7 @@ const file = resolvePath(args.filePath, ctx, { write: true })
 
 ## Skill Tools
 
-Skills may bundle `tools.json` and `executors/`. Their executors load from the skill first, then fall back to the global executor directory. Avoid duplicate names across global tools and skills. See [Skills](./skills).
+Skills may bundle `tools.json` and `executors/`. Their executors load strictly from the skill's own `executors/` directory and never fall back to global executors. Avoid duplicate names across global tools and skills. See [Skills](./skills).
 
 ## MCP Tools
 
@@ -172,16 +175,20 @@ MCP tools come from external services and use neither the local registry nor Jav
 
 ## Storage and API
 
+Local custom tools and executors live under:
+
 ```text
-server/src/tools/framework/catalog.json  # read-only framework catalog
-data/tools/registry.json                 # local custom definitions
-data/tools/executors/{executorFile}.js
+data/tools/
+  registry.json             # local custom definitions, generated at runtime
+  registry.template.json    # blank template
+  executors/
+    {executorFile}.js
 ```
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/api/tools/catalog` | Merge framework and custom catalogs |
-| `PUT` | `/api/tools/custom` | Save custom tools; framework overrides are rejected |
+| `GET` | `/api/tools/catalog` | Read the combined catalog of built-in and custom tools |
+| `PUT` | `/api/tools/custom` | Save custom tools; built-in overrides are rejected |
 | `POST` | `/api/tools/exec` | Execute a local tool |
 
-Taskboard execution observation uses separate APIs and is not part of tool registration. Core implementation lives in the framework catalog, `custom-registry.ts`, `tool-defs-loader.ts`, `tool-executor.ts`, tool routes, and the frontend tool store.
+Taskboard execution observation uses separate APIs and is not part of tool registration.

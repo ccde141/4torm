@@ -66,7 +66,7 @@ test('Agent 一次开启对流后获得会议闭环工具，关闭后旧上下�
     (error as { data?: { code?: string } }).data?.code === 'CAPABILITY_DISABLED');
 });
 
-test('真实对流工厂在回复中向 Agent 暴露内存快照和空助理私聊', async t => {
+test('Agent 只读取已发布内容，无法查询运行草稿和会议助理私聊', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-convection-live-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const feature = createConvectionFeature({ dataDir });
@@ -88,9 +88,7 @@ test('真实对流工厂在回复中向 Agent 暴露内存快照和空助理私�
   const current = await gateway.invokeTool('read_discussion', { sessionId: room.id }, identity) as {
     messages: Array<{ content: string; complete?: boolean }>; notice?: string;
   };
-  assert.equal(current.messages.at(-1)?.content, '正在分析');
-  assert.equal(current.messages.at(-1)?.complete, false);
-  assert.match(current.notice ?? '', /尚未完全回复完成/);
+  assert.ok(!current.messages.some(item => item.content.includes('正在分析')));
   const rounds = await gateway.invokeTool('list_discussion_rounds', {
     sessionId: room.id,
   }, identity) as { items: Array<{ roundId: string; status: string }> };
@@ -98,12 +96,12 @@ test('真实对流工厂在回复中向 Agent 暴露内存快照和空助理私�
   const round = await gateway.invokeTool('read_discussion_round', {
     sessionId: room.id, roundId: rounds.items[0]!.roundId,
   }, identity) as { messages: Array<{ content: string; complete?: boolean }> };
-  assert.deepEqual(round.messages.map(message => message.content), ['讨论架构', '正在分析']);
-  assert.equal(round.messages.at(-1)?.complete, false);
-  const chair = await gateway.invokeTool('read_discussion', { sessionId: room.id,
-    scope: 'chair' }, identity) as { messages: unknown[]; empty: boolean };
-  assert.deepEqual(chair.messages, []);
-  assert.equal(chair.empty, true);
+  assert.ok(!round.messages.some(item => item.content.includes('正在分析') || item.complete === false));
+  for (const tool of ['read_discussion', 'list_discussion_rounds', 'read_discussion_round']) {
+    await assert.rejects(gateway.invokeTool(tool, { sessionId: room.id, scope: 'chair',
+      ...(tool === 'read_discussion_round' ? { roundId: 'test-run' } : {}) }, identity),
+    /私聊/);
+  }
   release();
   await feature.discussionRounds.drain();
 });

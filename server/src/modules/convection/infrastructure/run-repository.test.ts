@@ -71,6 +71,23 @@ test('对流启动恢复把遗留运行状态校正为 crashed 且不重跑', as
   }
 });
 
+test('对流启动报告损坏记录并收口健康轮次', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convection-corrupt-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const valid = { sessionId: 'conv-a', runId: 'run-a', round: 'chair' as const, startedAt: '2026-09-30T00:00:00.000Z' };
+  await new ConvectionRunRepository(root).start(valid);
+  const damaged = { ...valid, runId: 'run-b' };
+  const file = convectionRunFile(root, damaged.sessionId, damaged.runId);
+  await writeFile(file, '{}', 'utf8');
+  const reloaded = new ConvectionRunRepository(root);
+  assert.equal(await reloaded.initialize(), 1);
+  assert.deepEqual(reloaded.recoveryIssues(), [{ file: path.basename(file), code: 'CONVECTION_RUN_CORRUPT' }]);
+  assert.equal((await reloaded.get(valid.sessionId, valid.runId))?.status, 'crashed');
+  await assert.rejects(reloaded.get(damaged.sessionId, damaged.runId), /对流轮次记录无效/);
+  await assert.rejects(reloaded.start(damaged), /对流轮次记录无效/);
+  assert.equal(readFileSync(file, 'utf8'), '{}');
+});
+
 test('对流终态写入要求匹配当前轮次身份', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'convection-identity-'));
   try {

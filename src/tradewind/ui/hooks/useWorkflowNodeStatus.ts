@@ -2,7 +2,7 @@ import { backendFetch } from '../../../lib/backend-client';
 import { useEffect, useRef, useState } from 'react';
 import { belongsToExecution } from './execution-visibility';
 import { errorFromResponse } from '../../../api/error-contract';
-import type { HandoffState } from '../../types/handoff';
+import type { HandoffState, StrictNodeEnvelopes } from '../../types/handoff';
 import { subscribeAll, unsubscribeAll } from '../stream/unified-client';
 import { applyWorkflowNodeFeedback, mergeWorkflowNodeStatuses, type WorkflowNodeFeedbackEvent,
   type WorkflowNodeStatus, type WorkflowNodeStatusSnapshot } from './workflow-node-feedback';
@@ -16,6 +16,7 @@ interface NodeStatusView {
   lap: number | null;
   error: string | null;
   handoff?: HandoffState;
+  strictEnvelopes?: Record<string, StrictNodeEnvelopes>;
 }
 
 export function useWorkflowNodeStatus(workflowId: string, executionId: string | null, running: boolean) {
@@ -51,7 +52,7 @@ export function useWorkflowNodeStatus(workflowId: string, executionId: string | 
         const response = await backendFetch(`/api/tradewind/nodes/status?executionId=${encodeURIComponent(executionId)}`,
           { signal: controller.signal });
         if (!response.ok) throw await errorFromResponse(response, '读取节点状态失败');
-        const data = await response.json() as WorkflowNodeStatusSnapshot & { lap?: number; handoff?: HandoffState };
+        const data = await response.json() as WorkflowNodeStatusSnapshot & Pick<NodeStatusView, 'handoff' | 'strictEnvelopes'> & { lap?: number };
         if (stopped || !belongsToExecution(data, identity)) return;
         const protectedNodes = new Set([...changes].filter(([, change]) => change > requestedAt).map(([id]) => id));
         // done may precede the runner's final disk flush; that old busy flag is not a new activation.
@@ -60,6 +61,7 @@ export function useWorkflowNodeStatus(workflowId: string, executionId: string | 
           else awaitingIdle.delete(id);
         }
         view = { ...view, handoff: data.handoff ?? view.handoff,
+          strictEnvelopes: data.strictEnvelopes ?? view.strictEnvelopes,
           lap: typeof data.lap === 'number' ? data.lap : view.lap, error: null };
         publish(mergeWorkflowNodeStatuses(view.nodes, { ...data, running: active && data.running }, identity, protectedNodes));
       } catch (cause) {
@@ -74,12 +76,12 @@ export function useWorkflowNodeStatus(workflowId: string, executionId: string | 
       const nodes = applyWorkflowNodeFeedback(view.nodes, value, identity, Date.now());
       if (nodes !== view.nodes) {
         changes.set(value.nodeId!, ++version);
-        if (nodes[value.nodeId!]?.terminalOutcome) awaitingIdle.add(value.nodeId!);
+        if (nodes[value.nodeId!]?.terminalOutcome || value.type === 'paused') awaitingIdle.add(value.nodeId!);
         else awaitingIdle.delete(value.nodeId!);
         publish(nodes);
       }
       if (value.type === 'transport-reconnected' || (belongsToExecution(value, identity)
-        && (value.scope === 'execution' || ['round-start', 'done', 'error', 'connected'].includes(value.type ?? '')))) void tick();
+        && (value.scope === 'execution' || ['round-start', 'done', 'error', 'connected', 'paused'].includes(value.type ?? '')))) void tick();
     };
     const refresh = (next: boolean) => {
       if (active === next) return;
@@ -104,5 +106,6 @@ export function useWorkflowNodeStatus(workflowId: string, executionId: string | 
   useEffect(() => { runningRef.current = running; refreshRef.current?.(running); }, [running]);
   const visible = snapshot.workflowId === workflowId && snapshot.executionId === executionId;
   return { lap: visible ? snapshot.lap : null, error: visible ? snapshot.error : null,
-    nodes: visible ? snapshot.nodes : {}, handoff: visible ? snapshot.handoff : undefined };
+    nodes: visible ? snapshot.nodes : {}, handoff: visible ? snapshot.handoff : undefined,
+    strictEnvelopes: visible ? snapshot.strictEnvelopes : undefined };
 }

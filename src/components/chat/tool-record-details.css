@@ -1,5 +1,59 @@
 .tool-record-details { margin-top: var(--space-2); color: var(--color-text-secondary); font-size: var(--text-xs); }
 .tool-record-details summary { cursor: pointer; padding: 4px 0; }
 .tool-record-details section { margin-top: var(--space-2); }
-.tool-record-details pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--glass-bg-soft); border: 1px solid var(--glass-border); border-radius: var(--radius-sm); padding: var(--space-2); }
+.tool-record-details pre:where(:not(.process-scroll-text)) { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--glass-bg-soft); border: 1px solid var(--glass-border); border-radius: var(--radius-sm); padding: var(--space-2); }
 .tool-record-target { margin-top: 5px; overflow-wrap: anywhere; color: var(--color-text-secondary); font: var(--text-xs) var(--font-mono); }
+
+.chat__bubble .tool-record-code {
+  margin: 0;
+  padding: var(--space-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+}
+.tool-file-edit {
+  --tool-diff-add: #2ea043;
+  --tool-diff-del: #f85149;
+  --tool-diff-tint: 14%;
+}
+.tool-file-diff {
+  overflow: auto;
+  max-height: 360px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+}
+.tool-file-diff--summary { padding: var(--space-2); color: var(--color-text-tertiary); }
+.tool-file-diff__row {
+  display: flex;
+  line-height: 1.5;
+  border-inline-start: 2px solid var(--diff-mark, transparent);
+  background: color-mix(in srgb, var(--diff-mark, transparent) var(--tool-diff-tint), transparent);
+}
+.tool-file-diff__row[data-change="add"] { --diff-mark: var(--tool-diff-add); }
+.tool-file-diff__row[data-change="del"] { --diff-mark: var(--tool-diff-del); }
+.tool-file-diff__sign {
+  width: 1.2em;
+  flex-shrink: 0;
+  text-align: center;
+  user-select: none;
+  color: var(--color-text-tertiary);
+}
+
+.monsoon-workspace :is(pre.tool-record-code, .tool-record-details pre, .tool-file-diff) {
+  border: 1px solid var(--monsoon-code-border);
+  background: var(--monsoon-code-surface);
+  color: var(--monsoon-code-ink);
+  text-shadow: none;
+}
+.monsoon-workspace .tool-file-edit {
+  --tool-diff-add: #8cd9ad;
+  --tool-diff-del: #f3a4a5;
+  --tool-diff-tint: 7%;
+}
+.monsoon-workspace .tool-file-diff__sign { color: var(--diff-mark); }

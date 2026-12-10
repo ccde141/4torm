@@ -221,6 +221,38 @@ test('每日任务的真实执行失败仍正确保存错误并安排下一天',
   assert.equal((await feature.runStates.get(task.id))?.status, 'failed');
 });
 
+test('一次扫描中任务计划变化或触发失败，不阻断同批后续任务', async t => {
+  let now = localTime(7, 59, 59);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  t.mock.method(Date, 'now', () => now);
+  const executed: string[] = [];
+  const { feature, repository } = await fixture(t, async (_deps, task, _manual, runId) => {
+    executed.push(task.id);
+    return record(task, runId);
+  });
+  const paused = await feature.tasks.create(input());
+  const broken = await feature.tasks.create(input());
+  const healthy = await feature.tasks.create(input());
+  now = localTime(8);
+  const readTask = FileTideTaskRepository.prototype.get;
+  t.mock.method(FileTideTaskRepository.prototype, 'get', async function (
+    this: FileTideTaskRepository, taskId: string,
+  ) {
+    if (taskId === paused.id) await feature.tasks.setEnabled(taskId, false);
+    if (taskId === broken.id) throw new Error('Task read failed');
+    return readTask.call(this, taskId);
+  });
+  const warn = t.mock.method(console, 'warn', () => {});
+
+  await feature.scheduler.scanDue();
+  await feature.scheduler.drain();
+  assert.deepEqual(executed, [healthy.id]);
+  assert.equal(await feature.runStates.get(paused.id), null);
+  assert.equal(await feature.runStates.get(broken.id), null);
+  assert.equal((await feature.runStates.get(healthy.id))?.status, 'completed');
+  assert.equal(warn.mock.callCount(), 1);
+});
+
 function input() {
   return { name: '早晨简报', schedule: 'daily 08:00', prompt: '整理进展', agentId: 'missing-agent' };
 }

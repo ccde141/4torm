@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const root = path.resolve('src/components/chat');
 const expected = [
-  'ChatPage.tsx', 'MonsoonSidebar.tsx', 'MonsoonConversation.tsx',
+  'ChatPage.tsx', 'MonsoonSidebar.tsx', 'MonsoonConversation.tsx', 'MonsoonTranscript.tsx', 'monsoon-transcript.ts',
   'useMonsoonScroll.ts', 'useMonsoonTaskboard.ts', 'useMonsoonImages.ts',
   'useMonsoonCatalog.ts',
 ];
@@ -20,4 +20,6 @@ test('Monsoon page is composed from bounded feature modules', () => {
   const page = fs.readFileSync(path.join(root, 'ChatPage.tsx'), 'utf8');
   assert.match(page, /<MonsoonSidebar/);
   assert.match(page, /<MonsoonConversation/);
+  const conversation = fs.readFileSync(path.join(root, 'MonsoonConversation.tsx'), 'utf8');
+  assert.match(conversation, /<MonsoonTranscript/);
 });

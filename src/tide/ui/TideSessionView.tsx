@@ -14,6 +14,8 @@ import { formatTimestamp } from '../../utils/time';
 import ToolResultImages from '../../components/common/ToolResultImages';
 import type { ToolImageRef, ToolMediaScope } from '../../engine/tool-media';
 import { formatCurrentInput, formatModelUsage } from '../../lib/model-usage';
+import { StreamGlyph } from '../../components/common/StreamGlyph';
+import TideStreamFeedback from './TideStreamFeedback';
 
 interface TideSessionViewProps {
   session: TideSession;
@@ -45,7 +47,6 @@ export default function TideSessionView({ session, running = false, onClose, onC
             <span className="tide-session__eyebrow">{t('tide.session.title')}</span>
             <h2>{session.title}</h2>
           </div>
-          {running && <span className="tide-session__running"><i />{t('tide.task.status.executing')}</span>}
         </div>
         <div className="tide-session__actions">
           <button className="tide-session__button" onClick={() => void compact()}
@@ -60,6 +61,7 @@ export default function TideSessionView({ session, running = false, onClose, onC
             <TideIcon name="arrow-left" />{t('tide.session.close')}
           </button>
         </div>
+        {(running || session.liveRun?.status === 'running') && <TideStreamFeedback run={session.liveRun} />}
         <div className="tide-session__meta">
           {session.agentName && <span className="tide-session__agent">{session.agentName}</span>}
           <span>{t('tide.session.messageCount', { count: messages.length, model: session.model })}</span>
@@ -114,7 +116,7 @@ function ToolCallBubble({ content, timestamp }: { content: string; timestamp?: s
   } catch { /* Keep legacy tool text available when it has no structured fields. */ }
   return (
     <details className="tide-session__tool tide-session__tool--call">
-      <summary><TideIcon name="tool" /><strong>{parsed.tool}</strong><span>{t('chat.tool.params')}</span>
+      <summary><StreamGlyph kind="tool" tool={parsed.tool} active={false} /><strong>{parsed.tool}</strong><span>{t('chat.tool.params')}</span>
         {timestamp && <time dateTime={timestamp} title={formatTimestamp(timestamp, true)}>{formatTimestamp(timestamp)}</time>}
       </summary>
       <pre><BoundedText text={typeof parsed.args === 'string' ? parsed.args : JSON.stringify(parsed.args, null, 2) ?? ''} /></pre>

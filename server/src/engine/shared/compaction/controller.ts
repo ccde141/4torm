@@ -116,8 +116,9 @@ export function createCompactionCaller(options: CompactionCallerOptions): LLMCal
     const measured = promptTokens === undefined ? estimate
       : Math.max(0, promptTokens + estimate - baselineEstimate);
     requestOverheadTokens = Math.max(0, measured - estimate, estimateTextTokens(JSON.stringify(tools ?? [])));
-    if (policy.enabled && measured >= policy.thresholds[options.area]) {
-      const signature = JSON.stringify([policy.prefixRatio, policy.modelMode, policy.fixedModel, policy.thresholds[options.area]]);
+    const threshold = options.thresholdTokens ?? (policy.enabled && options.area ? policy.thresholds[options.area] : Infinity);
+    if (measured >= threshold) {
+      const signature = JSON.stringify([policy.prefixRatio, policy.modelMode, policy.fixedModel, threshold]);
       const humans = recentHumanContent(messages);
       const deferred = deferredThreshold;
       // A preserved human prefix can remain above the threshold after a no-op attempt.

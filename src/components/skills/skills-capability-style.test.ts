@@ -8,7 +8,7 @@ test('skills reuse capability management visuals while keeping preview styles lo
     readFile(new URL('../../styles/components/skills.css', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(page, /capability-page/);
+  assert.match(page, /<CapabilityPage\b/);
   assert.match(page, /capability-header/);
   assert.match(page, /capability-panel capability-record/);
   assert.match(page, /capability-button--primary/);

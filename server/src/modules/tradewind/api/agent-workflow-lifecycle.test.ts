@@ -114,7 +114,8 @@ test('Agent 运行记录与档案正文按偏移继续读取，归档会话不�
   const { root, invoke } = await fixture(t);
   const workflowId = await create(invoke);
   const admin = createTradewindWorkflowAdmin(root);
-  await admin.saveProfiles(workflowId, [{ ...profile, loopNote: '持续工作'.repeat(600) }]);
+  await admin.saveProfiles(workflowId, [{ ...profile, loopNote: '持续工作'.repeat(600) }],
+    (await admin.readProfileCatalog(workflowId)).revision);
   const first = await invoke('list_workflow_profiles', { workflowId, maxChars: 20 }) as { text: string; nextOffset: number; revision: string };
   assert.equal(first.text.length, 20);
   assert.equal(first.nextOffset, 20);
@@ -122,7 +123,7 @@ test('Agent 运行记录与档案正文按偏移继续读取，归档会话不�
     revision: first.revision, maxChars: 20 }) as { text: string };
   assert.notEqual(next.text, first.text);
   await assert.rejects(invoke('list_workflow_profiles', { workflowId, offset: first.nextOffset }), /分页参数/);
-  await admin.saveProfiles(workflowId, [{ ...profile, name: '新运行目标' }]);
+  await admin.saveProfiles(workflowId, [{ ...profile, name: '新运行目标' }], first.revision);
   await assert.rejects(invoke('list_workflow_profiles', { workflowId, offset: first.nextOffset,
     revision: first.revision }), /内容已变化/);
   const directory = path.join(root, 'tradewind', 'runs', workflowId, 'run-record');
@@ -163,7 +164,7 @@ test('Agent 运行记录与档案正文按偏移继续读取，归档会话不�
   await assert.rejects(invoke('read_workflow_run', { workflowId, executionId: 'run-record', offset: -1 }), /分页参数/);
 });
 
-test('新工具遵守 Agent 实时开关，人工关口和破坏性管理仍不开放', async t => {
+test('新工具遵守 Agent 实时开关，管理操作需要独立授权', async t => {
   const { router } = await fixture(t);
   const enabled = ['list_workflow_profiles', 'save_workflow_profile', 'list_workflow_runs',
     'read_workflow_run', 'read_workflow_run_events', 'read_workflow_run_archive'];
@@ -172,16 +173,39 @@ test('新工具遵守 Agent 实时开关，人工关口和破坏性管理仍不�
   assert.deepEqual((await gateway.tools(identity)).map(item => item.name).sort(), enabled.sort());
   tools = [];
   await assert.rejects(gateway.invokeTool('list_workflow_runs', { workflowId: 'any' }, identity), /未启用/);
-  for (const method of ['deleteWorkflow', 'submitHumanGate', 'readWorkflowRunEvent', 'saveWorkflowProfiles']) {
+  for (const method of ['deleteWorkflow', 'deleteWorkflowProfile']) {
+    await assert.rejects(gateway.invoke({ feature: 'tradewind', method, input: {} }, identity), /未启用/);
+  }
+  for (const method of ['readWorkflowRunEvent', 'saveWorkflowProfiles']) {
     await assert.rejects(gateway.invoke({ feature: 'tradewind', method, input: {} }, identity), /未向 Agent 开放/);
   }
+});
+
+test('Agent 删除工作流和循环档案要求当前版本并核实实际结果', async t => {
+  const { invoke } = await fixture(t);
+  const workflowId = await create(invoke);
+  const definition = await invoke('read_workflow', { workflowId }) as { revision: string };
+  const original = await invoke('list_workflow_profiles', { workflowId }) as { revision: string };
+  const saved = await invoke('save_workflow_profile', { workflowId, profile,
+    expectedRevision: original.revision }) as { revision: string };
+  const profileInput = { workflowId, profileId: profile.id };
+  await assert.rejects(invoke('delete_workflow_profile', profileInput), /参数无效/);
+  await assert.rejects(invoke('delete_workflow_profile', { ...profileInput, expectedRevision: original.revision }), /档案已变化/);
+  assert.deepEqual(await invoke('delete_workflow_profile', { ...profileInput, expectedRevision: saved.revision }), {
+    status: 'completed', deleted: true, profileId: profile.id, revision: original.revision,
+  });
+  await assert.rejects(invoke('delete_workflow', { workflowId, expectedRevision: '0'.repeat(64) }), /工作流已在其他位置更改/);
+  assert.deepEqual(await invoke('delete_workflow', { workflowId, expectedRevision: definition.revision }),
+    { status: 'completed', deleted: true, workflowId });
+  await assert.rejects(invoke('read_workflow', { workflowId }), /不存在/);
 });
 
 test('循环档案不被交互模式或预留绝对节拍静默降级，拒绝时不创建运行且不干扰其他流程', async t => {
   const { root, invoke } = await fixture(t);
   const workflowId = await create(invoke);
   const admin = createTradewindWorkflowAdmin(root);
-  await admin.saveProfiles(workflowId, [{ ...profile, cadence: { kind: 'absolute', by: 'tide' } }]);
+  await admin.saveProfiles(workflowId, [{ ...profile, cadence: { kind: 'absolute', by: 'tide' } }],
+    (await admin.readProfileCatalog(workflowId)).revision);
   const otherWorkflow = await create(invoke, 'handoff');
   const catalog = await invoke('list_workflow_profiles', { workflowId: otherWorkflow }) as { revision: string };
   await invoke('save_workflow_profile', { workflowId: otherWorkflow,

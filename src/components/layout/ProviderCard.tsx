@@ -7,6 +7,7 @@ import { ModelCapabilityPanel } from './ModelCapabilityPanel';
 import { ProviderConfigurationForm } from './ProviderConfigurationForm';
 import { ProviderCustomParametersForm } from './ProviderCustomParametersForm';
 import { useConfirm } from '../common/ConfirmDialog';
+import { GlassOptionPicker } from '../common/GlassOptionPicker';
 
 export function ProviderCard({ provider: p, catalog, highlight, removing, onChange, onRemove, onRefresh }: {
   provider: ProviderEntry; catalog: ProviderCatalog | null; highlight?: boolean; removing?: boolean;
@@ -16,7 +17,7 @@ export function ProviderCard({ provider: p, catalog, highlight, removing, onChan
   const rootRef = useRef<HTMLDivElement>(null);
   const enterMotionRef = useRef(highlight ? 'mo-spring-in' : 'provider-detail-enter');
   useEffect(() => { if (highlight) rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, [highlight]);
-  return <div ref={rootRef} className={`capability-panel provider-detail-card ${enterMotionRef.current}`} style={highlight ? highlightedCardStyle : cardStyle}>
+  return <div ref={rootRef} className={`capability-panel provider-detail-card glass-panel-backing ${enterMotionRef.current}`} style={highlight ? highlightedCardStyle : cardStyle}>
     <ProviderHeader provider={p} removing={removing} onChange={onChange} onRemove={onRemove} />
     <ProviderConnection provider={p} catalog={catalog} onChange={onChange} onRefresh={onRefresh} />
     <div className="provider-detail-divider" />
@@ -181,7 +182,9 @@ function useCapabilityTests(p: ProviderEntry, onRefresh: () => void) {
         message = result.status === 'native-confirmed' ? t('model.capability.toolsConfirmed') : result.error || (result.status === 'text-required' ? t('model.capability.toolsRejected') : t('model.capability.inconclusive'));
       } else {
         const result = await probeVisionAndStore(p.id, model);
-        message = result.status === 'supported' ? t('model.capability.visionConfirmed') : result.error || t('model.capability.inconclusive');
+        message = result.persisted === false ? t('model.capability.probeConfigChanged')
+          : result.status === 'accepted' ? ''
+          : result.error || t(result.status === 'unsupported' ? 'model.capability.visionRejected' : 'model.capability.inconclusive');
       }
       setMessages(current => ({ ...current, [key]: message }));
     } catch (cause) { setMessages(current => ({ ...current, [key]: cause instanceof Error ? cause.message : t('model.capability.failed') })); }
@@ -214,12 +217,36 @@ function SchemaDisclosure({ provider, providerLabel, configuration, onRefresh }:
 
 function ProviderTypeField({ provider: p, catalog, onRefresh }: { provider: ProviderEntry; catalog: ProviderCatalog; onRefresh: () => void }) {
   const { t } = useLocale();
-  const providers = catalog.providers.filter(provider => provider.selectable || provider.id === p.providerType);
+  const [selected, setSelected] = useState(p.providerType ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => setSelected(p.providerType ?? ''), [p.providerType]);
+
+  const label = t('model.provider.type');
+  const providers = catalog.providers.filter(provider => provider.selectable || provider.id === selected);
+  const options = [{ value: '', label: t('model.provider.typeLegacy'), disabled: true },
+    ...providers.map(provider => ({ value: provider.id, label: provider.label, disabled: !provider.selectable }))];
   const changeType = async (providerType: string) => {
-    await updateProvider(p.id, providerSelectionPatch(catalog, providerType));
-    onRefresh();
+    if (saving || providerType === selected) return;
+    setSaving(true);
+    setError('');
+    try {
+      await updateProvider(p.id, providerSelectionPatch(catalog, providerType));
+      setSelected(providerType);
+      onRefresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('model.provider.configurationSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
   };
-  return <><label style={fieldLabel}>{t('model.provider.type')}</label><select className="provider-type-select" value={p.providerType ?? ''} onChange={event => changeType(event.target.value)} style={{ ...inputStyle, marginBottom: 'var(--space-2)' }}><option value="" disabled>{t('model.provider.typeLegacy')}</option>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select></>;
+  return <div className="provider-type-field" aria-busy={saving}>
+    <span className="provider-type-field__label">{label}</span>
+    <GlassOptionPicker className="provider-type-select" label={label}
+      value={providers.some(provider => provider.id === selected) ? selected : ''} options={options}
+      disabled={saving} invalid={Boolean(error)} onChange={providerType => void changeType(providerType)} />
+    {error && <div role="alert" style={errorStyle}>{error}</div>}
+  </div>;
 }
 
 function ModelPicker({ models, checked, hasChange, saving, onToggle, onAll, onClear, onConfirm }: { models: string[]; checked: Set<string>; hasChange: boolean; saving: boolean; onToggle: (model: string) => void; onAll: () => void; onClear: () => void; onConfirm: () => void }) {
@@ -231,12 +258,12 @@ const cardStyle: React.CSSProperties = { padding: 'var(--space-4)' };
 const highlightedCardStyle = { ...cardStyle, border: '1px solid var(--color-accent)', boxShadow: '0 0 0 3px color-mix(in srgb, var(--color-accent) 22%, transparent)' };
 const cardHeaderStyle: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-3)' };
 const fieldLabel: React.CSSProperties = { display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-1)' };
-const inputStyle: React.CSSProperties = { width: '100%', padding: 'var(--space-1) var(--space-2)', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text)', fontSize: 'var(--text-sm)', boxSizing: 'border-box' };
+const inputStyle: React.CSSProperties = { width: '100%', padding: 'var(--space-1) var(--space-2)', background: 'var(--surface-well)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text)', fontSize: 'var(--text-sm)', boxSizing: 'border-box' };
 const editHintStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginLeft: 'var(--space-1)' };
 const removeBtnStyle: React.CSSProperties = { padding: 'var(--space-1) var(--space-2)' };
 const smallBtnStyle: React.CSSProperties = { padding: 'var(--space-1) var(--space-3)' };
 const primarySmallButton = { ...smallBtnStyle };
 const tinyBtnStyle: React.CSSProperties = { ...smallBtnStyle, padding: '0 var(--space-2)', marginLeft: 'var(--space-1)', fontSize: 'var(--text-xs)' };
 const pickerHeaderStyle: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-2)' };
-const modelTagStyle: React.CSSProperties = { padding: '1px 6px', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-text)', fontFamily: 'var(--font-mono)' };
+const modelTagStyle: React.CSSProperties = { padding: '1px 6px', background: 'var(--surface-well)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-text)', fontFamily: 'var(--font-mono)' };
 const errorStyle: React.CSSProperties = { marginTop: 'var(--space-2)', color: '#f87171', fontSize: 'var(--text-xs)', overflowWrap: 'anywhere' };

@@ -70,3 +70,14 @@ test('主管仅接受独立主管会话与接续事实，不混入工位或群�
   assert.equal(privateChatFact({ ...fact, phase: 'seat-chat' }, 'supervisor'), null);
   assert.equal(privateChatFact({ ...fact, phase: 'room-speak' }, 'supervisor'), null);
 });
+
+test('工位代答续跑接入相同的活动投影，保留代答来源文字', () => {
+  const response = { ...base, phase: 'seat-resume' as const, message: '[委托代答：Agent coordinator:cyclone]' };
+  const resumed = applyExternalPrivateActivity(null, response, 'zh-CN');
+  assert.equal(resumed.phase, 'seat-resume');
+  assert.equal(resumed.message, response.message);
+  const fact = { operationId: resumed.operationId, title: '工位', runId: resumed.runId,
+    status: 'completed' as const, phase: resumed.phase };
+  assert.equal(privateChatFact(fact, 'seat')?.runId, resumed.runId);
+  assert.equal(privateChatFact(fact, 'chair'), null);
+});

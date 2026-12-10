@@ -49,7 +49,7 @@ test('导航按概览、统计、配置、提示词、工具、技能、记忆�
   assert.match(tools ?? '', /AgentToolCapabilities/);
   assert.doesNotMatch(tools ?? '', /rolePrompt/);
   assert.equal(resolveMessage('en-US', 'agent.tabPrompt'), 'Prompt');
-  assert.equal(resolveMessage('zh-CN', 'agent.tabTools'), '工具');
+  assert.equal(resolveMessage('zh-CN', 'agent.tabTools'), '工具与授权');
 });
 
 test('详情概览以探针归属事件为入口，配置不占据概览主体', () => {

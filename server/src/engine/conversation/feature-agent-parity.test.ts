@@ -125,10 +125,12 @@ test('Agent 通过当前指南保存循环档案并回读真实版本，不获�
   const runs = await call<{ items: unknown[] }>(bridge, 'tradewind', 'list_workflow_runs', { workflowId });
   assert.deepEqual(runs.items, []);
   await assert.rejects(() => fixture.gateway.invokeTool('start_workflow', { workflowId }, fixture.identity), hasCode('CAPABILITY_DISABLED'));
-  for (const method of ['saveWorkflowProfiles', 'deleteWorkflow', 'deleteWorkflowProfile']) {
+  for (const method of ['deleteWorkflow', 'deleteWorkflowProfile']) {
     await assert.rejects(() => fixture.gateway.invoke({ feature: 'tradewind', method,
-      input: { workflowId } }, fixture.identity), hasCode('FEATURE_AGENT_METHOD_UNAVAILABLE'));
+      input: { workflowId } }, fixture.identity), hasCode('CAPABILITY_DISABLED'));
   }
+  await assert.rejects(() => fixture.gateway.invoke({ feature: 'tradewind', method: 'saveWorkflowProfiles',
+    input: { workflowId } }, fixture.identity), hasCode('FEATURE_AGENT_METHOD_UNAVAILABLE'));
 });
 
 test('主管和工位履历支持单项授权，读取不开放主管改绑和人类维护原接口', async t => {
@@ -148,7 +150,10 @@ test('主管和工位履历支持单项授权，读取不开放主管改绑和�
   await assert.rejects(() => fixture.gateway.invokeTool('configure_collaboration_supervisor', {
     workshopId: workshop.id, agentId: 'coordinator',
   }, fixture.identity), hasCode('CAPABILITY_DISABLED'));
-  for (const method of ['configureSupervisor', 'resetSupervisorContext', 'editSupervisorMessage', 'deleteSeat']) {
+  await assert.rejects(() => fixture.gateway.invokeTool('retire_collaboration_seat', {
+    workshopId: workshop.id, seatId: seat.id,
+  }, fixture.identity), hasCode('CAPABILITY_DISABLED'));
+  for (const method of ['configureSupervisor', 'resetSupervisorContext', 'editSupervisorMessage']) {
     await assert.rejects(() => fixture.gateway.invoke({ feature: 'cyclone', method,
       input: { workshopId: workshop.id } }, fixture.identity), hasCode('FEATURE_AGENT_METHOD_UNAVAILABLE'));
   }

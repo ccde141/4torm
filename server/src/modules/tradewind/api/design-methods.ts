@@ -1,4 +1,5 @@
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { agentToolOutput } from '../../../engine/collaboration/contracts.js';
 import type {
   ModuleMethodHandler, ModuleMethodManifest,
 } from '../../../engine/collaboration/contracts.js';
@@ -38,7 +39,10 @@ export function tradewindDesignHandlers(
     },
     createWorkflow: {
       parse: parseSpec,
-      invoke: (_context, input) => design.createWorkflow(input as WorkflowSpec),
+      async invoke(context, input) {
+        const { message, workflowId, revision } = await design.createWorkflow(input as WorkflowSpec);
+        return context.actor.type === 'agent' ? agentToolOutput(message, { workflowId, revision }) : message;
+      },
     },
     listWorkflows: {
       parse: parseList,

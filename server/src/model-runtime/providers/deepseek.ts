@@ -26,12 +26,18 @@ export const deepSeekAdapter: ProviderAdapter = {
   normalizeRequest: (body, identity) => {
     const defaults = normalizeDeepSeekRuntimeConfig({ generationDefaults: identity.generationDefaults })
       .generationDefaults;
-    const thinking = effectiveThinking(identity.model, defaults.thinkingMode);
-    if (defaults.thinkingMode !== 'auto') {
-      body.thinking = { type: defaults.thinkingMode };
+    const mode = defaults.thinkingMode;
+    const custom = identity.customRequestParameters;
+    const disablesThinking = custom && typeof custom === 'object'
+      && 'reasoning_effort' in custom && custom.reasoning_effort === 'none';
+    const enableByDefault = mode === 'auto' && isV4Model(identity.model) && !disablesThinking;
+    if (mode !== 'auto' || enableByDefault) {
+      body.thinking = { type: mode === 'disabled' ? 'disabled' : 'enabled' };
     } else {
       delete body.thinking;
     }
+    const thinking = mode === 'enabled' || enableByDefault
+      || (mode === 'auto' && identity.model.toLowerCase() === 'deepseek-reasoner');
     if (thinking) {
       removeIgnoredSampling(body);
       if (defaults.reasoningEffort !== 'auto') body.reasoning_effort = defaults.reasoningEffort;
@@ -48,7 +54,7 @@ function deepSeekGenerationLimits(identity: ProviderModelIdentity): ProviderGene
   const defaults = normalizeDeepSeekRuntimeConfig({ generationDefaults: identity.generationDefaults })
     .generationDefaults;
   const model = identity.model.toLowerCase();
-  const knownV4 = model.startsWith('deepseek-v4') || model === 'deepseek-flash';
+  const knownV4 = isV4Model(model);
   const body: Record<string, unknown> = {};
   deepSeekAdapter.normalizeRequest?.(body, identity);
   const final = mergeCustomRequestParameters(body, identity.customRequestParameters);
@@ -56,8 +62,8 @@ function deepSeekGenerationLimits(identity: ProviderModelIdentity): ProviderGene
   const switchValue = thinking && typeof thinking === 'object' && !Array.isArray(thinking)
     ? (thinking as Record<string, unknown>).type : undefined;
   const effort = final.reasoning_effort;
-  const reasoning = typeof effort === 'string' ? effort !== 'none'
-    : switchValue === 'disabled' ? false : switchValue === 'enabled' ? true
+  const reasoning = switchValue === 'disabled' ? false : switchValue === 'enabled' ? true
+    : typeof effort === 'string' ? effort !== 'none'
       : defaults.thinkingMode !== 'auto' ? defaults.thinkingMode === 'enabled'
         : knownV4 || model === 'deepseek-reasoner' ? true
           : model === 'deepseek-chat' ? false : undefined;
@@ -69,13 +75,9 @@ function deepSeekGenerationLimits(identity: ProviderModelIdentity): ProviderGene
   };
 }
 
-function effectiveThinking(
-  model: string,
-  mode: 'auto' | 'enabled' | 'disabled',
-): boolean {
-  if (mode !== 'auto') return mode === 'enabled';
+function isV4Model(model: string): boolean {
   const normalized = model.toLowerCase();
-  return normalized === 'deepseek-reasoner' || normalized.startsWith('deepseek-v4');
+  return normalized.startsWith('deepseek-v4') || normalized === 'deepseek-flash';
 }
 
 function removeIgnoredSampling(body: Record<string, unknown>): void {

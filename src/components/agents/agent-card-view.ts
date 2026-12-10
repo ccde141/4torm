@@ -16,6 +16,10 @@ const featureKeys: Record<CollaborationFeature, MessageKey> = {
   tide: 'dashboard.feature.tide',
 };
 
+export const agentActivityTone = {
+  idle: 'idle', running: 'working', waiting: 'attention', offline: 'error', unknown: 'idle',
+} as const satisfies Record<AgentActivityView['kind'], string>;
+
 export const statusKey = (status: keyof typeof statusKeys): MessageKey => statusKeys[status];
 export const featureKey = (feature: CollaborationFeature): MessageKey => featureKeys[feature];
 

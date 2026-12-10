@@ -10,6 +10,7 @@ import { SeatMemoryEditor } from './SeatMemoryEditor';
 import { SeatInheritedCapabilities } from './SeatInheritedCapabilities';
 import { SeatCollaborationEditor } from './SeatCollaborationEditor';
 import { SeatDetailNavigation } from './SeatDetailNavigation';
+import { useCyclonePanelSwitch } from '../pages/useCyclonePanelSwitch';
 import { useSeatDetailMotion } from './useSeatDetailMotion';
 import { WorkshopSeatCard } from './WorkshopSeatCard';
 import { formatConsoleTime, useConsoleText } from './console-text';
@@ -22,7 +23,7 @@ export function WorkshopSeatDetails({ workshop, seat, status, agents, initialSec
 }) {
   const text = useConsoleText();
   const titleId = useId();
-  const content = useRef<HTMLDivElement>(null);
+  const { panelRef: content, switchPanel } = useCyclonePanelSwitch<HTMLDivElement>();
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const { dialog, phase, close } = useSeatDetailMotion(seat.id, () => {
     onClose(); afterClose.current?.();
@@ -38,8 +39,10 @@ export function WorkshopSeatDetails({ workshop, seat, status, agents, initialSec
   function closeThen(action: () => void) { afterClose.current = action; close(); }
   const openChat = () => closeThen(onChat);
   function select(next: ConsoleSection) {
-    setSection(next); content.current?.scrollTo({ top: 0 });
-    if (next === 'memory') setMemoryVisited(true);
+    switchPanel(() => {
+      setSection(next); content.current?.scrollTo({ top: 0 });
+      if (next === 'memory') setMemoryVisited(true);
+    }, section === next);
   }
   function openEvent(event: ConsoleEvent) {
     const next = consoleEventSection(event);
@@ -54,7 +57,7 @@ export function WorkshopSeatDetails({ workshop, seat, status, agents, initialSec
     </div>
     <div className="cy-seat-detail" inert={phase !== 'open'}><header className="cy-seat-detail__head">
       <span className="cy-console-avatar">{seat.title.slice(0, 1)}</span>
-      <div className="cy-seat-detail__identity"><small>WORKSHOP SEAT / {seat.id}</small>
+      <div className="cy-seat-detail__identity"><small>{text('工位', 'Workshop seat')} · {seat.id}</small>
         <h2 id={titleId}>{seat.title}</h2><p>{text('绑定 Agent', 'Bound Agent')} · {seat.capabilities.agentName || seat.agentId}</p></div>
       <ConsoleStatus status={status} />
       <button type="button" className="cy-console-icon-button cy-seat-detail__close" onClick={close}

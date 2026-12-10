@@ -2,17 +2,31 @@ import { useEffect, useRef, useState } from 'react';
 import { getTools, type ToolDef } from '../../store/tools';
 import { listSkills, readSkillFile } from '../../store/skills';
 import type { AgentConfig, SkillMeta } from '../../types';
-import { getDefaultSkillSelection, getInitialToolSelection } from './agent-tool-selection';
+import { getDefaultSkillSelection, getInitialToolSelection, toolGrantsForSave } from './agent-tool-selection';
 import { normalizeCapabilitySelection } from './agent-capability-groups';
 
 export function useToolSelection(config: AgentConfig | undefined, isCreate: boolean, toolsTabOpen: boolean) {
-  const initial = useRef({ names: config?.tools ?? [], mode: config?.toolMode, isCreate });
-  const initialized = useRef(false);
   const [allTools, setAllTools] = useState<ToolDef[]>([]);
+  const [catalogReady, setCatalogReady] = useState(false);
   const [catalogError, setCatalogError] = useState('');
-  const [checkedTools, setCheckedTools] = useState<Set<string>>(
-    () => new Set(config?.tools ?? []),
-  );
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [savedGrants, setSavedGrants] = useState(() => ({ tools: config?.tools, toolMode: config?.toolMode }));
+  const [draft, setCheckedTools] = useState<Set<string> | null>(null);
+  const defaults = catalogReady
+    ? normalizeCapabilitySelection(allTools, getInitialToolSelection(allTools, savedGrants.tools ?? [], savedGrants.toolMode, isCreate))
+    : new Set(savedGrants.tools);
+  const checkedTools = draft ?? defaults;
+  const migratingGrants = catalogReady && savedGrants.toolMode !== 'all'
+    && savedGrants.tools?.some(name => !defaults.has(name));
+  const saveDraft = draft && catalogReady ? normalizeCapabilitySelection(allTools, draft) : draft;
+  const toolGrants = toolGrantsForSave(savedGrants, saveDraft, isCreate || migratingGrants ? defaults : undefined);
+  const usesAllTools = !draft && !isCreate && (savedGrants.toolMode === 'all'
+    || (savedGrants.toolMode === undefined && !savedGrants.tools?.length));
+
+  function markToolsSaved(config: AgentConfig) {
+    setSavedGrants({ tools: config.tools, toolMode: config.toolMode });
+    setCheckedTools(current => current === draft ? null : current);
+  }
 
   useEffect(() => {
     let active = true;
@@ -22,12 +36,8 @@ export function useToolSelection(config: AgentConfig | undefined, isCreate: bool
       getTools().then(tools => {
         if (!active || current !== request) return;
         setAllTools(tools);
+        setCatalogReady(true);
         setCatalogError('');
-        if (initialized.current) return;
-        initialized.current = true;
-        const seed = initial.current;
-        setCheckedTools(normalizeCapabilitySelection(tools,
-          getInitialToolSelection(tools, seed.names, seed.mode, seed.isCreate)));
       }).catch(error => {
         if (active && current === request) {
           setCatalogError(error instanceof Error ? error.message : String(error));
@@ -45,9 +55,11 @@ export function useToolSelection(config: AgentConfig | undefined, isCreate: bool
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refreshOnVisible);
     };
-  }, [toolsTabOpen]);
+  }, [toolsTabOpen, catalogRevision]);
 
-  return { allTools, checkedTools, setCheckedTools, catalogError };
+  return { allTools, checkedTools, setCheckedTools, toolGrants, toolsChanged: draft !== null || Boolean(migratingGrants), markToolsSaved,
+    usesAllTools, catalogReady, catalogError,
+    retryCatalog: () => setCatalogRevision(revision => revision + 1) };
 }
 
 export function useSkillSelection(config: AgentConfig | undefined, isCreate: boolean) {

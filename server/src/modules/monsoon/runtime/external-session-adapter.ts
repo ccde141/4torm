@@ -60,7 +60,7 @@ class ExternalSessionAdapter implements MonsoonExternalSessionPort {
     const current = await this.sessions.get(agentId, sessionId);
     if (!current) throw portError('MONSOON_EXTERNAL_SESSION_NOT_FOUND', 'not_found', '指定季风会话不存在');
     if (current.revision !== revision) throw changed();
-    if (await this.journal.hasUnabsorbed(agentId, sessionId, current.messages)) {
+    if (await this.journal.hasUnabsorbed(agentId, sessionId, current.messages, current.deletedMessageIds)) {
       throw portError('MONSOON_EXTERNAL_SESSION_UNCOMMITTED_RUN', 'conflict',
         '指定季风会话仍有未保存的回复，本次未写入');
     }

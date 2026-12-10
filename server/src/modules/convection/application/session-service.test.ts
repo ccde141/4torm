@@ -9,6 +9,19 @@ import { ConvectionConferenceFeed } from './conference-feed.js';
 import { buildConvectionChairContext, rememberChairContextBoundary } from '../execution/chair-context.js';
 import type { CompactionProgress } from '../../../engine/shared/compaction/contracts.js';
 
+test('会议列表只返回房间元数据与运行状态', async t => {
+  const service = new ConvectionSessionService(await tempDataDir(t));
+  const room = await service.create({ chairAgentId: 'chair', participantAgentIds: ['agent'] });
+  room.publicMessages = [{ speaker: 'agent', content: '公聊正文', timestamp: 1 }];
+  room.chairMessages = [{ role: 'user', content: '私聊提问' }];
+  await service.save(room);
+  const row = (await service.list())[0];
+  assert.equal(row.id, room.id);
+  assert.equal(row.messageCount, 1);
+  assert.equal(row.activeRound, null);
+  assert.doesNotMatch(JSON.stringify(row), /公聊正文|私聊提问/);
+});
+
 test('会议创建、成员变更与删除向实时观察口报送身份', async t => {
   const feed = new ConvectionConferenceFeed();
   const changed: string[] = [];
@@ -17,8 +30,10 @@ test('会议创建、成员变更与删除向实时观察口报送身份', async
     sessionId => feed.publish({ type: 'session-changed', sessionId }));
   const meeting = await service.create({ chairAgentId: 'chair', participantAgentIds: ['agent'] });
   await service.join(meeting.id, 'next');
+  await service.updateTopic(meeting.id, '新议题');
+  assert.equal((await service.read(meeting.id)).topic, '新议题');
   await service.remove(meeting.id);
-  assert.deepEqual(changed, [meeting.id, meeting.id, meeting.id]);
+  assert.deepEqual(changed, [meeting.id, meeting.id, meeting.id, meeting.id]);
 });
 
 test('创建先检查全部 Agent 与互斥角色，拒绝后不写会话或变更通知', async t => {
@@ -50,9 +65,10 @@ test('运行中的会议拒绝成员变更和删除，缺失会议删除不伪�
     await assert.rejects(service.leave(meeting.id, 'agent'), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.reorder(meeting.id, ['agent']), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.rename(meeting.id, 'new'), hasCode('CONVECTION_SESSION_BUSY'));
+    await assert.rejects(service.updateTopic(meeting.id, 'new'), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.setChair(meeting.id, 'other'), hasCode('CONVECTION_SESSION_BUSY'));
-    await assert.rejects(service.editMessage(meeting.id, 0, 'new'), hasCode('CONVECTION_SESSION_BUSY'));
-    await assert.rejects(service.deleteMessage(meeting.id, 0), hasCode('CONVECTION_SESSION_BUSY'));
+    await assert.rejects(service.editMessage(meeting.id, 'message-a', 'new'), hasCode('CONVECTION_SESSION_BUSY'));
+    await assert.rejects(service.deleteMessage(meeting.id, 'message-a'), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.resetContext(meeting.id, 'clean'), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.changeChairContext(meeting.id, 'clean'), hasCode('CONVECTION_SESSION_BUSY'));
     await assert.rejects(service.remove(meeting.id), hasCode('CONVECTION_SESSION_BUSY'));
@@ -105,7 +121,7 @@ test('既有无人会议可请入成员恢复，不能以空顺序重排', async
   assert.deepEqual(await service.join(meeting.id, 'agent'), ['agent']);
 });
 
-test('对流消息编辑与删除拒绝越界，不把缺失会话伪装成成功', async t => {
+test('对流消息编辑与删除拒绝缺失的消息标识与会话', async t => {
   const service = new ConvectionSessionService(await tempDataDir(t));
   const created = await service.create({
     chairAgentId: 'chair', participantAgentIds: ['agent'],
@@ -114,10 +130,11 @@ test('对流消息编辑与删除拒绝越界，不把缺失会话伪装成成�
   session.publicMessages.push({ speaker: '人类', content: '原文', timestamp: 1 });
   await service.save(session);
 
-  await service.editMessage(created.id, 0, '改后');
+  const id = session.publicMessages[0].recordId!;
+  await service.editMessage(created.id, id, '改后');
   assert.equal((await service.require(created.id)).publicMessages[0]?.content, '改后');
-  await assert.rejects(service.deleteMessage(created.id, 2), hasCode('CONVECTION_MESSAGE_NOT_FOUND'));
-  await service.deleteMessage(created.id, 0);
+  await assert.rejects(service.deleteMessage(created.id, 'missing-message'), hasCode('CONVECTION_MESSAGE_NOT_FOUND'));
+  await service.deleteMessage(created.id, id);
   assert.equal((await service.require(created.id)).publicMessages.length, 0);
   await assert.rejects(service.rename('missing', '标题'), hasCode('CONVECTION_SESSION_NOT_FOUND'));
 });
@@ -170,14 +187,29 @@ test('手工会议压缩摘要全量公共历史，保留独立会长私聊', as
   const current = await service.require(session.id);
   assert.equal(current.publicMessages.length, 2);
   assert.match(current.publicMessages[0]?.content ?? '', /完整压缩摘要/);
-  const { recordId, ...retained } = current.publicMessages[1];
-  assert.equal(typeof recordId, 'string');
-  assert.deepEqual(retained, session.publicMessages[0]);
+  assert.ok(current.publicMessages[1].recordId);
+  assert.deepEqual(current.publicMessages[1], session.publicMessages[0]);
   assert.equal(current.chairMessages[0]?.content, '独立私聊');
   assert.equal(current.compactionProgress?.startedAt, now - 12_000);
   assert.equal(current.compactionProgress?.updatedAt, now);
   assert.deepEqual(progress.at(-1), current.compactionProgress);
   assert.equal(warnings.mock.callCount(), 1);
+});
+
+test('清空公开会议保留编制、议题与助理私聊，丢弃依赖旧公开上下文的缓存', async t => {
+  const service = new ConvectionSessionService(await tempDataDir(t));
+  const session = await service.create({ chairAgentId: 'chair', participantAgentIds: ['agent'], topic: '预算' });
+  session.chairMessages = [{ role: 'user', content: '私人备忘' }];
+  session.chairActiveContext = [{ role: 'user', content: '旧公共上下文' }];
+  session.publicMessages = [{ speaker: '人类', content: '旧讨论', timestamp: 1 }];
+  await service.save(session);
+  await service.resetContext(session.id, 'clean');
+  const saved = await service.require(session.id);
+  assert.deepEqual(saved.publicMessages, []);
+  assert.deepEqual(saved.chairMessages, session.chairMessages);
+  assert.equal(saved.chairActiveContext, undefined);
+  assert.deepEqual(saved.participantAgentIds, ['agent']);
+  assert.equal(saved.topic, '预算');
 });
 
 test('手工压缩在摘要返回前中止，活动历史不替换且终态可回读', async t => {
@@ -291,18 +323,42 @@ test('编辑或删除较早公共发言会使助理压缩引用失效，不继�
   session.chairActiveContext = [{ role: 'system', content: '旧压缩事实' }];
   rememberChairContextBoundary(session);
   await service.save(session);
-  await service.editMessage(session.id, 0, '修订后的真实事实');
+  const id = session.publicMessages[0].recordId!;
+  await service.editMessage(session.id, id, '修订后的真实事实');
   let saved = await service.require(session.id);
   assert.equal(saved.chairActiveContext, undefined);
   assert.match(JSON.stringify(buildConvectionChairContext(saved, { role: 'system', content: '身份' })), /修订后的真实事实/);
   saved.chairActiveContext = [{ role: 'system', content: '旧压缩事实' }];
   rememberChairContextBoundary(saved);
   await service.save(saved);
-  await service.deleteMessage(session.id, 0);
+  await service.deleteMessage(session.id, id);
   saved = await service.require(session.id);
   const context = JSON.stringify(buildConvectionChairContext(saved, { role: 'system', content: '身份' }));
   assert.doesNotMatch(context, /旧压缩事实|修订后的真实事实/);
   assert.match(context, /私人问题保留/);
+});
+
+test('legacy public messages keep their identities across reads and deletes, scoped to the owning room', async t => {
+  const dataDir = await tempDataDir(t);
+  const service = new ConvectionSessionService(dataDir);
+  const rooms = await Promise.all([1, 2].map(() => service.create({
+    chairAgentId: 'chair', participantAgentIds: ['agent'],
+  })));
+  const [first, second] = rooms;
+  for (const room of rooms) {
+    room.publicMessages = Array.from({ length: 2 }, () => ({ speaker: '人类', content: 'same text', timestamp: 1 }));
+    await fs.writeFile(path.join(dataDir, 'convection', 'sessions', `${room.id}.json`), JSON.stringify(room));
+  }
+  const [firstId, secondId] = (await service.read(first.id)).publicMessages.map(message => message.recordId!);
+  assert.ok(firstId && secondId && firstId !== secondId);
+  assert.equal((await service.read(first.id)).publicMessages[1].recordId, secondId);
+  await assert.rejects(service.editMessage(second.id, secondId, 'wrong room'), hasCode('CONVECTION_MESSAGE_NOT_FOUND'));
+  await assert.rejects(service.deleteMessage(second.id, secondId), hasCode('CONVECTION_MESSAGE_NOT_FOUND'));
+  await service.deleteMessage(first.id, firstId);
+  await service.editMessage(first.id, secondId, 'right room');
+  assert.deepEqual((await service.read(first.id)).publicMessages.map(message => [message.recordId, message.content]),
+    [[secondId, 'right room']]);
+  assert.deepEqual((await service.read(second.id)).publicMessages.map(message => message.content), ['same text', 'same text']);
 });
 
 function hasCode(code: string): (error: unknown) => boolean {

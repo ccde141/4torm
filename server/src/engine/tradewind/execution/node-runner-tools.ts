@@ -38,6 +38,7 @@ export async function execDelegate(
     task, context, systemPrompt: subSystemPrompt,
     agentId: opts.agentId,
     dataDir: opts.dataDir,
+    workspaceDir: opts.workspace,
     signal: opts.signal,
     maxRounds: SUB_AGENT_MAX_ROUNDS,
     parentSandboxLevel: opts.sandboxLevel,
@@ -147,7 +148,7 @@ async function completeContact(
       if (opts.signal.aborted) { onAbort(); return; }
 
       try {
-        runner.push({ source: 'contact', content: contactContent, contactFrom: opts.nodeId,
+        runner.push({ source: 'contact', content: contactContent, recallInput: message, contactFrom: opts.nodeId,
           onComplete: output => finish(undefined, output), onFailure: finish });
       } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
     });

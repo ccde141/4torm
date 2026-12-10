@@ -13,13 +13,16 @@ function deferred<T>() {
 }
 
 async function server(t: test.TestContext,
-  invoke: (context: ModuleInvocationContext) => Promise<unknown>) {
+  invoke: (context: ModuleInvocationContext) => Promise<unknown>,
+  operations?: NonNullable<FeatureModule['operations']>) {
   const module: FeatureModule = {
-    manifest: { id: 'convection', version: 1, title: 'Cancellation fixture', methods: [{
+    manifest: { id: 'convection', version: 1, title: 'Cancellation fixture',
+      ...(operations ? { operation: { inspect: true, wait: true } } : {}), methods: [{
       id: 'compactFixture', kind: 'command', permission: 'administer', audiences: ['human'],
       inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' },
     }] },
     handlers: { compactFixture: { parse: value => value, invoke } },
+    operations,
   };
   const app = Fastify({ forceCloseConnections: true });
   await app.register(collaborationRoutes, { router: new CollaborationRouter([module]) });
@@ -28,6 +31,9 @@ async function server(t: test.TestContext,
   return { app, request: (signal?: AbortSignal) => fetch(`${address}/invoke`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal,
     body: JSON.stringify({ feature: 'convection', method: 'compactFixture', input: {} }),
+  }), wait: (signal?: AbortSignal) => fetch(`${address}/operation/wait`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ feature: 'convection', operationId: 'fixture-op', runId: 'fixture-run', timeoutMs: 1_500 }),
   }) };
 }
 
@@ -100,3 +106,30 @@ test('server preClose aborts an awaited invoke instead of waiting indefinitely',
     await closing;
   }
 });
+
+for (const stop of ['client disconnect', 'server preClose'] as const) {
+  test(`${stop} releases a real operation wait blocked on its first fact`, { timeout: 5_000 }, async t => {
+    const entered = deferred<AbortSignal>();
+    const unsubscribed = deferred<void>();
+    const fixture = await server(t, async () => undefined, {
+      inspect: async (_identity, signal) => {
+        assert.ok(signal);
+        entered.resolve(signal);
+        return new Promise<never>(() => {});
+      },
+      subscribe: () => unsubscribed.resolve,
+    });
+    const caller = new AbortController();
+    const pending = fixture.wait(caller.signal).catch((error: unknown) => error);
+    const signal = await entered.promise;
+    const closing = stop === 'server preClose' ? fixture.app.close() : undefined;
+    if (!closing) caller.abort();
+    try {
+      await unsubscribed.promise;
+      assert.equal(signal.aborted, true);
+      assert.match(String(signal.reason), closing ? /服务正在关闭/ : /客户端已中止请求/);
+      const response = await pending;
+      if (response instanceof Response) await response.arrayBuffer();
+    } finally { caller.abort(); await closing; }
+  });
+}

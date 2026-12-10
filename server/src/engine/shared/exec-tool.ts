@@ -57,6 +57,8 @@ export interface ExecToolOpts {
   /** 后台执行句柄侧通道；正文仍原样回给模型。 */
   onObservationId?: (observationId: string) => void;
   observation?: { scope: 'conversation' | 'cyclone'; ownerId: string };
+  /** When false, detached receipts contain execution facts without tool suggestions. */
+  includeBackgroundControlHint?: boolean;
 }
 
 export interface ExecToolDeps {
@@ -111,6 +113,7 @@ async function execLocalToolBridge(
   if (workspaceDir) body.workspaceDirOverride = workspaceDir;
   if (sandboxLevel) body.sandboxLevelOverride = sandboxLevel;
   if (observation) body.observation = observation;
+  if (opts.includeBackgroundControlHint === false) body.includeBackgroundControlHint = false;
 
   const res = await deps.fetcher(url, {
     method: 'POST',
@@ -135,9 +138,7 @@ export async function execToolUnifiedOutcome(
     if (opts.mediaAccess) rememberToolImages(opts.mediaAccess, outcome.toolImages);
     return outcome;
   }
-  const capability = await deps.callCapability?.(opts);
-  if (capability) return capability;
-  const outcome = await execLocalToolBridge(opts, deps);
+  const outcome = await deps.callCapability?.(opts) ?? await execLocalToolBridge(opts, deps);
   if (opts.mediaAccess) rememberToolImages(opts.mediaAccess, outcome.toolImages);
   return outcome;
 }

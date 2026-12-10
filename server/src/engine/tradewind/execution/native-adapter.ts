@@ -17,11 +17,13 @@ import {
   type LLMCaller,
   type ToolCaller,
   type ReActLoopResult,
+  type ReActStreamEvent,
 } from '../../shared/react/native-loop';
 import type { ToolCallRecord } from './tradewind-react-adapter';
 import type { NodeRunnerEvent } from './node-runner';
 import type { ReActTermination } from '../../shared/react/outcome.js';
 import { captureTokenUsage } from './token-usage.js';
+import { envelopeCompletionReminder } from './handoff-completion.js';
 
 export interface NativeAdapterParams {
   dataDir: string;
@@ -36,7 +38,7 @@ export interface NativeAdapterParams {
   onUsageResolved?: (usage: TokenUsage | null) => Promise<void>;
   llmTransform?: (llm: LLMCaller) => LLMCaller;
   signal?: AbortSignal;
-  /** 自动模式：显式终结工具门（传入则启用 shared native loop 的 completion 语义） */
+  /** 正式信封轮需要执行交接工具才完成。 */
   completion?: { tool: string };
   retainFinalContext?: boolean;
 }
@@ -54,9 +56,9 @@ export async function runTradewindReActNative(
   const { dataDir, model, temperature, messages, toolDefs, toolCaller, onEvent, onUsageResolved, signal, completion } = params;
 
   const llm: LLMCaller = {
-    async call(msgs, _opts, onChunk, sig, tools, onReasoning) {
+    async call(msgs, _opts, onChunk, sig, tools, onReasoning, onToolProgress) {
       return captureTokenUsage(
-        () => callLLM({ dataDir, fullModelKey: model, messages: msgs, options: { temperature }, onChunk, signal: sig, tools, onReasoning }),
+        () => callLLM({ dataDir, fullModelKey: model, messages: msgs, options: { temperature }, onChunk, signal: sig, tools, onReasoning, onToolProgress }),
         usage => onUsageResolved?.(usage) ?? Promise.resolve(),
       );
     },
@@ -64,7 +66,7 @@ export async function runTradewindReActNative(
 
   // 事件翻译：共享循环的 ReActStreamEvent → 信风 NodeRunnerEvent
   const onLoopEvent = onEvent
-    ? (ev: NativeLoopEvent) => {
+    ? (ev: ReActStreamEvent) => {
         const translated = translateNativeLoopEvent(ev);
         if (translated) onEvent(translated);
       }
@@ -77,7 +79,7 @@ export async function runTradewindReActNative(
     toolDefs,
     onEvent: onLoopEvent,
     signal,
-    completion,
+    completion: completion && { ...completion, reminder: envelopeCompletionReminder(completion.tool) },
     retainFinalContext: params.retainFinalContext,
     // 信风不注入 onToolError：无 ask、无挂起语义
   });
@@ -94,18 +96,11 @@ export async function runTradewindReActNative(
   };
 }
 
-interface NativeLoopEvent {
-  type: string;
-  chunk?: string;
-  message?: string;
-  usage?: TokenUsage | null;
-  request?: import('../../shared/model-request-usage.js').ModelRequestUsage;
-}
-
-export function translateNativeLoopEvent(event: NativeLoopEvent): NodeRunnerEvent | undefined {
+export function translateNativeLoopEvent(event: ReActStreamEvent): NodeRunnerEvent | undefined {
   if (event.type === 'model-request' && event.request) return { type: 'model-request', request: event.request };
   if (event.type === 'token') return { type: 'token', content: event.chunk ?? '' };
   if (event.type === 'reasoning') return { type: 'reasoning', content: event.chunk ?? '' };
   if (event.type === 'usage') return { type: 'usage', usage: event.usage ?? null };
+  if (event.type === 'tool-progress' || event.type === 'heartbeat') return event;
   return undefined;
 }

@@ -206,6 +206,53 @@ test('a real node manual compaction preserves originals and treats a wrapped pro
   assert.equal((events.at(-1) as { outcome?: string }).outcome, 'error');
 });
 
+test('explicit node compaction holds the round slot until the context replacement completes', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tw-node-explicit-compact-'));
+  const previousFetch = globalThis.fetch, previousRename = fs.rename;
+  let finishCommit!: () => void;
+  const commitMayFinish = new Promise<void>(resolve => { finishCommit = resolve; });
+  t.after(async () => {
+    finishCommit(); globalThis.fetch = previousFetch; fs.rename = previousRename;
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  await fs.writeFile(path.join(directory, 'providers.json'), JSON.stringify({ providers: [
+    { id: 'p', baseUrl: 'https://summary.test/v1', models: ['model'], nativeMode: 'text' },
+  ] }));
+  const runner = new NodeRunner({ dataDir: directory, workflowId: 'workflow', executionId: 'run',
+    nodeId: 'node', agentId: 'agent', model: 'p:model', temperature: 0,
+    toolNames: [], skillIds: [], workspace: directory, sandboxLevel: 'project',
+    systemPrompt: '职责', signal: new AbortController().signal, persistDir: path.join(directory, 'node') });
+  for (let index = 0; index < 25; index++) runner.appendSystemMessage(`记录${index}\n${'原'.repeat(2_000)}`);
+  await runner.flush();
+  const original = structuredClone(runner.getMessages());
+  const file = path.join(directory, 'node', 'messages.json');
+  let startCommit!: () => void;
+  const durableWriteStarted = new Promise<void>(resolve => { startCommit = resolve; });
+  fs.rename = async (from, to) => {
+    if (to === file) {
+      startCommit();
+      await commitMayFinish;
+    }
+    return previousRename(from, to);
+  };
+  globalThis.fetch = async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: '已归档核验摘要' },
+    finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+  let completed = false;
+  const pending = runner.compact().then(receipt => { completed = true; return receipt; });
+  await Promise.race([durableWriteStarted, pending]);
+  assert.equal(completed, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), original);
+  await assert.rejects(runner.compact(), /当前不能压缩/);
+  finishCommit();
+  const receipt = await pending;
+  const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(receipt.messagesBefore, original.length - 1);
+  assert.equal(receipt.messagesAfter, persisted.length - 1);
+  assert.equal(receipt.summaryUpdated, true);
+  assert.match(persisted[1].content, /已归档核验摘要/);
+  assert.equal(runner.isBusy(), false);
+});
+
 test('automatic and manual node compaction preserve meeting facts appended during summary and primary replacement', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tw-node-compact-append-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

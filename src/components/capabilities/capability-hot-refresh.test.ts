@@ -12,8 +12,12 @@ function source(relativePath: string): string {
 
 test('capability pages receive their active state instead of relying on one mount', () => {
   const app = source('App.tsx');
-  assert.match(app, /<ToolsPage active=\{page === 'tools'\}/);
-  assert.match(app, /<SkillsPage active=\{page === 'skills'\}/);
+  const registry = source('components/layout/WorkspacePages.tsx');
+  assert.match(registry, /tools: \(\) => import\('\.\.\/tools\/ToolsPage'\)/);
+  assert.match(registry, /skills: \(\) => import\('\.\.\/skills\/SkillsPage'\)/);
+  assert.match(app, /const active = page === id/);
+  assert.match(app, /visited\.has\(id\)\) \? loadedWorkspacePage\(id\)/);
+  assert.match(app, /<Page active=\{active\}/);
 });
 
 test('tools and skills refresh on demand without periodic polling', () => {

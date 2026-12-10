@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { BrowserEvent, BrowserSnapshot } from './browser-protocol.js';
 import type { DesktopBrowserTransport } from './desktop-browser-driver.js';
 
-type BridgeAction = 'open' | 'navigate' | 'inspect' | 'interact' | 'wait' | 'events' | 'close';
+type BridgeAction = 'open' | 'navigate' | 'inspect' | 'screenshot' | 'interact' | 'wait' | 'events' | 'close' | 'set-control';
 type BridgeResponse = { id: string | null; ok: boolean; result?: unknown; error?: unknown };
 
 export class DesktopBrowserTransportClient implements DesktopBrowserTransport {
@@ -13,6 +13,10 @@ export class DesktopBrowserTransportClient implements DesktopBrowserTransport {
   async request(action: BridgeAction, payload: Record<string, unknown>): Promise<BrowserSnapshot | undefined> {
     const response = await this.send(action, payload);
     if (action === 'close') return undefined;
+    if (action === 'set-control') {
+      if (response.result !== payload.control) throw new Error('desktop browser did not confirm control');
+      return undefined;
+    }
     return decodeCapture(response.result);
   }
 
@@ -26,7 +30,7 @@ export class DesktopBrowserTransportClient implements DesktopBrowserTransport {
     const id = randomUUID();
     const response = await requestBridge({
       endpoint: this.config.endpoint,
-      timeoutMs: this.config.timeoutMs ?? 20_000,
+      timeoutMs: this.config.timeoutMs ?? defaultBridgeTimeoutMs(),
       body: JSON.stringify({ id, token: this.config.token, action, payload }) + '\n',
     });
     if (response.id !== id) throw new Error('desktop browser bridge request id does not match');
@@ -63,6 +67,11 @@ function requestBridge(input: { endpoint: string; timeoutMs: number; body: strin
   });
 }
 
+function defaultBridgeTimeoutMs(): number {
+  const value = Number(process.env.FOURTORM_DESKTOP_BRIDGE_TIMEOUT_MS);
+  return Number.isFinite(value) && value > 0 ? value : 30_000;
+}
+
 function validateEndpoint(endpoint: string): void {
   const valid = typeof endpoint === 'string' && !endpoint.includes('\0')
     && (process.platform === 'win32' ? endpoint.startsWith('\\\\.\\pipe\\')
@@ -80,8 +89,9 @@ function parseResponse(value: string): BridgeResponse {
 
 function decodeCapture(value: unknown): BrowserSnapshot {
   if (!value || typeof value !== 'object') throw new Error('desktop browser bridge returned no capture');
-  const capture = value as { frame?: unknown; title?: unknown; url?: unknown; text?: unknown; targets?: unknown };
-  if (typeof capture.frame !== 'string' || typeof capture.title !== 'string' || typeof capture.url !== 'string' || typeof capture.text !== 'string' || !Array.isArray(capture.targets)) {
+  const capture = value as { frame?: unknown; frameFresh?: unknown; frameError?: unknown; pageStatus?: unknown; generation?: unknown;
+    viewport?: Partial<NonNullable<BrowserSnapshot['viewport']>> | null; title?: unknown; url?: unknown; text?: unknown; targets?: unknown };
+  if ((capture.frame !== undefined && typeof capture.frame !== 'string') || typeof capture.title !== 'string' || typeof capture.url !== 'string' || typeof capture.text !== 'string' || !Array.isArray(capture.targets)) {
     throw new Error('desktop browser bridge returned an invalid capture');
   }
   const targets = capture.targets.map(target => {
@@ -90,7 +100,15 @@ function decodeCapture(value: unknown): BrowserSnapshot {
     }
     return target as BrowserSnapshot['targets'][number];
   });
-  return { frame: Buffer.from(capture.frame, 'base64'), title: capture.title, url: capture.url, text: capture.text, targets };
+  const { pageStatus, viewport, frameError } = capture;
+  return { ...(typeof capture.frame === 'string' ? { frame: Buffer.from(capture.frame, 'base64') } : {}),
+    title: capture.title, url: capture.url, text: capture.text, targets,
+    ...(typeof capture.generation === 'number' && Number.isSafeInteger(capture.generation) ? { generation: capture.generation } : {}),
+    ...(pageStatus === 'loading' || pageStatus === 'ready' || pageStatus === 'crashed' || pageStatus === 'failed' ? { pageStatus } : {}),
+    ...(viewport && [viewport.width, viewport.height, viewport.scrollX, viewport.scrollY].every(Number.isFinite)
+      ? { viewport: viewport as NonNullable<BrowserSnapshot['viewport']> } : {}),
+    ...(typeof frameError === 'string' ? { frameError } : {}),
+    ...(typeof capture.frameFresh === 'boolean' ? { frameFresh: capture.frameFresh } : {}) };
 }
 
 function decodeEvent(value: unknown): BrowserEvent {

@@ -1,6 +1,6 @@
 /** A wake-up signal. Durable workshop, room, and run records remain the source of truth. */
 export type CycloneChangeScope = 'workshop' | 'room' | 'bulletin'
-  | 'activity' | 'dispatch';
+  | 'activity' | 'dispatch' | 'taskboard';
 
 export interface CycloneChangeSignal {
   type: 'change';

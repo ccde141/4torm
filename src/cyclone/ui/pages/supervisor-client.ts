@@ -5,7 +5,7 @@ import { TaskboardConflictError, type TaskBoard } from '../../../utils/taskboard
 import { abortCycloneExecution } from './cyclone-execution-client';
 import { readCycloneSSE } from './cyclone-sse';
 
-export const SUPERVISOR_STREAM_KEY = '__supervisor__';
+export const supervisorStreamKey = (workshopId: string) => `__supervisor__:${workshopId}`;
 export const supervisorBase = (workshopId: string) => `/api/cyclone/workshop/${workshopId}/supervisor`;
 
 export interface SupervisorStatus {

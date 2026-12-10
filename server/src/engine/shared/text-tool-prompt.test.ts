@@ -76,3 +76,28 @@ test('text tool prompt tolerates a non-string property description from an exter
   assert.match(prompt, /"path":\{"type":"string"/);
   assert.match(prompt, /"description":42/);
 });
+
+test('text tool description clipping keeps emoji whole and nested schemas valid', () => {
+  const description = 'x'.repeat(499) + '😀more';
+  const propertyDescription = 'p'.repeat(159) + '👨‍👩‍👧‍👦more';
+  const prompt = buildTextToolProtocol([{
+    name: 'unicode', description,
+    parameters: { type: 'object', properties: {
+      path: { type: 'string', description: propertyDescription },
+    } },
+  }]);
+  assert.ok(prompt.includes('描述: ' + 'x'.repeat(499) + '\n'));
+  assert.ok(prompt.endsWith('— ' + 'p'.repeat(159)));
+  assert.equal(prompt.isWellFormed(), true);
+
+  const nested = buildTextToolProtocol([{
+    name: 'nested', description: 'Nested',
+    parameters: { type: 'object', properties: {
+      path: { type: 'string', enum: ['required'], description: propertyDescription },
+    } },
+  }]);
+  const encoded = nested.split('参数 JSON Schema: ')[1];
+  const schema = JSON.parse(encoded);
+  assert.equal(schema.properties.path.description, 'p'.repeat(159));
+  assert.deepEqual(schema.properties.path.enum, ['required']);
+});

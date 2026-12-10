@@ -10,6 +10,7 @@ import { formatTideContextTokens } from './tide-token-label';
 import { formatRelative } from './tide-styles';
 import ToolResultImages from '../../components/common/ToolResultImages';
 import { formatModelUsage } from '../../lib/model-usage';
+import { StreamGlyph } from '../../components/common/StreamGlyph';
 
 interface TideRunHistoryProps {
   task: TideTask;
@@ -71,7 +72,7 @@ function RunCard({ run, fallbackAgentId, onViewSession }: {
       </summary>
       <div className="tide-run-card__tool-list">
         {run.toolCalls.map((call, index) => <section className="tide-run-card__tool" key={index}>
-          <h4><span>{index + 1}</span>{call.tool}</h4>
+          <h4><span>{index + 1}</span><StreamGlyph kind="tool" tool={call.tool} active={false} />{call.tool}</h4>
           <div className="tide-run-card__tool-label">{t('tide.detail.toolArguments')}</div>
           <pre><BoundedText id={`${identity}:tool:${index}:args`} text={JSON.stringify(call.args, null, 2) ?? ''} /></pre>
           <div className="tide-run-card__tool-label">{t('tide.detail.toolResult')}</div>

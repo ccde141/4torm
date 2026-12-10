@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
+import { frameworkError } from '../../../engine/shared/framework-error.js';
 import { agentSessionsDir } from '../../../services/data-paths.js';
 import type { MonsoonMessage } from '../domain/session.js';
 
@@ -15,6 +16,7 @@ interface JournalHeader {
 
 export interface PendingMonsoonRun {
   runId: string;
+  startedAt: string;
   events: Array<Record<string, unknown> & { type: string }>;
   truncated: boolean;
 }
@@ -43,7 +45,7 @@ export class FileMonsoonTurnJournal {
       schemaVersion: 1, agentId, sessionId, runId, baseMessageRevision,
       startedAt: new Date().toISOString(),
     };
-    await atomicWriteFile(file, `${JSON.stringify(header)}\n`);
+    await createJournal(file, header);
     return { file, append: event => this.append(file, event) };
   }
 
@@ -52,28 +54,34 @@ export class FileMonsoonTurnJournal {
     sessionId: string,
     messages: readonly MonsoonMessage[],
     cleanup = true,
+    deletedMessageIds: readonly string[] = [],
   ): Promise<PendingMonsoonRun[]> {
     const directory = this.directory(agentId, sessionId);
     const result: PendingMonsoonRun[] = [];
     for (const file of await journalFiles(directory)) {
       const parsed = await readJournal(file);
+      // Keep diagnostic evidence, but never resurrect an explicitly deleted reply.
+      if (deletedMessageIds.includes(parsed.header.runId)) continue;
       if (isAbsorbed(messages, parsed.header.runId, parsed.events)) {
         if (cleanup) await fs.rm(file, { force: true });
         continue;
       }
-      result.push({ runId: parsed.header.runId,
+      result.push({ runId: parsed.header.runId, startedAt: parsed.header.startedAt,
         events: foldReplayText(restoreCommittedCompactions(parsed.header.runId, parsed.events, messages)),
         truncated: parsed.truncated });
     }
     if (cleanup) await removeEmpty(directory);
-    return result;
+    return result.sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt)
+      || left.runId.localeCompare(right.runId));
   }
 
   async hasUnabsorbed(
     agentId: string, sessionId: string, messages: readonly MonsoonMessage[],
+    deletedMessageIds: readonly string[] = [],
   ): Promise<boolean> {
     for (const file of await journalFiles(this.directory(agentId, sessionId))) {
       const { header, events } = await readJournal(file);
+      if (deletedMessageIds.includes(header.runId)) continue;
       if (!isAbsorbed(messages, header.runId, events)) return true;
     }
     return false;
@@ -90,6 +98,25 @@ export class FileMonsoonTurnJournal {
   private directory(agentId: string, sessionId: string): string {
     identifier(agentId); identifier(sessionId);
     return path.join(agentSessionsDir(this.dataDir, agentId), `${sessionId}.runs`);
+  }
+}
+
+async function createJournal(file: string, header: JournalHeader): Promise<void> {
+  const stagedFile = path.join(path.dirname(file), `.${randomUUID()}.journal-header.tmp`);
+  const staged = await fs.open(stagedFile, 'wx');
+  try {
+    try { await staged.writeFile(`${JSON.stringify(header)}\n`, 'utf8'); }
+    finally { await staged.close(); }
+
+    // Publish the complete header without replacing prior evidence, even across processes.
+    try { await fs.link(stagedFile, file); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      throw frameworkError({ code: 'MONSOON_RUN_ID_CONFLICT', kind: 'conflict',
+        message: '该运行标识已使用，请查看原运行记录。', source: 'monsoon.turn-journal', retryable: false });
+    }
+  } finally {
+    await fs.rm(stagedFile, { force: true }).catch(() => {});
   }
 }
 

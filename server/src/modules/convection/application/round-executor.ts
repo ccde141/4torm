@@ -16,8 +16,10 @@ export class ConvectionRoundExecutor {
     onEvent: ConvectionEventSink,
     signal: AbortSignal,
     runId?: string,
+    onPlan?: () => void,
+    pauseRequested?: () => boolean,
   ): Promise<void> {
-    return handleSpeak(this.dataDir, session, message, onEvent, signal, runId);
+    return handleSpeak(this.dataDir, session, message, onEvent, signal, runId, onPlan, pauseRequested);
   }
 
   chair(

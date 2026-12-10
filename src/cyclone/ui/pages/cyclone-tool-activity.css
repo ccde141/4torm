@@ -35,6 +35,12 @@
 
 .cyclone-tool-activity__state {
   color: var(--color-text-tertiary);
+  flex-shrink: 0;
+}
+
+.cyclone-tool-activity__target {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--color-text-tertiary); font: var(--text-xs) var(--font-mono);
 }
 
 .cyclone-tool-activity__body {

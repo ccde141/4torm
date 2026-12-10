@@ -1,6 +1,7 @@
 import { parseTideUsageProgress, type TideUsageProgress } from './token-usage.js';
 import type { CompactionProgress } from '../../../engine/shared/compaction/index.js';
 import { parseTideCompactionProgress } from './compaction-progress.js';
+import { parseTideRunRecord, type TideRunRecord } from './run.js';
 
 export const TIDE_RUN_STATUSES = [
   'queued', 'running', 'completed', 'failed', 'aborted', 'crashed',
@@ -27,6 +28,13 @@ export interface TideRunState {
   compaction?: CompactionProgress;
   compactionSessionId?: string;
   compactionSourceRevision?: number;
+  /** Recovery copy used only when the terminal history write failed. */
+  pendingOutcome?: TideRunRecord;
+}
+
+export function projectTideRunState(state: TideRunState): Omit<TideRunState, 'pendingOutcome'> {
+  const { pendingOutcome: _pendingOutcome, ...fact } = state;
+  return fact;
 }
 
 export function parseTideRunState(value: unknown): TideRunState {
@@ -59,6 +67,13 @@ export function parseTideRunState(value: unknown): TideRunState {
     state.compactionSourceRevision = Number(value.compactionSourceRevision);
   }
   if (value.usage !== undefined) state.usage = parseTideUsageProgress(value.usage);
+  if (value.pendingOutcome !== undefined) {
+    const outcome = parseTideRunRecord(value.pendingOutcome);
+    if (outcome.taskId !== state.taskId || outcome.runId !== state.runId) {
+      throw new Error('pending outcome identity mismatch');
+    }
+    state.pendingOutcome = outcome;
+  }
   return state;
 }
 

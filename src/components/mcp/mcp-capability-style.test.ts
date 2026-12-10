@@ -13,7 +13,7 @@ test('mcp reuses capability visuals without changing connection state markup', a
   ]);
   const controls = `${page}\n${form}\n${importer}\n${editors}`;
 
-  assert.match(page, /capability-page/);
+  assert.match(page, /<CapabilityPage\b/);
   assert.match(page, /capability-header/);
   assert.match(page, /capability-panel capability-record/);
   assert.match(page, /capability-badge/);

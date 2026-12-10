@@ -15,10 +15,12 @@ const { createDesktopBrowserBridge, createDesktopBrowserBridgeServer } = require
 const { createDesktopBrowserEndpoint } = require('./desktop-browser-endpoint.cjs');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const fs = require('node:fs');
 const { certificatePath, isPinnedLocalCertificate, isServerReady, waitForServer } = require('./transport.cjs');
 const { createServerRecovery } = require('./server-recovery.cjs');
+const { shutdownOwnedServer } = require('./server-shutdown.cjs');
 const { createRendererLifecycle } = require('./renderer-lifecycle.cjs');
 const { resolveBackendMode, prepareBackend } = require('./backend-runtime.cjs');
 
@@ -51,11 +53,35 @@ if (!APP_ICON || APP_ICON.isEmpty()) console.warn('[electron] 应用图标加载
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
-const executionSurfaceRegistry = createSurfaceRegistry({ WebContentsView, getWindow: () => mainWindow });
+const executionSurfaceRegistry = createSurfaceRegistry({
+  WebContentsView,
+  getWindow: () => mainWindow,
+  createStagingWindow: createSurfaceStagingWindow,
+});
+
+/** 为未挂载到主窗口的桌面浏览器视窗提供离屏宿主，使其后台也能渲染并截屏。 */
+function createSurfaceStagingWindow({ width, height }) {
+  const host = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    skipTaskbar: true,
+    focusable: false,
+    x: -32000,
+    y: -32000,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  host.setIgnoreMouseEvents(true);
+  host.showInactive();
+  return host;
+}
 /** @type {import('node:child_process').ChildProcess | null} 本进程托管的 Fastify 子进程 */
 let serverProc = null;
+let serverStarting = null;
+let serverShutdownToken = null;
 let desktopBridgeServer = null;
-let desktopBridgeConfig = null;
+let quitting = false;
+let quitReady = false;
 const serverRecovery = createServerRecovery({
   recover: () => ensureServerReady(),
   onFailure: error => console.error('[electron] server 意外退出后恢复失败：', error),
@@ -71,15 +97,25 @@ app.on('certificate-error', (event, webContents, url, _error, certificate, callb
 });
 
 /** 拉起 Fastify，并把桌面浏览器桥接能力限定为此子进程可见。 */
-function startServer(bridge) {
+async function startServer() {
   if (backendMode.remote) throw new Error('远程客户端不能启动本机后端');
-  if (serverProc) return;
+  if (serverProc || quitting) return;
+  serverStarting ??= startDesktopBrowserBridge().then(bridge => {
+    if (bridge && !quitting) spawnServer(bridge);
+  }).catch(async error => {
+    await retireDesktopBrowserBridge();
+    throw error;
+  }).finally(() => { serverStarting = null; });
+  return serverStarting;
+}
+
+function spawnServer(bridge) {
   const serverDir = path.join(__dirname, '..', 'server');
-  const tsxCli = path.join(__dirname, '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const tsxLoader = pathToFileURL(require.resolve('tsx')).href;
   const nodeRuntime = process.env.npm_node_execpath || process.execPath;
-  // Electron 自己管理服务端生命周期，不再额外套 npx/shell/watch 子进程树。
-  // 这样关闭窗口时 kill 的就是实际服务进程，也不会留下下一次启动误连的残留后端。
-  serverProc = spawn(nodeRuntime, [tsxCli, 'src/index.ts'], {
+  const shutdownToken = randomBytes(32).toString('hex');
+  // Load TypeScript in the owned Node process so the IPC channel reaches the actual backend.
+  const child = spawn(nodeRuntime, ['--import', tsxLoader, 'src/index.ts'], {
     cwd: serverDir,
     env: {
       ...process.env,
@@ -88,24 +124,38 @@ function startServer(bridge) {
       PORT: String(PROD_PORT),
       FOURTORM_DESKTOP_BRIDGE: bridge.endpoint,
       FOURTORM_DESKTOP_BROWSER_TOKEN: bridge.token,
+      FOURTORM_DESKTOP_SHUTDOWN_TOKEN: shutdownToken,
       ELECTRON_RUN_AS_NODE: '1',
     },
-    stdio: 'inherit',
+    stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     windowsHide: true,
     shell: false,
   });
-  serverProc.on('exit', (code, signal) => {
-    console.error(`[electron] server 进程退出 code=${code} signal=${signal}`);
+  serverProc = child;
+  serverShutdownToken = shutdownToken;
+  child.on('error', error => {
+    console.error('[electron] server 进程错误：', error.message);
+    if (!child.pid && serverProc === child) {
+      serverProc = null;
+      serverShutdownToken = null;
+      void retireDesktopBrowserBridge();
+    }
+  });
+  child.once('exit', (code, signal) => {
+    if (!quitting || code !== 0) console.error(`[electron] server 进程退出 code=${code} signal=${signal}`);
+    if (serverProc !== child) return;
     serverProc = null;
-    void serverRecovery.handleExit();
+    serverShutdownToken = null;
+    // The old backend's pages and IPC grants must be gone before a replacement can start.
+    void retireDesktopBrowserBridge().then(() => serverRecovery.handleExit());
   });
 }
 
 async function ensureServerReady() {
-  if (backendMode.remote) return;
+  if (backendMode.remote || quitting) return;
   if (await isServerReady(SERVER_URL, CERT_PATH, SERVER_NAME)) return;
-  if (!desktopBridgeConfig) throw new Error('桌面浏览器桥接尚未初始化');
-  startServer(desktopBridgeConfig);
+  if (quitting) return;
+  await startServer();
   await waitForServer(SERVER_URL, CERT_PATH, SERVER_NAME);
 }
 
@@ -115,8 +165,20 @@ async function startDesktopBrowserBridge() {
   const bridge = createDesktopBrowserBridge({ token, registry: executionSurfaceRegistry });
   const server = createDesktopBrowserBridgeServer({ bridge, ...address });
   await server.listen();
+  if (quitting) {
+    await server.close();
+    return;
+  }
   desktopBridgeServer = server;
   return { endpoint: address.endpoint, token };
+}
+
+function retireDesktopBrowserBridge() {
+  const bridgeServer = desktopBridgeServer;
+  desktopBridgeServer = null;
+  const closed = bridgeServer?.close().catch(error => console.error('[electron] desktop browser bridge close failed:', error));
+  executionSurfaceRegistry.dispose();
+  return closed ?? Promise.resolve();
 }
 
 function createWindow() {
@@ -154,32 +216,35 @@ function createWindow() {
     monitorMemory: process.env.FOURTORM_RENDERER_MONITOR === '1',
     beforeRecover: () => executionSurfaceRegistry.detachAll(),
   });
+  mainWindow.webContents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
+    if ((event.isMainFrame ?? isMainFrame) && !(event.isSameDocument ?? isInPlace)) executionSurfaceRegistry.detachAll();
+  });
   void rendererLifecycle.load();
   if (shouldOpenDevTools) mainWindow.webContents.openDevTools({ mode: 'detach' });
 
+  mainWindow.on('close', event => {
+    if (process.platform === 'darwin') { executionSurfaceRegistry.detachAll(); return; }
+    if (quitReady) return;
+    event.preventDefault();
+    if (!quitting) setImmediate(() => { if (!quitting) app.quit(); });
+  });
   mainWindow.on('closed', () => {
     rendererLifecycle.stop();
     mainWindow = null;
-    executionSurfaceRegistry.dispose();
   });
 }
 
 ipcMain.handle('execution-surface:show', (event, input) => {
   assertMainWindowSender(event);
+  if (quitting) return false;
   const request = parseSurfaceRequest(input);
-  executionSurfaceRegistry.show(request.executionId, request.bounds, request.leaseId);
+  return executionSurfaceRegistry.show(request.executionId, request.bounds, request.leaseId);
 });
 
 ipcMain.handle('execution-surface:hide', (event, input) => {
   assertMainWindowSender(event);
   const request = parseSurfaceReference(input);
   executionSurfaceRegistry.hide(request.executionId, request.leaseId);
-});
-
-ipcMain.handle('execution-surface:set-input-enabled', (event, input) => {
-  assertMainWindowSender(event);
-  if (!input || typeof input !== 'object' || typeof input.enabled !== 'boolean') throw new Error('execution surface input state is invalid');
-  executionSurfaceRegistry.setInputEnabled(parseSurfaceId(input.executionId), input.enabled);
 });
 
 function assertMainWindowSender(event) {
@@ -210,10 +275,12 @@ function parseSurfaceLease(value) {
 
 if (ownsSingleInstance) {
   app.on('second-instance', () => {
+    if (quitting) return;
     void (async () => {
       const recovered = !backendMode.remote && !(await isServerReady(SERVER_URL, CERT_PATH, SERVER_NAME));
       try {
         await ensureServerReady();
+        if (quitting) return;
         if (!mainWindow) createWindow();
         else if (recovered) mainWindow.webContents.reload();
       } catch (error) {
@@ -225,19 +292,19 @@ if (ownsSingleInstance) {
   app.whenReady().then(async () => {
     try {
       await prepareBackend(backendMode, {
-        startLocal: async () => {
-          desktopBridgeConfig = await startDesktopBrowserBridge();
-          startServer(desktopBridgeConfig);
-        },
+        startLocal: startServer,
         waitLocal: () => waitForServer(SERVER_URL, CERT_PATH, SERVER_NAME),
       });
     } catch (e) {
+      if (quitting) return;
       console.error('[electron]', e.message, '—— 仍尝试加载窗口');
     }
+    if (quitting) return;
     createWindow();
     app.on('activate', () => {
       void ensureServerReady()
         .then(() => {
+          if (quitting) return;
           if (BrowserWindow.getAllWindows().length === 0) createWindow();
           else focusMainWindow();
         })
@@ -245,19 +312,40 @@ if (ownsSingleInstance) {
     });
   });
 
-  // 退出前掐掉托管的 server 子进程，避免端口残留
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
+    if (quitReady) return;
+    if (quitting) { event.preventDefault(); return; }
     serverRecovery.stop();
-    if (serverProc) { serverProc.kill(); serverProc = null; }
-    if (desktopBridgeServer) {
-      void desktopBridgeServer.close().catch(error => console.error('[electron] desktop browser bridge close failed:', error));
-      desktopBridgeServer = null;
+    quitting = true;
+    if (!serverProc && !desktopBridgeServer && !serverStarting) {
+      executionSurfaceRegistry.dispose();
+      quitReady = true;
+      return;
     }
+    event.preventDefault();
+    executionSurfaceRegistry.detachAll();
+    void finishApplicationQuit();
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+}
+
+async function finishApplicationQuit() {
+  try {
+    if (serverStarting) await serverStarting;
+    const result = await shutdownOwnedServer(serverProc, serverShutdownToken, {
+      onError: error => console.error('[electron] 无法发送后端退出请求：', error.message),
+    });
+    if (result !== 'exited') console.error(`[electron] 后端超过正常退出时限：${result}`);
+  } catch (error) {
+    console.error('[electron] 等待后端退出失败：', error.message);
+  } finally {
+    await retireDesktopBrowserBridge();
+    quitReady = true;
+    app.quit();
+  }
 }
 
 function focusMainWindow() {

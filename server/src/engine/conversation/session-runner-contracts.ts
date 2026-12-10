@@ -6,23 +6,27 @@ import type { ToolDef } from '../shared/tool-defs-loader.js';
 import type { FrameworkErrorKind } from '../shared/framework-error.js';
 import type { CompactionProgress } from '../shared/compaction/index.js';
 import type { ConversationInputEvent } from './input-runtime.js';
-import type { DelegateToolEvent } from './delegate-tool.js';
 import type { SessionToolExtension } from './session-tool-dispatcher.js';
 import type { TeamHandoff } from './team/handoff.js';
 import type { TeamActivityEvent } from './team/activity.js';
 import type { LLMCaller } from '../shared/react/native-loop.js';
 import type { ModelRequestUsageEvent } from '../shared/model-request-usage.js';
+import type { ConversationReportHandoff } from './report-handoff.js';
+import type { ModelImageInput } from '../shared/model-request/image-input.js';
+import type { MonsoonImageOmission } from '../../shared/monsoon-attachments.js';
+import type { AgentPromptProfile } from '../../shared/agent-prompt-profile.js';
+
+export type ConversationImageInput = Omit<ModelImageInput, 'onOmission'> & { sourceMessageId?: string };
 
 export type ConversationEvent =
   | { type: 'current-input'; estimate: import('../shared/model-request-usage.js').CurrentInputEstimate }
   | ModelRequestUsageEvent
   | TeamActivityEvent
   | ConversationInputEvent
-  | DelegateToolEvent
   | CompactionProgress
   | { type: 'token'; content: string }
   | { type: 'reasoning'; content: string }
-  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec' | 'team-waiting' | 'memory-recalling'; elapsed: number; members?: string[] }
+  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec' | 'team-waiting' | 'delegation-waiting' | 'memory-recalling'; elapsed: number; members?: string[] }
   | ({ type: 'tool-progress' } & ToolPreparationProgress)
   | { type: 'tool-call'; tool: string; args: Record<string, unknown> }
   | { type: 'tool-result'; tool: string; result: string; ok: boolean; meta?: unknown;
@@ -33,6 +37,7 @@ export type ConversationEvent =
   | { type: 'usage'; usage: TokenUsage | null }
   | { type: 'error'; message: string; code?: string; kind?: FrameworkErrorKind }
   | { type: 'notice'; message: string }
+  | ({ type: 'image-omission' } & MonsoonImageOmission)
   | { type: 'compaction-notice'; message: string }
   | { type: 'context-compacted'; revision: number; marker: {
       id: string; role: 'system'; content: string; timestamp: string;
@@ -44,10 +49,15 @@ export type ConversationEvent =
   | { type: 'done' };
 
 export interface SessionRunnerOpts {
+  memoryOrigin?: { source: string; sessionId: string };
+  imageInput?: ConversationImageInput;
+  reportHandoff?: (emit: (event: ConversationEvent) => void) => ConversationReportHandoff;
+  collaborationRole?: 'monsoon';
   executionOwner?: import('../../services/execution-capability-registry.js').ExecutionCapabilityOwner;
   internalInbox?: (context: ContextMessage[], signal?: AbortSignal) => Promise<{ messages: string[]; placement?: 'before-human'; commit(): Promise<void> }>;
   toolMediaScope?: import('../shared/tool-media-access.js').ToolMediaScope;
   mainAgent?: boolean;
+  promptProfile?: AgentPromptProfile;
   extension?: SessionToolExtension & { createHandoff?: (emit?: (event: TeamActivityEvent) => void) => TeamHandoff };
   memberTools?: string[];
   maxTurns?: number;
@@ -69,5 +79,4 @@ export interface SessionRunnerOpts {
   interceptTool?: (tool: string, args: Record<string, string>) => string | null;
   native?: boolean;
   allowAsk?: boolean;
-  allowDelegate?: boolean;
 }

@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { RefObject } from 'react';
 import type { Agent } from '../../../types';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { OrganizationWorkspace } from '../organization/OrganizationWorkspace';
@@ -23,9 +23,13 @@ import { WorkshopConsole } from '../console/WorkshopConsole';
 import { ConsoleIcon } from '../console/ConsoleIcon';
 import { useConsoleText } from '../console/console-text';
 import { SupervisorPanel } from './SupervisorPanel';
+import { CycloneOverview } from '../overview/CycloneOverview';
 import type { CycloneEntityReceipt } from './cyclone-control-client';
+import type { CycloneComposerDrafts } from './cyclone-composer-drafts';
 
 interface Props {
+  panelRef: RefObject<HTMLDivElement | null>;
+  onOpenSource?(sessionId: string): void;
   active: boolean;
   agents: Agent[];
   activeWid: string | null;
@@ -38,6 +42,7 @@ interface Props {
   view: CycloneView;
   tabs: WorkspaceTab[];
   status: WorkspaceStatusProjection;
+  drafts: CycloneComposerDrafts;
   statusError?: string;
   chairAgentId: string | null;
   chairOpen: boolean;
@@ -46,7 +51,7 @@ interface Props {
   roomRunners: RoomStreamRunners;
   externalRoom: ExternalRoomView;
   dispatchAction: WorkshopDispatches['act'];
-  setView: Dispatch<SetStateAction<CycloneView>>;
+  setView(view: CycloneView): void;
   onWorkshopCreated(workshop: CycloneEntityReceipt): Promise<void>;
   onCreateSeat(draft: SeatDraft): Promise<void>;
   onRetrySeat(id: string): void;
@@ -58,6 +63,7 @@ interface Props {
   onOpenSeat(id: string): void;
   onWorkshopReload(): void;
   onWorkshopsReload(): void;
+  onSelectWorkshop(id: string): void;
   onBulletinSaved(workshopId: string, entries: BulletinEntry[]): void;
   onChairToggle(): void;
   onSetChair(agentId: string): void;
@@ -79,6 +85,8 @@ export function CycloneWorkspacePane(props: Props) {
     const status = (tab.kind === 'seat' ? props.status.seats : props.status.rooms).get(tab.id) ?? 'idle';
     return status === 'idle' ? null : status;
   };
+  const hasDraft = (tab: WorkspaceTab) => !!props.activeWid && (tab.kind === 'room'
+    ? props.drafts.hasRoom(props.activeWid, tab.id) : props.drafts.has(props.activeWid, `seat:${tab.id}`));
   return <>
     <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {props.activeWid && <nav className="cyclone-org-workspace__tabs" aria-label={t('cyclone.org.title')}>
@@ -90,7 +98,8 @@ export function CycloneWorkspacePane(props: Props) {
           onClick={() => props.setView({ kind: 'bulletin' })}><ConsoleIcon name="bulletin" />{t('cyclone.org.bulletin')}</button>
       </nav>}
       {props.activeWid && props.tabs.length > 0 && <WorkshopTabs tabs={props.tabs} activeKey={activeTabKey}
-        statusFor={statusForTab} onSelect={props.onSelectTab} onClose={props.onCloseTab} />}
+        statusFor={statusForTab} hasDraft={hasDraft} onSelect={props.onSelectTab} onClose={props.onCloseTab} />}
+      <div ref={props.panelRef} className="cy-workspace-content">
       {props.view?.kind === 'create-workshop' && <CreateWorkshopPanel agents={props.agents}
         onCreated={props.onWorkshopCreated} onCancel={() => props.setView(null)} />}
       {props.view?.kind === 'create-seat' && props.activeWid && <SeatPanel key="create-seat" mode="create"
@@ -104,11 +113,12 @@ export function CycloneWorkspacePane(props: Props) {
       {props.view?.kind === 'create-room' && props.activeWid && <CreateRoomPanel
         seats={props.seats.map(seat => ({ id: seat.id, title: seat.title }))} initialSeatIds={props.view.seatIds}
         onCreate={props.onCreateRoom} onCancel={() => props.setView(null)} />}
-      {!props.activeWid && props.view === null && <div style={emptyStyle}>{t('cyclone.shell.empty')}</div>}
+      {!props.activeWid && props.view === null && <CycloneOverview active={props.active} agents={props.agents} onOpenSource={props.onOpenSource}
+        workshops={props.workshops} onOpenWorkshop={props.onSelectWorkshop} />}
       {props.activeWid && <div style={{ display: managementView ? 'none' : 'flex', flex: 1, minHeight: 0, flexDirection: 'column' }}>
         <div style={mountedStyle(props.view?.kind === 'supervisor')}>
           <SupervisorPanel key={props.activeWid} workshopId={props.activeWid} agents={props.agents}
-            runners={props.supervisorRunners} active={props.active && props.view?.kind === 'supervisor'} onChanged={props.onWorkshopReload} />
+            runners={props.supervisorRunners} drafts={props.drafts} active={props.active && props.view?.kind === 'supervisor'} onChanged={props.onWorkshopReload} />
         </div>
         <div style={{ display: props.view === null ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
           <WorkshopConsole key={props.activeWid} workshopId={props.activeWid} active={props.active && props.view === null}
@@ -129,10 +139,11 @@ export function CycloneWorkspacePane(props: Props) {
         </div>
         {props.tabs.map(tab => <MountedWorkspace key={tabKey(tab)} tab={tab} visible={activeTabKey === tabKey(tab)} props={props} />)}
       </div>}
+      </div>
     </main>
     {props.activeWid && activeRoomId && <ChairDrawer workshopId={props.activeWid} roomId={activeRoomId}
       roomTitle={props.rooms.find(room => room.id === activeRoomId)?.title} chairAgentId={props.chairAgentId}
-      agents={props.agents} runners={props.seatRunners} open={props.chairOpen} onToggle={props.onChairToggle}
+      agents={props.agents} runners={props.seatRunners} drafts={props.drafts} open={props.chairOpen} onToggle={props.onChairToggle}
       onSetChair={props.onSetChair} onReloaded={props.onWorkshopReload} />}
   </>;
 }
@@ -142,12 +153,12 @@ function MountedWorkspace({ tab, visible, props }: { tab: WorkspaceTab; visible:
   if (tab.kind === 'seat') {
     const seat = props.seats.find(item => item.id === tab.id);
     return seat ? <div style={mountedStyle(visible)}><SeatChat workshopId={props.activeWid} seatId={seat.id}
-      runners={props.seatRunners} dispatches={props.dispatches} onReloaded={props.onWorkshopReload}
+      runners={props.seatRunners} drafts={props.drafts} dispatches={props.dispatches} onReloaded={props.onWorkshopReload}
       active={props.active && visible} /></div> : null;
   }
   const room = props.rooms.find(item => item.id === tab.id);
   return room ? <div style={mountedStyle(visible)}><RoomPanel workshopId={props.activeWid} roomId={room.id}
-    seats={props.seats.map(seat => ({ id: seat.id, title: seat.title }))} runners={props.roomRunners}
+    seats={props.seats.map(seat => ({ id: seat.id, title: seat.title }))} runners={props.roomRunners} drafts={props.drafts}
     externalRoom={props.externalRoom}
     dispatches={props.dispatches} onDispatchAction={props.dispatchAction}
     settingsLocked={!!props.seatRunners.getRunner(chairStreamKey(room.id))?.streaming
@@ -155,5 +166,4 @@ function MountedWorkspace({ tab, visible, props }: { tab: WorkspaceTab; visible:
     onOpenSeat={props.onOpenSeat} onChanged={props.onWorkshopReload} active={props.active && visible} /></div> : null;
 }
 
-const emptyStyle: React.CSSProperties = { color: 'var(--color-text-secondary)', margin: 'auto', textShadow: 'var(--text-halo)' };
 const mountedStyle = (visible: boolean): React.CSSProperties => ({ display: visible ? 'flex' : 'none', flex: 1, minHeight: 0 });

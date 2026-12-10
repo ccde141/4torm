@@ -17,7 +17,7 @@ function method(method: string, name: string, description: string, required: str
 }
 
 /** Supervisor-only local management, delegated to the existing human/internal commands. */
-export function supervisorManagementTools(): SupervisorMethodTool[] {
+export function supervisorManagementTools(allowAdminister = true): SupervisorMethodTool[] {
   return [
     method('updateSeatRole', 'update_collaboration_seat',
       '修改当前工作室工位的名称、职责、角色或绑定 Agent。保留原工位资料与履历。', ['seatId'],
@@ -29,10 +29,12 @@ export function supervisorManagementTools(): SupervisorMethodTool[] {
       '将工位移出活动结构并退出群聊，保留其历史、任务板、记忆与附件快照。忙碌工位会被拒绝。',
       ['seatId'], { seatId: id }),
     method('mutateWorkshopBulletin', 'update_collaboration_bulletin',
-      '新增、修改、移除或恢复公告条目；保留公告更改记录。', ['operations'], {
+      allowAdminister ? '新增、修改、移除或恢复公告条目；保留公告更改记录。'
+        : '新增或修改公告条目；保留公告更改记录。', ['operations'], {
         operations: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object',
           additionalProperties: false, required: ['op'], properties: {
-            op: { type: 'string', enum: ['add', 'update', 'remove', 'restore'] }, id, text: label, author: label,
+            op: { type: 'string', enum: allowAdminister ? ['add', 'update', 'remove', 'restore'] : ['add', 'update'] },
+            id, text: label, author: label,
           } } },
       }),
     method('setRoomParticipants', 'set_collaboration_room_members',

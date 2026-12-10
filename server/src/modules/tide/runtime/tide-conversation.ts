@@ -14,6 +14,7 @@ import type { SeasonSessionPort } from '../sessions/season-session-port.js';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { tideGeneratedMediaContext } from './turn-context.js';
 import type { ModelRequestUsage } from '../../../engine/shared/model-request-usage.js';
+import type { ConversationEvent } from '../../../engine/conversation/session-runner-contracts.js';
 import { randomUUID } from 'node:crypto';
 
 
@@ -65,11 +66,12 @@ export async function executeTideConversation(
   seasonSessions?: SeasonSessionPort,
   signal?: AbortSignal,
   onModelRequest?: (request: ModelRequestUsage, resolved: ResolvedTarget) => Promise<void>,
+  observeStream?: (event: ConversationEvent) => void,
 ): Promise<TideConversationResult> {
   signal?.throwIfAborted();
   const prepared = await prepareConversation(dataDir, task, onNotice, onProgress, seasonSessions, signal);
   signal?.throwIfAborted();
-  const result = await chatConversation(prepared, onUsage, signal, onModelRequest);
+  const result = await chatConversation(prepared, onUsage, signal, onModelRequest, observeStream);
   return { ...prepared, ...result };
 }
 
@@ -110,6 +112,7 @@ async function chatConversation(
   onUsage?: (usage: TokenUsage | null, resolved: ResolvedTarget) => Promise<void>,
   signal?: AbortSignal,
   onModelRequest?: (request: ModelRequestUsage, resolved: ResolvedTarget) => Promise<void>,
+  observeStream?: (event: ConversationEvent) => void,
 ) {
   const state = createTideEventState(onUsage
     ? usage => onUsage(usage, prepared.resolved) : undefined,
@@ -117,7 +120,10 @@ async function chatConversation(
   prepared.compaction.flushUsage = () => state.flush();
   prepared.compaction.displaySnapshot = () => [prepared.resolved.displayInput!, ...state.displaySnapshot()];
   try {
-    const result = await prepared.runner.chat(prepared.systemPrompt, prepared.messages, state.onEvent);
+    const result = await prepared.runner.chat(prepared.systemPrompt, prepared.messages, event => {
+      state.onEvent(event);
+      observeStream?.(event);
+    });
     await state.flush();
     signal?.throwIfAborted();
     prepared.resolved.turnContext = tideGeneratedMediaContext(prepared.messages, prepared.turnInput, state.snapshot().toolContext);

@@ -1,6 +1,7 @@
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { FeatureModule } from '../../../engine/collaboration/contracts.js';
 import { TideTaskCatalog } from '../application/task-catalog.js';
+import { projectTideRunState } from '../domain/run-state.js';
 import type { TideTaskService } from '../application/task-service.js';
 import type { TideTaskRepository } from '../infrastructure/task-repository.js';
 import type { TideRunStateRepository } from '../infrastructure/run-state-repository.js';
@@ -117,8 +118,8 @@ export function createTideModule(dependencies: TideModuleDependencies): FeatureM
         if (!await dependencies.repository.get(identity.operationId)) return null;
         const fact = await dependencies.runStates.getRun(identity.operationId, identity.runId);
         if (!fact) return null;
-        const detail = await dependencies.runRecords!.get(identity.operationId, identity.runId);
-        return { fact, detailAvailable: Boolean(detail), ...(detail ? { detail } : {}) };
+        const detail = fact.pendingOutcome ?? await dependencies.runRecords!.get(identity.operationId, identity.runId);
+        return { fact: projectTideRunState(fact), detailAvailable: Boolean(detail), ...(detail ? { detail } : {}) };
       },
     } } : {}),
   };

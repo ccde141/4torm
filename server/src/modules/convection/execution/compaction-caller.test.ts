@@ -9,6 +9,7 @@ import { handleSpeak } from './public-round.js';
 import { handleChair } from './chair-round.js';
 import { executeConvectionMemoryTool } from './convection-memory.js';
 import { listMemory } from '../../../engine/shared/agent-memory.js';
+import { convectionContext, publicHistoryExcerpt } from './compaction-context.js';
 const LLM_RESPONSE_WAIT_MS = 30 * 60_000;
 
 async function fixture(t: test.TestContext) {
@@ -52,6 +53,24 @@ function summarySse(content: string): Response {
     + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+test('公开摘录只取移出的正式发言，在预算内保留近期发言和来源', () => {
+  const retained = { speaker: '人类', content: '独立保留的议题', timestamp: 20 };
+  const messages = [
+    ...Array.from({ length: 18 }, (_, i) => ({ speaker: `成员${i}`, content: `公开结论${i}：${'🔵'.repeat(400)}`, timestamp: i,
+      modelContent: '私有准备', toolCalls: [{ tool: '查询', args: {}, result: '私有工具返回' }] })),
+    { speaker: '系统', compactionId: 'last', content: '私有模型摘要', publicContent: '较早的公开结论', timestamp: 18 },
+    { speaker: '成员', content: '未发出的草稿', execution: { status: 'failed' as const }, timestamp: 19 },
+    retained,
+  ];
+  const excerpt = publicHistoryExcerpt(messages, [retained])!;
+  assert.ok(excerpt && excerpt.length <= 2048);
+  assert.match(excerpt, /成员17.*公开结论17/);
+  assert.match(excerpt, /较早的公开结论/);
+  assert.doesNotMatch(excerpt, /独立保留的议题|私有|未发出的草稿/);
+  assert.equal(Buffer.from(excerpt, 'utf8').toString('utf8'), excerpt);
+  assert.equal(publicHistoryExcerpt(messages.slice(-2), [retained]), undefined);
+});
+
 test('公共会议同一入口在下一轮压缩，先归档再调用会长模型，成员收到保留最近轮次的上下文', async t => {
   const { dataDir, session } = await fixture(t);
   session.publicMessages[1].toolCalls = [{ tool: 'read_file', args: { path: 'early-evidence.md' }, result: '早期已核实证据' }];
@@ -63,8 +82,7 @@ test('公共会议同一入口在下一轮压缩，先归档再调用会长模�
     if (isCompactionRequest(body)) {
       assert.equal(body.model, 'chair');
       assert.match(JSON.stringify(body.messages), /保留会议任务编号/);
-      assert.match(JSON.stringify(body.messages), /早期已核实证据/);
-      assert.equal(JSON.stringify(body.messages).match(/early-evidence\.md/g)?.length, 1);
+      assert.doesNotMatch(JSON.stringify(body.messages), /早期已核实证据|early-evidence\.md/);
       assert.equal((await fs.readdir(path.join(sessionWorkspace(dataDir, session.id), 'bak'))).length, 1);
       return summarySse('task-1 已验证，继续确认计划。');
     }
@@ -80,8 +98,10 @@ test('公共会议同一入口在下一轮压缩，先归档再调用会长模�
   assert.ok(events.includes('compact-start')); assert.ok(events.includes('compact-done'));
   const saved = await loadSession(dataDir, session.id);
   assert.equal(saved?.publicMessages[0].speaker, '系统');
-  assert.deepEqual(saved?.publicMessages.filter(message => message.speaker === '人类').slice(0, 2)
-    .map(({ recordId: _id, ...record }) => record),
+  const peerHistory = convectionContext(saved!.publicMessages, 'another-member');
+  assert.match(peerHistory[0].content, /早期资料/);
+  assert.doesNotMatch(peerHistory[0].content, /早期已核实证据|early-evidence\.md/);
+  assert.deepEqual(saved?.publicMessages.filter(message => message.speaker === '人类').slice(0, 2),
     originalHuman.slice(-2));
   assert.match(saved?.publicMessages.at(-1)?.content || '', /新意见/);
 });
@@ -141,8 +161,9 @@ for (const failed of [false, true]) test(`compacted public tools stay archived a
     if (body.model === 'observer') {
       observations++;
       const context = JSON.stringify(body.messages);
-      assert.doesNotMatch(context, /OLD_TOOL|OLD_PUBLIC|PRECOMPACT_TEXT/);
-      assert.match(context, /RECENT_TOOL/);
+      assert.match(context, /OLD_PUBLIC/);
+      assert.doesNotMatch(context, /OLD_TOOL|PRECOMPACT_TEXT|旧{500}/);
+      assert.doesNotMatch(context, /RECENT_TOOL|POSTCOMPACT_TEXT/);
       if (!failed) assert.equal(context.match(/FINAL-ONCE/g)?.length, 1);
       return summarySse('观察完成');
     }

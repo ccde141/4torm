@@ -22,7 +22,7 @@ export function createConvectionCommands(
       try {
         await runs?.finish(
           input.sessionId, input.runId, input.status ?? 'completed', input.error,
-          input.agentIds,
+          input.agentIds, input.seatResults,
         );
       } catch (error) {
         persistenceError = error;

@@ -104,38 +104,24 @@ data/memory-recall-settings.json
 
 # User-installed skills stay local. Built-in skills remain versioned.
 data/skills/*
-!data/skills/code-review/
-!data/skills/code-review/**
-!data/skills/web-search/
-!data/skills/web-search/**
 !data/skills/browser/
 !data/skills/browser/**
 
-# 信风模块运行时数据（执行归档不入仓库；工作流定义放开白名单）
-data/tradewind/runs/
-!data/tradewind/runs/.gitkeep
-
-# 信风工作流（定义 + workspace 产出，全部本地为王，不入仓库）
-data/tradewind/workflows/
-
-# 中心执行探针的本地运行记录（可能包含会话状态，不入仓库）
-data/monsoon/runs/
-data/convection/runs/
-data/tide/runtime/
-
-# 潮汐运行记录（测试期间持续产生，不入库）
-data/tide/runs/
-
-# 潮汐任务配置（用户 prompt 内容不入库，保留模板）
-data/tide/tasks.json
-
-# 潮汐任务配置（用户 prompt 内容不入库，保留模板）
-
-# �����Ự���ݣ��û��Ի���ʷ������ֿ⣩
-data/convection/sessions/
-
-# 气旋工作室数据（工作室/工位/群聊会话 + 共享工作区，全部本地为王，不入仓库）
+# 五大功能区与跨区协作运行期数据（全部本地保留，不入仓库）
+data/monsoon/
+data/convection/
 data/cyclone/
+data/tradewind/
+data/collaboration/
+data/delegation/
+data/tide/*
+!data/tide/tasks.template.json
+
+# 本地项目工作区（防止 Agent 拉取或产出文件误入仓库）
+/projects/
+
+# 内部文档草稿
+docs/_internal/
 
 # SQLite ���ݿ⣨�û�����ʱ���ݣ�
 data/*.db

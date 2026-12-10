@@ -8,10 +8,16 @@ export type SessionLeaseFactory = (agentId: string, sessionId: string) => (() =>
 
 interface RegistryEntry {
   runner: MonsoonRunnerHandle;
-  phase: 'preparing' | 'streaming' | 'human-input';
+  runId: string;
+  previousWaitingRunId?: string;
+  phase: 'preparing' | 'streaming' | 'human-input' | 'delegation-waiting';
+  cancelled: boolean;
+  settling: boolean;
   release: () => void;
   updatedAt: string;
 }
+
+type TurnClaim = Readonly<Omit<RegistryEntry, 'release'>>;
 
 export interface MonsoonRuntimeSnapshot {
   revision: string;
@@ -24,18 +30,32 @@ export class MonsoonSessionRegistry {
   constructor(private readonly acquireLease: SessionLeaseFactory) {}
 
   get(sessionId: string): MonsoonRunnerHandle | undefined {
-    return this.entries.get(sessionId)?.runner;
+    return this.claim(sessionId)?.runner;
+  }
+
+  claim(sessionId: string): TurnClaim | undefined {
+    return this.entries.get(sessionId);
+  }
+
+  owns(sessionId: string, runner: MonsoonRunnerHandle, runId: string): boolean {
+    return Boolean(this.match(sessionId, runner, runId));
+  }
+
+  private match(sessionId: string, runner: MonsoonRunnerHandle, runId: string): RegistryEntry | undefined {
+    const entry = this.entries.get(sessionId);
+    return entry?.runner === runner && entry.runId === runId ? entry : undefined;
   }
 
   reserve<T extends MonsoonRunnerHandle>(
-    sessionId: string, agentId: string, create: () => T,
+    sessionId: string, agentId: string, runId: string, create: () => T,
   ): T | null {
     if (this.entries.has(sessionId)) return null;
     const release = this.acquireLease(agentId, sessionId);
     if (!release) return null;
     try {
       const runner = create();
-      this.entries.set(sessionId, { runner, phase: 'preparing', release, updatedAt: now() });
+      this.entries.set(sessionId, { runner, runId, phase: 'preparing', cancelled: false, settling: false,
+        release, updatedAt: now() });
       return runner;
     } catch (error) {
       release();
@@ -43,25 +63,77 @@ export class MonsoonSessionRegistry {
     }
   }
 
-  claimResume(sessionId: string, runner: MonsoonRunnerHandle): boolean {
+  claimResume(sessionId: string, runner: MonsoonRunnerHandle, runId: string): boolean {
     const entry = this.entries.get(sessionId);
-    if (entry?.runner !== runner || entry.phase !== 'human-input'
+    if (entry?.runner !== runner || entry.phase !== 'human-input' || entry.settling || entry.cancelled
       || !runner.isSuspended() || runner.isBusy()) return false;
-    this.mark(sessionId, runner, 'streaming');
+    entry.previousWaitingRunId = entry.runId;
+    entry.runId = runId;
+    this.mark(entry, 'preparing');
     return true;
   }
 
-  markRunning(sessionId: string, runner: MonsoonRunnerHandle): void {
-    this.mark(sessionId, runner, 'streaming');
+  markRunning(sessionId: string, runner: MonsoonRunnerHandle, runId: string): boolean {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry || entry.cancelled || entry.settling || entry.phase !== 'preparing') return false;
+    delete entry.previousWaitingRunId;
+    this.mark(entry, 'streaming');
+    return true;
   }
 
-  markWaiting(sessionId: string, runner: MonsoonRunnerHandle): void {
-    this.mark(sessionId, runner, 'human-input');
+  markWaiting(sessionId: string, runner: MonsoonRunnerHandle, runId: string): void {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry) return;
+    entry.settling = false;
+    this.mark(entry, 'human-input');
   }
 
-  clear(sessionId: string, runner: MonsoonRunnerHandle): void {
-    const entry = this.entries.get(sessionId);
-    if (entry?.runner !== runner) return;
+  markModelWaiting(sessionId: string, runner: MonsoonRunnerHandle, runId: string, waiting: boolean): boolean {
+    const entry = this.match(sessionId, runner, runId);
+    const previous = waiting ? 'streaming' : 'delegation-waiting';
+    if (!entry || entry.settling || entry.phase !== previous) return false;
+    this.mark(entry, waiting ? 'delegation-waiting' : 'streaming');
+    return true;
+  }
+
+  beginSettlement(sessionId: string, runner: MonsoonRunnerHandle, runId: string, allowWaiting = false): TurnClaim | undefined {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry || entry.settling
+      || (!allowWaiting && entry.phase === 'human-input')) return undefined;
+    entry.settling = true;
+    return entry;
+  }
+
+  restoreSettlement(sessionId: string, claim: TurnClaim): void {
+    const entry = this.match(sessionId, claim.runner, claim.runId);
+    if (entry) entry.settling = false;
+  }
+
+  cancel(sessionId: string, runner: MonsoonRunnerHandle, runId: string): boolean {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry || entry.settling) return false;
+    if (!entry.cancelled) {
+      entry.cancelled = true;
+      entry.runner.abort();
+    }
+    return true;
+  }
+
+  releasePreparation(sessionId: string, runner: MonsoonRunnerHandle, runId: string): void {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry || entry.settling || entry.phase !== 'preparing') return;
+    if (!entry.cancelled && entry.previousWaitingRunId) {
+      entry.runId = entry.previousWaitingRunId;
+      delete entry.previousWaitingRunId;
+      this.mark(entry, 'human-input');
+    } else {
+      this.clear(sessionId, runner, runId);
+    }
+  }
+
+  clear(sessionId: string, runner: MonsoonRunnerHandle, runId: string): void {
+    const entry = this.match(sessionId, runner, runId);
+    if (!entry) return;
     this.entries.delete(sessionId);
     entry.release();
   }
@@ -69,10 +141,11 @@ export class MonsoonSessionRegistry {
   snapshot(): MonsoonRuntimeSnapshot {
     const items = [...this.entries.entries()].map(([sessionId, entry]) => ({
       operationId: sessionId,
+      runId: entry.runId,
       agentId: entry.runner.getAgentId(),
       title: sessionId,
-      status: entry.phase === 'human-input' ? 'waiting' as const
-        : entry.phase === 'streaming' ? 'running' as const : 'queued' as const,
+      status: entry.phase === 'human-input' || entry.phase === 'delegation-waiting' ? 'waiting' as const
+        : entry.phase === 'preparing' ? 'queued' as const : 'running' as const,
       phase: entry.phase,
       updatedAt: entry.updatedAt,
     })).sort((left, right) => left.operationId.localeCompare(right.operationId));
@@ -80,28 +153,25 @@ export class MonsoonSessionRegistry {
     return { revision, items };
   }
 
-  shutdown(): void {
+  stopAll(): void {
     const entries = [...this.entries.entries()];
     const errors: unknown[] = [];
     for (const [sessionId, entry] of entries) {
       try {
-        entry.runner.abort();
+        this.cancel(sessionId, entry.runner, entry.runId);
       } catch (error) {
         errors.push(error);
-      } finally {
-        this.clear(sessionId, entry.runner);
       }
     }
     if (errors.length) throw new AggregateError(errors, '季风运行时关闭失败');
   }
 
-  private mark(
-    sessionId: string,
-    runner: MonsoonRunnerHandle,
-    phase: RegistryEntry['phase'],
-  ): void {
-    const entry = this.entries.get(sessionId);
-    if (entry?.runner !== runner) return;
+  releaseAll(): void {
+    for (const [sessionId, entry] of this.entries) this.clear(sessionId, entry.runner, entry.runId);
+  }
+
+  private mark(entry: RegistryEntry, phase: RegistryEntry['phase']): void {
+    if (entry.phase === phase) return;
     entry.phase = phase;
     entry.updatedAt = now();
   }

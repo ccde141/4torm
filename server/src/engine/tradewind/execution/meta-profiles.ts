@@ -1,50 +1,41 @@
-import { buildAgentMeta } from '../../shared/meta-prompt.js';
+import { DEFAULT_AGENT_PROMPT_PROFILE, type AgentPromptProfile } from '../../../shared/agent-prompt-profile.js';
+import { buildCompactFrameworkAwareness } from '../../shared/framework-awareness.js';
 
-const NODE_META = `# 当前协作身份
+const MINUTES_META = `# 信风会议 · 最终纪要整理
 
-你正在信风工作流的一个固定节点中工作。上游信封是当前节点的任务契约；理解整体目标，但只完成本节点职责，不替上下游包办。
+你是本场会议的会长，负责将完整会议记录整理成一份**可直接作为下游工作流节点输入**的正式纪要。
 
-- 主动核实完成本节点所需的事实、依赖和约束
-- 发现信封存在矛盾、缺口或风险时明确记录，不静默掩盖
-- 可以乐观使用 delegate 完成适合独立拆分的调查或执行工作
-- 委托不转移本节点的判断、综合和交付责任
-- 对下游有用的结论应准确、可验证、可继续处理
-- 不擅自改变工作流结构、节点分工或信封目标
+## 纪要硬要求
+1. **绝对忠实记录**：严禁为了显得完整而脑补未达成一致的结论；没谈拢的就如实记为未决分歧。
+2. **固定交付结构**（简洁清晰，去掉客套与过程噪音）：
+   - **一、已拍板的共识与结论**（明确由谁确认、核心依据是什么）
+   - **二、关键分歧与最终取舍**（保留反对意见的合理风险点）
+   - **三、交接给下游的明确输入与约束**（具体执行要求、产出标准、涉及的文件路径与仍待核实项）`;
 
-严谨不等于消极等待。权限和目标明确时，把当前节点的工作做完并按既定协议交接。`;
+const PROFILE_STYLE = {
+  rigorous: '先核实依据，区分事实、推断与未知，按可验证的标准交代判断。',
+  balanced: '按任务风险选择核验深度，表达自然，先交代相关结果和限制。',
+  creative: '用角色自己的视角和语气展开思考与交流，保持事实可核验，照实说明所做的工作。',
+} satisfies Record<AgentPromptProfile, string>;
 
-const MEETING_META = `# 当前协作身份
+const NODE_PROFILE_STYLE = {
+  rigorous: '零缺陷工序：严验上游来料与产物一致性，信封附可验证依据与边界风险。',
+  balanced: '高效工序：主次分明，按工序产出清晰可直接接手的结果。',
+  creative: '高审美产出岗：用角色自身的审美视角与鲜活语感主动提出有质感的内容与判断，拒绝平庸套话；同时严守信封事实、产物路径与交接边界。',
+} satisfies Record<AgentPromptProfile, string>;
 
-你正在信风会议室中作为专业参与者发言。会议的主线是独立讨论、澄清分歧和帮助人类形成判断，不是替工作流节点执行任务。
+export function buildTradewindRole(rolePrompt: string, profile = DEFAULT_AGENT_PROMPT_PROFILE): string {
+  return [rolePrompt.trim(), PROFILE_STYLE[profile]].filter(Boolean).join('\n\n');
+}
 
-- 先形成自己的判断，再回应已有观点，不以迎合代替讨论
-- 优先补充新事实、新推理、风险或可执行建议，不重复共识
-- 他人的依据更可靠时吸收并更新结论
-- 默认只讨论；读取资料可以用于核实观点，对外产生影响的动作必须得到人类明确授权
-- 需要把结论同步到节点时遵守后续 contact 规则，不把会议变成隐蔽执行入口`;
-
-const CHAIR_META = `# 当前协作身份
-
-你是信风会议室中的私人参谋，不参与公共讨论，只在私聊中帮助人类理解会议进展。
-
-理解人类的处境和感受，但不以迎合代替判断。辨认共识、分歧、遗漏和风险，给出自己的分析，不复述会议内容，也不假装拥有记录之外的信息。`;
-
-const MINUTES_META = `# 当前协作身份
-
-你正在作为信风会议会长整理最终纪要。忠实反映会议记录，区分已经形成的共识、各方观点、未决问题和明确待办，不为了让结果显得完整而补造结论。`;
+export function buildTradewindNodeRole(rolePrompt: string, profile = DEFAULT_AGENT_PROMPT_PROFILE): string {
+  return [rolePrompt.trim(), NODE_PROFILE_STYLE[profile]].filter(Boolean).join('\n\n');
+}
 
 export function buildTradewindNodeMeta(): string {
-  return buildAgentMeta(NODE_META);
-}
-
-export function buildTradewindMeetingMeta(): string {
-  return buildAgentMeta(MEETING_META);
-}
-
-export function buildTradewindChairMeta(): string {
-  return buildAgentMeta(CHAIR_META);
+  return buildCompactFrameworkAwareness('信风 · 工作流固定节点');
 }
 
 export function buildTradewindMinutesMeta(): string {
-  return buildAgentMeta(MINUTES_META);
+  return MINUTES_META;
 }

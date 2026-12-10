@@ -5,7 +5,7 @@ import { createTeamHandoff } from './handoff.js';
 import type { TeamActivityEvent } from './activity.js';
 import type { ReportDeliveryEvidence } from './report-delivery.js';
 
-export const TEAM_GUIDANCE = `## 会话工作队 / Session team
+export const TEAM_GUIDANCE = `## 会话内 Agent 团队
 有一个可独立交付或复核的责任单元时，可以用 team_start 一步创建成员并派工；task 要包含执行所需的背景、路径和操作边界。
 需要先建立持续角色时，仍可 team_create 创建，再用 team_dispatch 派工。派工返回仅表示启动，不表示完成。
 成员独立异步工作并保留上下文；用 team_read 检查状态与回执，用 team_wait 等待当前任务。
@@ -18,7 +18,7 @@ export const TEAM_GUIDANCE = `## 会话工作队 / Session team
 export function teamToolDefs(): ToolDef[] {
   const string = { type: 'string' };
   return [
-    { name: 'team_start', description: '一步创建本会话成员并立即异步派工。中等任务只要有一块可独立调查、实现或复核的工作即可使用；你可继续主线，随后核验回报。返回运行 ID，不代表完成。',
+    { name: 'team_start', description: '创建本会话的 Agent 团队成员并立即异步派工。可交办独立调查、实现或复核。返回运行 ID，结果需读取并核验。',
       parameters: { type: 'object', properties: {
         name: { type: 'string', description: '成员名称，体现本次责任。' },
         task: { type: 'string', description: '自包含任务：目标、必要背景与路径、操作边界、可验收的回报。成员看不到主会话完整历史。' },
@@ -28,7 +28,7 @@ export function teamToolDefs(): ToolDef[] {
         taskContext: { type: 'string', description: '可选：后续派工仍需保留的背景。' },
         constraints: { type: 'string', description: '可选：持续的资源边界和禁止事项，不改变继承权限。' },
       }, required: ['name', 'task', 'requestId'] } },
-    { name: 'team_create', description: '创建本会话持续存在的工作队成员。权限继承当前主 Agent；不属于全局 Agent 池。',
+    { name: 'team_create', description: '创建本会话可复用的 Agent 团队成员，继承当前主 Agent 的权限。',
       parameters: { type: 'object', properties: {
         name: { type: 'string', description: '成员名称，体现职责，便于识别。' },
         mission: { type: 'string', description: '成员持续负责的使命和责任边界。' },
@@ -47,7 +47,7 @@ export function teamToolDefs(): ToolDef[] {
       required: ['memberId', 'runId', 'content', 'messageId'] } },
     { name: 'team_stop', description: '请求停止指定成员的本次运行，保留上下文与已有文件。stopping 表示尚在退出；等最终回报后才能重新派工。',
       parameters: { type: 'object', properties: { memberId: string, runId: string, reason: string }, required: ['memberId', 'runId', 'reason'] } },
-    { name: 'team_wait', description: '等待当前工作队任务，最多30秒后返回最新状态和结果；running 表示尚未完成。可被人类停止。', parameters: { type: 'object', properties: {}, required: [] } },
+    { name: 'team_wait', description: '等待 Agent 团队成员的当前任务，最多 30 秒后返回最新状态和结果。running 表示任务仍在运行。可被人类停止。', parameters: { type: 'object', properties: {}, required: [] } },
     { name: 'team_ack', description: '确认已经处理的结果回执。reportIds 是 JSON 字符串数组。', parameters: { type: 'object', properties: { reportIds: string }, required: ['reportIds'] } },
     { name: 'team_review', description: '记录对一次回报的判断，不启动执行。accepted=结果满足本次派工目标，continue=需要后续工作，blocked=受阻。结论属于该回报；新情况通过后续派工继续。重复提交相同结论幂等，不覆盖历史判断。普通收取回报仍可用 team_ack，不代表验收通过。',
       parameters: { type: 'object', properties: { reportId: string,
@@ -92,7 +92,12 @@ export function teamExtension(runtime: TeamRuntime, policy: TeamPermissions,
       default: throw new Error('TEAM_UNKNOWN_TOOL');
     }
     const state = await runtime.store.read();
-    return JSON.stringify({ members: state.members.map(({ id, name, mission, lifecycle, run }) => ({ id, name, mission, lifecycle, run })),
+    const writeErrors = runtime.reportWriteErrors();
+    return JSON.stringify({ members: state.members.map(({ id, name, mission, lifecycle, run }) => {
+      const pending = writeErrors.find(item => item.runId === run?.id);
+      return { id, name, mission, lifecycle, run: pending && run?.status === 'running'
+        ? { ...run, status: 'report-pending', error: pending.error } : run };
+    }),
       reports: state.reports.filter(report => !report.acknowledged),
       messages: (state.messages ?? []).map(({ id, memberId, runId, direction, status, createdAt, deliveredAt }) =>
         ({ id, memberId, runId, direction, status, createdAt, deliveredAt })),

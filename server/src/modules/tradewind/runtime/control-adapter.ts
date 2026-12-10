@@ -14,6 +14,7 @@ import type { TradewindWorkflowStore } from '../application/workflow-store.js';
 import { createTradewindWorkflowStore } from './workflow-store.js';
 import { sameTradewindDataRoot } from '../../../services/tradewind-execution-registry.js';
 import { executionIdentityRequired } from '../../../engine/tradewind/execution/execution-registry.js';
+import { assertHumanGateReviewed } from './human-gate-review.js';
 
 const stoppingExecutions = new WeakSet<object>();
 
@@ -24,9 +25,19 @@ export function createTradewindCommands(
   return {
     start: async (input, actor) => {
       try {
-        const definition = await store.read(input.workflowId);
+        const { entryInput, ...start } = input;
         return await startTradewindExecution({
-          dataDir, ...input, graph: definition.graph, workflowName: definition.name,
+          dataDir, ...start,
+          async readDefinition() {
+            const { graph, name } = await store.read(input.workflowId);
+            // A supplied envelope belongs to this run only.
+            return { workflowName: name, graph: entryInput === 'provided' ? {
+              ...graph,
+              nodes: graph.nodes.map(node => node.type === 'entry'
+                ? { ...node, config: { ...node.config, initialEnvelope: start.initialInput } }
+                : node),
+            } : graph };
+          },
           trigger: actor.type === 'agent'
             ? { source: 'conversation', agentId: actor.id }
             : { source: 'user' },
@@ -46,12 +57,14 @@ export function createTradewindCommands(
         return { stopped: true, executionId };
       } finally { stoppingExecutions.delete(active); }
     },
-    submitHumanGate: async input => {
+    submitHumanGate: async (input, reviewer) => {
       requireExecution(input.executionId, dataDir);
       const gate = activeHumanGates.get(input.nodeId, input.executionId);
       if (!gate) throw frameworkError({ code: 'TRADEWIND_HUMAN_GATE_NOT_WAITING', kind: 'not_found',
         message: '该节点没有等待中的审查', source: 'tradewind.control', retryable: false });
+      if (reviewer) assertHumanGateReviewed(gate, reviewer, input.reviewRevision);
       const content = input.content?.trim() || gate.envelopeContent;
+      activeHumanGates.delete(input.nodeId, input.executionId);
       gate.resolve({ content });
       return { accepted: true, nodeId: input.nodeId };
     },
@@ -74,15 +87,21 @@ export function createTradewindCommands(
       return { resumed: true, nodeId: input.nodeId };
     },
     abortMeetingRound: async input => {
-      const meeting = [...activeMeetings.values()].find(item => item.session.nodeId === input.nodeId
-        && item.roundIdentity?.runId === input.runId && sameTradewindDataRoot(item.dataDir, dataDir));
-      if (!meeting) throw meetingMissing();
-      if (!meeting.roundIdentity || meeting.roundIdentity.runId !== input.runId) throw roundChanged();
+      if (input.executionId) requireExecution(input.executionId, dataDir);
+      const meeting = input.executionId ? activeMeetings.get(input.nodeId, input.executionId)
+        : [...activeMeetings.values()].find(item => item.session.nodeId === input.nodeId
+          && item.roundIdentity?.runId === input.runId && sameTradewindDataRoot(item.dataDir, dataDir));
+      if (!meeting || !sameTradewindDataRoot(meeting.dataDir, dataDir)) throw meetingMissing();
+      if (meeting.roundIdentity?.runId !== input.runId) throw roundChanged();
       if (!meeting.roundAbort || !meeting.session.busy) throw noActiveRound();
       meeting.roundAbort.abort();
       return { aborted: true, ...input };
     },
     sendNodeMessage: async (input, actor) => {
+      if (actor?.type === 'agent' && input.message.trim() === '/compact') throw frameworkError({
+        code: 'TRADEWIND_EXPLICIT_COMPACTION_REQUIRED', kind: 'permission',
+        message: '节点压缩请使用 compact_workflow_node 获取落盘结果', source: 'tradewind.control', retryable: false,
+      });
       requireExecution(input.executionId, dataDir);
       const runner = activeNodeRunners.get(input.nodeId, input.executionId);
       if (!runner) throw nodeMissing();

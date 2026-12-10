@@ -88,3 +88,25 @@ test('MCP API 原子导入多项配置并拒绝整批重名', async t => {
   const configs = JSON.parse(await fs.readFile(path.join(dataDir, 'mcp', 'servers.json'), 'utf8'));
   assert.deepEqual(configs.map((item: { name: string }) => item.name), ['local', 'remote']);
 });
+
+test('concurrent MCP mutations preserve both writes and reject duplicate names', async t => {
+  const { app } = await createApp(t);
+  const mutate = (route: string, payload: object) => app.inject({ method: 'POST', url: `/api/mcp/${route}`, payload });
+  const config = (name: string) => ({ name, enabled: false, command: 'node' });
+  const [added, imported] = await Promise.all([
+    mutate('add', config('first')),
+    mutate('import', { configs: [config('second')] }),
+  ]);
+  assert.equal(added.statusCode, 200);
+  assert.equal(imported.statusCode, 200);
+  const duplicates = await Promise.all([mutate('add', config('third')), mutate('add', config('third'))]);
+  assert.deepEqual(duplicates.map(response => response.statusCode).sort(), [200, 409]);
+  const changed = await Promise.all([
+    mutate('update', { name: 'first', command: 'updated-node' }),
+    mutate('remove', { name: 'second' }),
+  ]);
+  assert.deepEqual(changed.map(response => response.statusCode), [200, 200]);
+  const list = await app.inject({ method: 'GET', url: '/api/mcp/list' });
+  assert.deepEqual(list.json().map((item: { name: string; command: string }) => [item.name, item.command]),
+    [['first', 'updated-node'], ['third', 'node']]);
+});

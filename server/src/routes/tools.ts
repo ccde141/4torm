@@ -29,7 +29,6 @@ export interface ToolRouteOptions {
 
 export async function toolRoutes(app: FastifyInstance, options: ToolRouteOptions = {}): Promise<void> {
   const { dataDir } = getAppContext(app);
-  const executeLocalTool = options.executeTool ?? executeTool;
   const executeLocalToolOutcome: typeof executeToolOutcome = options.executeTool
     ? async (...params: Parameters<typeof executeTool>) => ({
       result: await options.executeTool!(...params), ok: true,
@@ -83,10 +82,14 @@ export async function toolRoutes(app: FastifyInstance, options: ToolRouteOptions
         const ownedObservation = isObservationScope(observation?.scope) && typeof observation?.ownerId === 'string'
           ? { scope: observation.scope, ownerId: observation.ownerId }
           : undefined;
-        return reply.send({ result: await capabilityTool.execute({ dataDir, agentId: agentId || '', args: args || {}, observation: ownedObservation, signal: controller.signal }) });
+        const outcome = await executeToolOutcome(dataDir, tool, args || {}, agentId || '',
+          undefined, undefined, undefined, controller.signal, undefined, ownedObservation);
+        return reply.send({ result: outcome.result, ...(outcome.ok ? {} : { ok: false }),
+          ...(outcome.toolImages?.length ? { toolImages: outcome.toolImages } : {}) });
       }
       let meta: unknown;
       const executionMode = await getToolExecutionMode(dataDir, tool);
+      if (requestDisconnected) return;
       tracked = executionMode === 'detachable' && isObservationScope(observation?.scope) && typeof observation?.ownerId === 'string'
         ? executionObserver.start({
             scope: observation.scope,
@@ -131,15 +134,9 @@ export async function toolRoutes(app: FastifyInstance, options: ToolRouteOptions
           ownerId: ownedObservation.ownerId,
           label: trackedEntry.command,
           graceMs: options.backgroundGraceMs ?? 3_000,
-          run: signal => executeLocalTool(
-            dataDir,
-            tool,
-            args || {},
-            agentId || '',
-            workspaceDirOverride,
-            sandboxLevelOverride,
-            (m) => { meta = m; },
-            signal,
+          run: signal => executeLocalToolOutcome(
+            dataDir, tool, args || {}, agentId || '', workspaceDirOverride, sandboxLevelOverride,
+            (m) => { meta = m; }, signal,
             (stream, text) => executionObserver.append(trackedEntry.id, stream, text),
           ),
           onSettled: finishObservation,
@@ -150,13 +147,17 @@ export async function toolRoutes(app: FastifyInstance, options: ToolRouteOptions
           detached = true;
           backgroundOwner = undefined;
           return reply.send({
-            result: formatBackgroundResult(background),
+            result: formatBackgroundResult(background, body.includeBackgroundControlHint !== false),
             meta,
             observationId: trackedEntry.id,
             executionId: trackedEntry.id,
           });
         }
         if (background.status === 'failed') {
+          if (background.result !== undefined) {
+            return reply.send({ ok: false, result: background.result, meta,
+              observationId: trackedEntry.id, executionId: trackedEntry.id });
+          }
           return reply.send({
             ok: false,
             error: background.error,
@@ -231,12 +232,13 @@ export async function toolRoutes(app: FastifyInstance, options: ToolRouteOptions
   registerToolObservationRoutes(app);
 }
 
-function formatBackgroundResult(snapshot: BackgroundExecutionSnapshot): string {
-  return [
+function formatBackgroundResult(snapshot: BackgroundExecutionSnapshot, includeControlHint: boolean): string {
+  const lines = [
     '工具已启动，当前仍在后台运行。',
     `executionId: ${snapshot.executionId}`,
-    '可使用 inspect_execution 查看状态、wait_execution 有限等待，或 terminate_execution 终止。',
-  ].join('\n');
+  ];
+  if (includeControlHint) lines.push('可使用 inspect_execution 查看状态、wait_execution 有限等待，或 terminate_execution 终止。');
+  return lines.join('\n');
 }
 
 function isCommandExecutionError(error: unknown): error is Error & { exitCode: number | null } {

@@ -1,0 +1,50 @@
+.feature-coordinator-form {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--color-text-primary);
+}
+
+.feature-coordinator-form__field {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.feature-coordinator-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: 9px;
+  background: var(--glass-bg);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.feature-coordinator-form select option {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+}
+
+.feature-coordinator-form :is(select, button):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.feature-coordinator-form p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.feature-coordinator-form .feature-coordinator-form__error {
+  color: var(--color-error);
+}
+
+.feature-coordinator-form button {
+  justify-self: start;
+}

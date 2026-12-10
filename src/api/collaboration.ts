@@ -128,11 +128,13 @@ export async function invokeFeature<T = unknown>(
 export async function observeFeature(
   feature: CollaborationFeature,
   query: ObservationQuery,
+  signal?: AbortSignal,
 ): Promise<ObservationEnvelope> {
   const response = await backendFetch('/api/collaboration/observe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ feature, query }),
+    signal,
   });
   if (!response.ok) throw await errorFromResponse(response, `${response.status} ${response.statusText}`);
   return response.json();
@@ -154,11 +156,13 @@ export async function inspectOperation(
   feature: CollaborationFeature,
   operationId: string,
   runId: string,
+  signal?: AbortSignal,
 ): Promise<CollaborationProbeItem> {
   const response = await backendFetch('/api/collaboration/operation', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ feature, operationId, runId }),
+    signal,
   });
   if (!response.ok) throw await errorFromResponse(response, `${response.status} ${response.statusText}`);
   return response.json();
@@ -201,12 +205,13 @@ export function readOperationRecord(
 export async function observeAllFeature(
   feature: CollaborationFeature,
   query: ObservationQuery,
+  signal?: AbortSignal,
 ): Promise<CollaborationProbeItem[]> {
   const items: CollaborationProbeItem[] = [];
   const seen = new Set<string>();
   let cursor = query.cursor;
   while (true) {
-    const page = await observeFeature(feature, { ...query, ...(cursor ? { cursor } : {}) });
+    const page = await observeFeature(feature, { ...query, ...(cursor ? { cursor } : {}) }, signal);
     items.push(...page.items);
     if (!page.truncated) return items;
     if (!page.nextCursor || seen.has(page.nextCursor)) {

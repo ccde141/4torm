@@ -153,6 +153,19 @@ test('startup recovery gives legacy observations a terminal viewer', async () =>
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test('a degraded startup and later flush preserve the original corrupt observation store', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-observations-corrupt-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'observations.json');
+  const raw = '{"invalidRoot":true}';
+  await fs.writeFile(file, raw);
+  const observer = createObserver();
+  await assert.rejects(observer.restore(file), /执行观察记录损坏/);
+  observer.start({ scope: 'conversation', ownerId: 'session-a', command: 'git status' });
+  await observer.flush();
+  assert.equal(await fs.readFile(file, 'utf8'), raw);
+});
+
 test('a visual observation remains active while a human has taken control', () => {
   const observer = createObserver();
   const browser = observer.start({

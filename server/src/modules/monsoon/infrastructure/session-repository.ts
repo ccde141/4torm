@@ -1,16 +1,23 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { historyRevision } from '../domain/history-revision.js';
+import { frameworkError } from '../../../engine/shared/framework-error.js';
 import { retireRecallSession } from '../../../engine/shared/memory-recall/index.js';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { agentSessionFile, agentSessionsDir } from '../../../services/data-paths.js';
+import { branchDelegationsFile, type MonsoonBranchDelegationReader } from './branch-delegations.js';
+import { finishBranchCleanup, publishSessionBranch } from './session-branch.js';
+import { isMonsoonBranchTargetId } from '../domain/session.js';
 import {
-  parseMonsoonSession, sessionUnread, type MonsoonSession, type MonsoonTokenUsage,
+  parseMonsoonSession, sessionUnread, type MonsoonMessage, type MonsoonSession, type MonsoonTokenUsage,
   type SessionWriteMode,
 } from '../domain/session.js';
 import { readSessionProjection, sessionFingerprint, sessionMeta, sessionSummary, type SessionIndexEntry } from './session-index.js';
 import { recordModelRequest, type CurrentInputEstimate, type ModelRequestUsage } from '../../../engine/shared/model-request-usage.js';
+import { DEFAULT_MONSOON_COLLABORATION_MODE, type MonsoonCollaborationMode } from '../../../shared/monsoon-collaboration.js';
+import type { MonsoonSessionOrganization, MonsoonSessionTier } from '../../../shared/monsoon-session-organization.js';
 
 export class SessionRevisionConflictError extends Error {
   constructor(readonly current: MonsoonSession) {
@@ -22,7 +29,27 @@ export class SessionRevisionConflictError extends Error {
 const sessionQueues = new Map<string, Promise<unknown>>();
 
 export class FileMonsoonSessionRepository {
-  constructor(private readonly dataDir: string) {}
+  constructor(private readonly dataDir: string, private readonly branchDelegations?: MonsoonBranchDelegationReader) {}
+
+  branch(agentId: string, sessionId: string, targetId: string): Promise<MonsoonSession | null> {
+    if (!isMonsoonBranchTargetId(targetId) || targetId.toLowerCase() === sessionId.toLowerCase()) {
+      throw new Error('分支会话标识无效');
+    }
+    return this.lock(agentId, async () => {
+      const existing = await this.read(agentId, targetId);
+      if (existing) {
+        if (existing.branchedFromSessionId !== sessionId) throw new Error('会话已经存在');
+        await finishBranchCleanup(this.dataDir, existing);
+        await this.upsertIndex(existing);
+        return existing;
+      }
+      const source = await this.read(agentId, sessionId);
+      if (!source) return null;
+      const branch = await publishSessionBranch(this.dataDir, source, targetId, this.branchDelegations);
+      await this.upsertIndex(branch);
+      return branch;
+    });
+  }
 
   get(agentId: string, sessionId: string): Promise<MonsoonSession | null> {
     return this.read(agentId, sessionId);
@@ -30,6 +57,29 @@ export class FileMonsoonSessionRepository {
 
   list(agentId: string, includeMessages = false): Promise<MonsoonSession[]> {
     return this.lock(agentId, () => this.readList(agentId, includeMessages));
+  }
+
+  organize(agentId: string, sessionId: string, action: 'open' | MonsoonSessionTier):
+    Promise<(MonsoonSessionOrganization & { previousOpenedAt?: string }) | null> {
+    return this.lock(agentId, async () => {
+      const current = await this.read(agentId, sessionId);
+      if (!current) return null;
+      const previousOpenedAt = current.lastOpenedAt;
+      if (action === 'open' || current.tier !== action) {
+        if (action === 'open') current.lastOpenedAt = new Date().toISOString();
+        else {
+          current.tier = action;
+          current.settingsUpdatedAt = new Date().toISOString();
+        }
+        current.organizationRevision = (current.organizationRevision ?? 0) + 1;
+        await this.write(current);
+        await this.upsertIndex(current);
+      }
+      return { id: sessionId, agentId, tier: current.tier ?? 'unassigned',
+        organizationRevision: current.organizationRevision ?? 0, lastOpenedAt: current.lastOpenedAt,
+        settingsUpdatedAt: current.settingsUpdatedAt,
+        ...(action === 'open' ? { previousOpenedAt } : {}) };
+    });
   }
 
   markRead(agentId: string, sessionId: string, lastReadAt: string): Promise<{ lastReadAt?: string; unreadCount: number } | null> {
@@ -41,6 +91,23 @@ export class FileMonsoonSessionRepository {
       await this.write(saved);
       await this.upsertIndex(saved);
       return { lastReadAt: saved.lastReadAt, unreadCount: saved.unreadCount };
+    });
+  }
+
+  setCollaborationMode(agentId: string, sessionId: string, collaborationMode: MonsoonCollaborationMode) {
+    return this.lock(agentId, async () => {
+      let current = await this.read(agentId, sessionId);
+      if (!current) return null;
+      const collaborationRevision = current.collaborationRevision ?? 0;
+      if (current.collaborationMode !== collaborationMode) {
+        const effectiveMode = current.collaborationMode ?? DEFAULT_MONSOON_COLLABORATION_MODE;
+        current = { ...current, collaborationMode, collaborationRevision: collaborationRevision + 1,
+          settingsUpdatedAt: effectiveMode === collaborationMode ? current.settingsUpdatedAt : new Date().toISOString() };
+        await this.write(current);
+        await this.upsertIndex(current);
+      }
+      return { id: sessionId, agentId, revision: current.revision, collaborationMode,
+        collaborationRevision: current.collaborationRevision ?? 0, settingsUpdatedAt: current.settingsUpdatedAt };
     });
   }
 
@@ -66,17 +133,22 @@ export class FileMonsoonSessionRepository {
       const entry = index.find(item => typeof item !== 'string' && item.i === session.id);
       if (!entry || typeof entry === 'string' || !entry.d
         || entry.d.messageRevision !== session.messageRevision || entry.d.incarnation !== session.incarnation
-        || entry.d.model !== estimate.model) return;
+        || entry.d.model !== estimate.model || entry.d.collaborationRevision !== session.collaborationRevision
+        || entry.d.collaborationMode !== session.collaborationMode) return;
       entry.ce = estimate;
       await this.writeIndex(session.agentId, index);
     });
   }
 
   create(value: unknown): Promise<MonsoonSession> {
-    const session = parseMonsoonSession(value);
+    const { collaborationRevision: _collaborationRevision, lastOpenedAt: _lastOpenedAt,
+      settingsUpdatedAt: _settingsUpdatedAt,
+      branchedFromSessionId: _branchedFromSessionId, ...session } = parseMonsoonSession(value);
     return this.lock(session.agentId, async () => {
       if (await this.read(session.agentId, session.id)) throw new Error('会话已经存在');
-      const created = { ...session, revision: 1, messageRevision: 1, historyRevision: 0, incarnation: randomUUID() };
+      const created: MonsoonSession = { ...session, messages: session.messages.map(ownMessage),
+        tier: 'unassigned', organizationRevision: 0,
+        revision: 1, messageRevision: 1, historyRevision: 0, incarnation: randomUUID() };
       await this.write(created);
       await this.upsertIndex(created);
       return created;
@@ -97,9 +169,10 @@ export class FileMonsoonSessionRepository {
         : mode === 'rename' ? rename(current, incoming)
           : content(current, incoming, options?.clearTokenUsage === true);
       // Read observations must not invalidate the revision held by an active model turn.
+      const activityChanged = mode === 'content' || (mode === 'rename' && merged.title !== current.title);
       const saved = { ...merged, revision: current.revision + (mode === 'read' ? 0 : 1),
         messageRevision: current.messageRevision + (mode === 'content' ? 1 : 0),
-        updatedAt: mode === 'read' ? current.updatedAt : new Date().toISOString() };
+        updatedAt: activityChanged ? new Date().toISOString() : current.updatedAt };
       saved.unreadCount = sessionUnread(saved);
       if (options?.clearTokenUsage) {
         // A context commit has one point of no return. Prepare its recoverable projection first.
@@ -152,17 +225,15 @@ export class FileMonsoonSessionRepository {
       const current = await this.read(agentId, sessionId);
       if (!current) return false;
       const dir = agentSessionsDir(this.dataDir, agentId);
-      await Promise.all([
-        fs.rm(agentSessionFile(this.dataDir, agentId, sessionId), { force: true }),
-        fs.rm(path.join(dir, `${sessionId}.taskboard.json`), { force: true }),
-        fs.rm(path.join(dir, `${sessionId}.attachments`), { recursive: true, force: true }),
-        fs.rm(path.join(dir, `${sessionId}.inputs`), { recursive: true, force: true }),
-        fs.rm(path.join(dir, `${sessionId}.team`), { recursive: true, force: true }),
-        fs.rm(path.join(dir, `${sessionId}.runs`), { recursive: true, force: true }),
-        fs.rm(path.join(dir, `${sessionId}.compactions`), { recursive: true, force: true }),
-      ]);
-      await this.removeIndex(agentId, sessionId);
+      await fs.rm(path.join(dir, `${sessionId}.taskboard.json`), { force: true });
+      await fs.rm(branchDelegationsFile(this.dataDir, agentId, sessionId), { force: true });
+      for (const suffix of ['attachments', 'inputs', 'team', 'runs', 'compactions']) {
+        await fs.rm(path.join(dir, `${sessionId}.${suffix}`), { recursive: true, force: true });
+      }
       await retireRecallSession(this.dataDir, { agentId, sessionId }, true);
+      // Keep the owner discoverable until its data has been removed so a failed deletion can be retried.
+      await fs.rm(agentSessionFile(this.dataDir, agentId, sessionId), { force: true });
+      await this.removeIndex(agentId, sessionId);
       return true;
     });
   }
@@ -208,7 +279,9 @@ export class FileMonsoonSessionRepository {
       ? await sessionFingerprint(agentSessionFile(this.dataDir, session.agentId, session.id)) : undefined;
     const entry = sessionMeta(session, fingerprint);
     if (prior && typeof prior !== 'string' && prior.d?.messageRevision === session.messageRevision
-      && prior.d.model === session.model && prior.d.incarnation === session.incarnation) entry.ce = prior.ce;
+      && prior.d.model === session.model && prior.d.incarnation === session.incarnation
+      && prior.d.collaborationRevision === session.collaborationRevision
+      && prior.d.collaborationMode === session.collaborationMode) entry.ce = prior.ce;
     if (index >= 0) entries[index] = entry; else entries.push(entry);
     entries.sort((a, b) => (typeof b === 'string' ? '' : b.u).localeCompare(typeof a === 'string' ? '' : a.u));
     await this.writeIndex(session.agentId, entries);
@@ -248,19 +321,82 @@ export class FileMonsoonSessionRepository {
 function content(
   current: MonsoonSession, incoming: MonsoonSession, clearTokenUsage: boolean,
 ): MonsoonSession {
+  const deletedMessageIds = [...new Set([...(current.deletedMessageIds ?? []), ...(incoming.deletedMessageIds ?? [])])];
+  const deleted = new Set(deletedMessageIds);
+  // Historical messages retain their provenance through legacy clients and later transcript edits.
+  const inheritedIds = current.branchedFromSessionId
+    ? new Set(current.messages.filter(message => message.branchHistory === true).map(message => message.id)) : undefined;
+  incoming = { ...incoming, ...(deleted.size ? { deletedMessageIds } : {}),
+    messages: incoming.messages.filter(message => !deleted.has(message.id)).map(message =>
+      inheritedIds?.has(message.id) ? { ...message, branchHistory: true } : ownMessage(message)) };
   const merged = { ...incoming, title: current.title, titleManual: current.titleManual,
+    tier: current.tier, organizationRevision: current.organizationRevision, lastOpenedAt: current.lastOpenedAt,
+    settingsUpdatedAt: current.settingsUpdatedAt,
+    branchedFromSessionId: current.branchedFromSessionId,
+    collaborationMode: current.collaborationMode, collaborationRevision: current.collaborationRevision,
     titleState: current.titleState, createdAt: current.createdAt,
     incarnation: current.incarnation, historyRevision: historyRevision(current, incoming),
     lastReadAt: latestReadAt(current.lastReadAt, incoming.lastReadAt) };
   merged.modelUsage = current.modelUsage;
   if (merged.historyRevision !== (current.historyRevision ?? 0)) {
-    const old = new Map(current.messages.map(message => [message.id, message]));
-    merged.messages = merged.messages.map(message => message.type === 'compact-marker'
-      && old.get(message.id)?.content !== message.content ? { ...message, historyRevision: merged.historyRevision } : message);
+    const old = new Map(current.messages.map((message, index) => [message.id, index]));
+    merged.messages = merged.messages.map((message, index) => {
+      const previousIndex = old.get(message.id);
+      const previous = previousIndex === undefined ? undefined : current.messages[previousIndex];
+      if (message.type !== 'compact-marker' || previous?.content === message.content) return message;
+      const revised = reviseCompactionSummary(message, previous);
+      if (previousIndex !== undefined && previous?.type === 'compact-marker'
+        && !unchangedCompactionSource(current, incoming, previousIndex, index, previous)) {
+        return { ...revised, historyRevision: previous.historyRevision };
+      }
+      return { ...revised, historyRevision: merged.historyRevision };
+    });
   }
   if (clearTokenUsage || current.tokenUsage === undefined) delete merged.tokenUsage;
   else merged.tokenUsage = current.tokenUsage;
   return merged;
+}
+
+function ownMessage(message: MonsoonMessage): MonsoonMessage {
+  if (message.branchHistory === undefined) return message;
+  const { branchHistory: _inherited, ...own } = message;
+  return own;
+}
+
+function unchangedCompactionSource(current: MonsoonSession, incoming: MonsoonSession,
+  previousIndex: number, index: number, marker: MonsoonMessage): boolean {
+  const revision = current.historyRevision ?? 0;
+  if ((Number(marker.historyRevision) || 0) !== revision || previousIndex !== index) return false;
+  const before = current.messages.slice(0, previousIndex + 1);
+  const after = [...incoming.messages.slice(0, index), marker];
+  if (before.some((message, offset) => !isDeepStrictEqual(message, after[offset]))) return false;
+
+  // Automatic compaction may take place inside an assistant row after the marker's display position.
+  if (marker.execution && typeof marker.execution === 'object' && 'assistantId' in marker.execution) {
+    const owner = marker.execution.assistantId;
+    const savedRun = current.messages.find(message => message.id === owner || message.inputRunId === owner);
+    const updatedRun = incoming.messages.find(message => message.id === owner || message.inputRunId === owner);
+    if (!savedRun || !updatedRun || !isDeepStrictEqual(savedRun, updatedRun)) return false;
+    before.push(savedRun);
+    after.push(updatedRun);
+  }
+  return historyRevision({ ...current, messages: before }, { ...incoming, messages: after }) === revision;
+}
+
+function reviseCompactionSummary(message: MonsoonMessage, previous?: MonsoonMessage): MonsoonMessage {
+  if (previous?.type !== 'compact-marker' || previous.contextExact !== true) return message;
+  const context: unknown[] = Array.isArray(previous.nativeContext) ? previous.nativeContext : [];
+  const [header, ...retained] = context;
+  const prefix = '[历史压缩记录]\n';
+  if (!header || typeof header !== 'object' || !('role' in header) || header.role !== 'system'
+    || !('content' in header) || typeof header.content !== 'string'
+    || (header.content !== previous.content && !header.content.startsWith(prefix))) {
+    throw frameworkError({ code: 'MONSOON_COMPACTION_SUMMARY_INVALID', kind: 'validation',
+      message: '历史摘要缺少可更新的上下文记录', source: 'monsoon.sessions', retryable: false });
+  }
+  const content = header.content.startsWith(prefix) ? `${prefix}${message.content}` : message.content;
+  // A summary edit replaces the first system entry. Its saved retained messages keep their own content.
+  return { ...message, contextExact: true, nativeContext: [{ ...header, content }, ...retained] };
 }
 
 function rename(current: MonsoonSession, incoming: MonsoonSession): MonsoonSession {

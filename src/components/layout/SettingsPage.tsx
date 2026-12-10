@@ -1,3 +1,4 @@
+import { CapabilityPage } from '../capabilities/CapabilityPage';
 import { useEffect, useRef, useState } from 'react';
 import { addProvider, fetchProviderCatalog, getAllModels, getProviders, providerSelectionPatch, removeProvider, updateProvider } from '../../llm';
 import type { ProviderCatalog, ProviderEntry, ProviderPresetDescriptor } from '../../llm';
@@ -68,10 +69,10 @@ export default function SettingsPage() {
   const selectedProvider = providers.find(provider => provider.id === selectedId) ?? providers[0];
 
   return (
-    <div className="capability-page" style={pageStyle}>
+    <CapabilityPage className="model-settings-page">
       <div className="capability-header" style={headerStyle}>
         <div className="capability-heading">
-          <h2 className="capability-title" style={titleStyle}>{t('model.settings.title')}</h2>
+          <h2 data-workspace-caption className="capability-title" style={titleStyle}>{t('model.settings.title')}</h2>
           <p className="capability-subtitle" style={subtitleStyle}>{t('model.settings.subtitle')}</p>
           <p style={hintStyle}>{t('model.settings.protocolHint')}</p>
         </div>
@@ -80,38 +81,38 @@ export default function SettingsPage() {
           {showPresets && <PresetMenu presets={catalog?.presets ?? []} onPreset={addPreset} />}
         </div>
       </div>
-      {providers.length === 0 && <div style={emptyStyle}>{t('model.settings.empty')}</div>}
       {removeError && <div className="capability-alert" role="alert">{removeError}</div>}
-      {selectedProvider && <div className="model-provider-workspace">
-        <ProviderNavigator providers={providers} catalog={catalog} selectedId={selectedProvider.id} onSelect={setSelectedId} />
-        <main className="model-provider-detail">
-          <ProviderCard key={selectedProvider.id} provider={selectedProvider} catalog={catalog}
-            highlight={selectedProvider.id === highlightId} removing={removingId !== null} onChange={change} onRemove={remove} onRefresh={refresh} />
-        </main>
-      </div>}
+      <div className="model-provider-workspace">
+        {selectedProvider ? <>
+          <ProviderNavigator providers={providers} catalog={catalog} selectedId={selectedProvider.id} onSelect={setSelectedId} />
+          <main className="model-provider-detail">
+            <ProviderCard key={selectedProvider.id} provider={selectedProvider} catalog={catalog}
+              highlight={selectedProvider.id === highlightId} removing={removingId !== null} onChange={change} onRemove={remove} onRefresh={refresh} />
+          </main>
+        </> : <div style={emptyStyle}>{t('model.settings.empty')}</div>}
+      </div>
       {allModels.length > 0 && (
-        <div style={modelsStyle}>
+        <div className="provider-registered-models" style={modelsStyle}>
           <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', marginBottom: 'var(--space-2)' }}>{t('model.settings.registered', { count: allModels.length })}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1)' }}>{allModels.map(model => <span key={model.key} style={tagStyle}>{model.label}</span>)}</div>
         </div>
       )}
-    </div>
+    </CapabilityPage>
   );
 }
 
 function PresetMenu({ presets, onPreset }: { presets: ProviderPresetDescriptor[]; onPreset: (preset: ProviderPresetDescriptor) => void }) {
-  return <div style={menuStyle}>
+  return <div className="provider-preset-menu" style={menuStyle}>
     {presets.map(preset => <button key={preset.id} onClick={() => onPreset(preset)} style={menuButtonStyle}>{preset.label}</button>)}
   </div>;
 }
 
-const pageStyle: React.CSSProperties = { padding: 'var(--space-6)', maxWidth: '1120px', margin: '0 auto', background: 'var(--glass-bg-soft)', backdropFilter: 'blur(var(--glass-blur))', WebkitBackdropFilter: 'blur(var(--glass-blur))' };
 const headerStyle: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)' };
 const titleStyle: React.CSSProperties = { fontSize: 'var(--text-lg)', fontWeight: 'var(--font-bold)', margin: '0 0 var(--space-1) 0' };
 const subtitleStyle: React.CSSProperties = { fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', margin: 0 };
 const hintStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', margin: 'var(--space-1) 0 0 0' };
-const menuStyle: React.CSSProperties = { position: 'absolute', top: '100%', right: 0, marginTop: '4px', background: 'var(--color-surface)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: 'var(--space-1)', zIndex: 10, minWidth: '200px', boxShadow: 'var(--shadow-md)' };
+const menuStyle: React.CSSProperties = { position: 'absolute', top: '100%', right: 0, marginTop: '4px', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: 'var(--space-1)', zIndex: 10, minWidth: '200px', boxShadow: 'var(--shadow-md)' };
 const menuButtonStyle: React.CSSProperties = { display: 'block', width: '100%', padding: 'var(--space-2) var(--space-3)', background: 'transparent', border: 'none', color: 'var(--color-text)', fontSize: 'var(--text-sm)', cursor: 'pointer', textAlign: 'left', borderRadius: 'var(--radius-sm)' };
-const emptyStyle: React.CSSProperties = { textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-tertiary)', fontSize: 'var(--text-sm)', textShadow: 'var(--text-halo)' };
-const modelsStyle: React.CSSProperties = { marginTop: 'var(--space-6)', padding: 'var(--space-4)', background: 'var(--color-surface)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)' };
-const tagStyle: React.CSSProperties = { padding: 'var(--space-1) var(--space-2)', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' };
+const emptyStyle: React.CSSProperties = { gridColumn: '1 / -1', textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-tertiary)', fontSize: 'var(--text-sm)', textShadow: 'var(--text-halo)' };
+const modelsStyle: React.CSSProperties = { marginTop: 'var(--space-6)', padding: 'var(--space-4)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)' };
+const tagStyle: React.CSSProperties = { padding: 'var(--space-1) var(--space-2)', background: 'var(--surface-well)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' };

@@ -8,12 +8,14 @@
 import fs from 'node:fs/promises';
 import { agentRegistryFile, agentRolePromptFile } from '../../services/data-paths.js';
 import { normalizeSandboxLevel, type SandboxLevel } from '../../services/execution-context.js';
+import { DEFAULT_AGENT_PROMPT_PROFILE, isAgentPromptProfile, type AgentPromptProfile } from '../../shared/agent-prompt-profile.js';
 
 export interface LoadedAgent {
   id: string;
   name: string;
   model: string;            // 形如 "pvd_xxx:model-name"
   rolePrompt: string;       // 来自 .workspace/role-prompt.md，可能为空
+  promptProfile: AgentPromptProfile;
   compactionPrompt?: string;
   temperature: number;
   tools: string[];
@@ -32,6 +34,7 @@ interface RegistryEntry {
   status?: string;
   config?: {
     rolePrompt?: string;
+    promptProfile?: unknown;
     compactionPrompt?: string;
     temperature?: number;
     tools?: unknown;
@@ -88,6 +91,7 @@ export async function loadAgent(dataDir: string, agentId: string): Promise<Loade
     name: typeof entry.name === 'string' ? entry.name : agentId,
     model: typeof entry.model === 'string' ? entry.model : '',
     rolePrompt,
+    promptProfile: isAgentPromptProfile(cfg.promptProfile) ? cfg.promptProfile : DEFAULT_AGENT_PROMPT_PROFILE,
     ...(typeof cfg.compactionPrompt === 'string' ? { compactionPrompt: cfg.compactionPrompt } : {}),
     temperature: typeof cfg.temperature === 'number' ? cfg.temperature : 0.7,
     tools,

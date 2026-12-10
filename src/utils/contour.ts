@@ -1,9 +1,8 @@
 /**
  * 等高线动态背景 — 纯函数
  *
- * 抽自 desktop/等高线v1.0.html，做了几点工程化：
- * - 高度场算法不变（8 层 sin/cos 相位流动）
- * - 每帧重建 grid 并 marching squares 输出线段
+ * - 高度场算法：8 层 sin/cos 相位流动叠加
+ * - 每帧重建 grid 并通过 marching squares 输出线段
  * - 与 React 解耦，仅暴露 height() / drawContours() 两个纯函数
  *
  * 性能注意：调用方负责帧率控制（idle 降频 + visibilityState 暂停）。

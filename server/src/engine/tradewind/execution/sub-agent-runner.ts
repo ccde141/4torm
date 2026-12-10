@@ -1,6 +1,6 @@
 import { resolveSubAgentRounds } from '../../shared/sub-agent-budget.js';
 /**
- * 信风 SubAgent 执行器（从对流 sub-agent-runner.ts 复制解耦）
+ * 信风 SubAgent 入口，收口策略由本区 sub-agent-execution 持有。
  *
  * 职责：接收委托任务，独立 ReAct 循环，通过 done 工具收口返回结果。
  * 所有错误内部消化，不向调用方抛未处理异常。
@@ -17,8 +17,7 @@ import { resolveNativeMode } from '../../shared/llm-bridge';
 import { loadAgent, type LoadedAgent } from '../../shared/agent-loader';
 import { loadAgentToolDefs, type ToolDef } from '../../shared/tool-defs-loader';
 import { buildSandboxSection, type SandboxLevel } from '../../shared/sandbox-prompt';
-import { runNativeSubAgent } from '../../shared/native-sub-agent-runner.js';
-import { runTextSubAgent } from '../../shared/text-sub-agent-executor.js';
+import { runTradewindSubAgentExecution } from './sub-agent-execution.js';
 import { buildSubAgentMeta } from '../../shared/meta-prompt.js';
 import path from 'node:path';
 import { withSubAgentDeadline } from '../../shared/sub-agent-deadline.js';
@@ -31,6 +30,8 @@ export interface SubAgentParams {
   systemPrompt: string;
   agentId: string;
   dataDir: string;
+  /** 当前信风工作流公共目录，由母节点提供。 */
+  workspaceDir: string;
   signal: AbortSignal;
   /** 本次委托总时限（毫秒），默认且最多 120 分钟。 */
   timeout?: number;
@@ -98,19 +99,18 @@ interface PromptSections {
 }
 
 function buildPromptSections(
-  agent: LoadedAgent,
   dataDir: string,
+  workspaceDir: string,
   maxRounds: number,
   parentSandboxLevel: SandboxLevel,
 ): PromptSections {
   const projectDir = path.resolve(dataDir, '..');
-  const workspaceAbs = path.resolve(projectDir, agent.workspace);
   return {
     sandboxSection: buildSandboxSection({
-      workspaceAbs,
+      workspaceAbs: path.resolve(projectDir, workspaceDir),
       projectDir,
       sandboxLevel: parentSandboxLevel,
-      workspaceLabel: 'SubAgent 工作区（继承自母 Agent）',
+      workspaceLabel: '工作流公共工作区',
     }),
     escalationNote: `## 控制面写保护
 
@@ -130,6 +130,7 @@ export async function runSubAgent(params: SubAgentParams): Promise<SubAgentResul
 }
 
 async function executeSubAgent(params: SubAgentParams): Promise<SubAgentResult> {
+  if (!params.workspaceDir?.trim()) throw new Error('信风子任务缺少工作流公共工作区');
   const parentSandboxLevel = params.parentSandboxLevel ?? 'project';
   const emitEvent = (event: SubAgentEvent): void => { params.emit?.(event); };
   const agent = await loadAgent(params.dataDir, params.agentId);
@@ -141,15 +142,13 @@ async function executeSubAgent(params: SubAgentParams): Promise<SubAgentResult> 
 
   const tools = await prepareTools(params.dataDir, agent);
   const maxRounds = resolveSubAgentRounds(params.maxRounds);
-  const sections = buildPromptSections(agent, params.dataDir, maxRounds, parentSandboxLevel);
+  const sections = buildPromptSections(params.dataDir, params.workspaceDir, maxRounds, parentSandboxLevel);
   const execution = {
     agent, model: agent.model, tools, systemPrompt: buildSubAgentMeta(params.systemPrompt), task: params.task,
     context: params.context, dataDir: params.dataDir, ...sections,
+    workspaceDir: params.workspaceDir,
     maxRounds, signal: params.signal, emitEvent, parentSandboxLevel,
-    compactionArea: 'tradewindConversation' as const,
   };
   const nativeDecision = await resolveNativeMode(params.dataDir, agent.model);
-  return nativeDecision.native
-    ? runNativeSubAgent(execution)
-    : runTextSubAgent(execution);
+  return runTradewindSubAgentExecution(execution, nativeDecision.native);
 }

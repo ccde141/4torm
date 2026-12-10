@@ -18,7 +18,7 @@ import { speakInRoom } from './room-runner.js';
 import { withSeatContinuity } from './seat-continuity.js';
 
 const agent: LoadedAgent = { id: 'worker', name: 'Worker', model: 'p:worker', rolePrompt: '',
-  tools: [], skills: [], toolMode: 'selected', temperature: 0.7, workspace: '.', sandboxLevel: 'project' };
+  promptProfile: 'balanced', tools: [], skills: [], toolMode: 'selected', temperature: 0.7, workspace: '.', sandboxLevel: 'project' };
 const usage = { promptTokens: 2_000, completionTokens: 2, totalTokens: 2_002 };
 
 async function fixture(t: test.TestContext) {
@@ -304,7 +304,7 @@ test('群聊压缩固定会长模型和压缩提示词，完整轮次留尾且�
   assert.equal(restored?.publicExecutionDraft?.segments?.[0].kind, 'compaction');
 });
 
-test('会长真实请求能看到十二条前的公共发言和长发言后半段，不裁剪进静态身份', async t => {
+test('会长请求保留完整公共记录，重载私聊后回传模型思考', async t => {
   const { dataDir, workshop, policy } = await fixture(t);
   policy.enabled = false; await saveCompactionPolicy(dataDir, policy);
   const room = await createRoom(dataDir, workshop.id, { title: '完整观察' });
@@ -312,19 +312,36 @@ test('会长真实请求能看到十二条前的公共发言和长发言后半�
     content: index === 0 ? '最早的任务边界' : `${'连续发言'.repeat(100)}后半段证据-${index}`, timestamp: index }));
   await saveRoom(dataDir, workshop.id, room);
   const previous = globalThis.fetch;
+  const details = [{ type: 'reasoning.encrypted', data: 'fixture-details' }];
+  let requests = 0;
   globalThis.fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
     assert.doesNotMatch(body.messages[0].content, /最早的任务边界|后半段证据/);
     assert.match(JSON.stringify(body.messages), /最早的任务边界/);
     assert.match(JSON.stringify(body.messages), /后半段证据-13/);
-    const stream = 'data: {"choices":[{"delta":{"content":"观察完整"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    if (++requests === 2) {
+      const reply = body.messages.find((message: { role: string }) => message.role === 'assistant');
+      assert.equal(reply?.reasoning_content, '分析公共记录');
+      assert.deepEqual(reply?.reasoning_details, details);
+      assert.equal(reply?.modelHistoryState, undefined);
+    }
+    const response = { choices: [{ delta: { content: '观察完整', reasoning_content: '分析公共记录',
+      reasoning_details: details }, finish_reason: 'stop' }] };
+    const stream = `data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`;
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
   };
   t.after(() => { globalThis.fetch = previous; });
   await chatChairWithinExecution(dataDir, workshop.id, room.id, '帮我判断', () => {});
   const saved = await loadRoom(dataDir, workshop.id, room.id);
   assert.deepEqual(saved?.publicMessages, room.publicMessages);
-  assert.equal(saved?.chairMessages?.at(-1)?.content, '观察完整');
+  const answer = saved?.chairMessages?.at(-1);
+  assert.equal(answer?.content, '观察完整');
+  assert.equal(answer?.reasoningContent, '分析公共记录');
+  assert.deepEqual(answer?.reasoningEnvelope, { field: 'reasoning_details', value: details });
+  assert.equal(answer?.modelHistoryState?.providerId, 'p');
+  assert.equal(answer?.modelHistoryState?.model, 'chair');
+  await chatChairWithinExecution(dataDir, workshop.id, room.id, '继续判断', () => {});
+  assert.equal(requests, 2);
 });
 
 test('会长私聊压缩始终优先会长模型与其提示词，固定全局模型仅作备用', async t => {

@@ -3,11 +3,12 @@ import { estimateCurrentInput, resolveNativeMode } from '../../../engine/shared/
 import { prependSystemPrompt } from '../../../engine/conversation/context-messages.js';
 import type { MonsoonSession } from '../domain/session.js';
 import { MonsoonContextPort } from '../application/context-port.js';
-import { projectMonsoonContext } from '../application/active-context.js';
+import { activeMonsoonMessages, projectMonsoonContext } from '../application/active-context.js';
 import { turnSpec } from '../application/chat-preparation.js';
 import { buildMonsoonInputPrompt } from './chat-context-adapter.js';
 import { FileMonsoonTurnJournal } from '../infrastructure/turn-journal.js';
 import type { ContextMessage } from '../../../engine/shared/types.js';
+import { verifyLatestManualCompaction } from '../infrastructure/verified-compaction.js';
 
 /** Estimate the active model context, not the display archive or a future user draft. */
 export function createMonsoonInputPreview(dataDir: string,
@@ -18,7 +19,8 @@ export function createMonsoonInputPreview(dataDir: string,
     const model = overrideModel || session.model;
     const running = await live?.(session.id);
     if (running && running.model === model) return { ...session, currentInput: running };
-    const estimateSession = await withPendingContext(session, journal);
+    const verified = await verifyLatestManualCompaction(dataDir, session);
+    const estimateSession = await withPendingContext(verified, journal);
     // A genuinely new conversation may remain unmeasured; an emptied existing one still has a prompt.
     if (!session.messages.length && session.messageRevision <= 1 && !session.modelUsage && !session.tokenUsage) {
       return { ...session, currentInput: undefined };
@@ -36,6 +38,7 @@ export function createMonsoonInputPreview(dataDir: string,
       const native = (await resolveNativeMode(dataDir, effectiveModel)).native;
       const history = await contexts.modelContext(estimateSession);
       const { systemPrompt, toolDefs } = await buildMonsoonInputPrompt({ dataDir, agent, native,
+        collaborationMode: session.collaborationMode,
         spec: turnSpec(dataDir, session.id, agent, effectiveModel, native),
         input: { agentId: session.agentId, sessionId: session.id,
           messages: history.map(message => ({ role: message.role, content: message.content })) } });
@@ -50,14 +53,17 @@ export function createMonsoonInputPreview(dataDir: string,
 
 /** A stopped/failed turn can have durable context before the display transcript absorbs it. */
 async function withPendingContext(session: MonsoonSession, journal: FileMonsoonTurnJournal): Promise<MonsoonSession> {
-  const pending = await journal.pending(session.agentId, session.id, session.messages, false);
+  const pending = await journal.pending(session.agentId, session.id, session.messages, false, session.deletedMessageIds);
   if (!pending.length) return session;
   const messages = [...session.messages];
+  const boundary = activeMonsoonMessages(session)[0];
   for (const run of pending) {
     const event = [...run.events].reverse().find(event => event.type === 'input-context');
     const checkpoint = event?.checkpoint as { context?: ContextMessage[] } | undefined;
-    if (!checkpoint || !Array.isArray(checkpoint.context)) continue;
+    if (!checkpoint || !Array.isArray(checkpoint.context) || !checkpoint.context.length) continue;
     const index = messages.findIndex(message => message.id === run.runId);
+    if (index < 0 && boundary?.type === 'compact-marker'
+      && Date.parse(run.startedAt) <= Date.parse(boundary.timestamp)) continue;
     const restored = { id: run.runId, role: 'assistant' as const, content: '', timestamp: session.updatedAt,
       runCommitted: true, contextExact: true, nativeContext: checkpoint.context };
     if (index >= 0) messages[index] = restored; else messages.push(restored);

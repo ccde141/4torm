@@ -10,11 +10,11 @@ test('provider and tools share presentation without sharing feature state', asyn
     readFile(new URL('../styles/components/capability-management.css', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(settings, /capability-page/);
+  assert.match(settings, /<CapabilityPage\b/);
   assert.match(settings, /capability-header/);
   assert.match(provider, /capability-panel/);
   assert.match(provider, /capability-button--primary/);
-  assert.match(tools, /capability-page/);
+  assert.match(tools, /<CapabilityPage\b/);
   assert.match(tools, /capability-panel/);
   assert.match(tools, /capability-button--primary/);
   assert.match(tools, /capability-button--danger/);

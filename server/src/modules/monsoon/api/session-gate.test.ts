@@ -30,6 +30,9 @@ test('季风会话读写均先经过中心方法路由', async t => {
     ['GET', '/sessions/agent-a', undefined, 'listSessions'],
     ['GET', '/sessions/agent-a/session-a', undefined, 'readSession'],
     ['POST', '/sessions/agent-a/session-a/read', { lastReadAt: '2026-01-01T00:00:00.000Z' }, 'markSessionRead'],
+    ['POST', '/sessions/agent-a/session-a/open', undefined, 'openSession'],
+    ['PATCH', '/sessions/agent-a/session-a/tier', { tier: 'B' }, 'setSessionTier'],
+    ['POST', '/sessions/agent-a/session-a/branch', { targetId: 'branch-b' }, 'branchSession'],
     ['PUT', '/sessions/agent-a/session-a', { session: {}, expectedRevision: 1, mode: 'rename' },
       'replaceSession'],
     ['PUT', '/sessions/agent-a/session-a', {

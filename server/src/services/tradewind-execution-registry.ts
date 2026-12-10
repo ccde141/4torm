@@ -9,6 +9,7 @@ export interface TradewindExecutionSlot {
   workflowId: string;
   startedAt: string;
   starting: boolean;
+  recoveryExecutionId?: string;
   cancelled: boolean;
   orchestrator: Orchestrator | null;
   loop: LoopController | null;
@@ -16,6 +17,7 @@ export interface TradewindExecutionSlot {
   finishStarting(): void;
 }
 const slots = new Map<string, TradewindExecutionSlot>();
+const deleting = new Set<string>();
 
 export function slotIsRunning(slot: TradewindExecutionSlot): boolean {
   return slot.starting || !!(slot.loop?.isRunning() || slot.orchestrator?.isRunning());
@@ -31,7 +33,7 @@ export function selectTradewindExecution(identity?: TradewindExecutionIdentity |
   if (target?.executionId || target?.workflowId) {
     const matches = all.filter(slot =>
     (!target.workflowId || slot.workflowId === target.workflowId)
-    && (!target.executionId || slot.orchestrator?.getExecutionId() === target.executionId));
+    && (!target.executionId || (slot.orchestrator?.getExecutionId() ?? slot.recoveryExecutionId) === target.executionId));
     if (matches.length > 1) throw executionIdentityRequired();
     return matches[0];
   }
@@ -41,15 +43,16 @@ export function selectTradewindExecution(identity?: TradewindExecutionIdentity |
   return candidates[0];
 }
 
-export function reserveTradewindExecution(dataDir: string, workflowId: string): TradewindExecutionSlot {
+export function reserveTradewindExecution(dataDir: string, workflowId: string, recoveryExecutionId?: string): TradewindExecutionSlot {
   const key = slotKey(dataDir, workflowId);
+  if (deleting.has(key)) throw deletionInProgress();
   const prior = slots.get(key);
   if (prior && slotIsRunning(prior)) throw frameworkError({ code: 'TRADEWIND_EXECUTION_BUSY',
     kind: 'conflict', message: '当前信风工作流正在运行', source: 'tradewind.execution', retryable: false });
   let finishStarting!: () => void;
   const whenStarted = new Promise<void>(resolve => { finishStarting = resolve; });
   const slot: TradewindExecutionSlot = { dataDir, workflowId, startedAt: new Date().toISOString(),
-    starting: true, cancelled: false, orchestrator: null, loop: null, whenStarted, finishStarting };
+    starting: true, recoveryExecutionId, cancelled: false, orchestrator: null, loop: null, whenStarted, finishStarting };
   slots.set(key, slot);
   return slot;
 }
@@ -65,6 +68,23 @@ export function forgetTradewindExecution(workflowId: string, dataDir: string): v
   const key = slotKey(dataDir, workflowId);
   const slot = slots.get(key);
   if (slot && !slotIsRunning(slot)) slots.delete(key);
+}
+
+/** Prevent a new run from claiming this workflow while its definition and archives are removed. */
+export async function withTradewindWorkflowDeletion<T>(dataDir: string, workflowId: string, remove: () => Promise<T>): Promise<T> {
+  const key = slotKey(dataDir, workflowId);
+  if (deleting.has(key)) throw deletionInProgress();
+  const slot = slots.get(key);
+  if (slot && slotIsRunning(slot)) throw frameworkError({ code: 'TRADEWIND_WORKFLOW_RUNNING',
+    kind: 'conflict', message: '当前工作流正在运行，请先停止后再删除', source: 'tradewind.workflow', retryable: false });
+  deleting.add(key);
+  try { return await remove(); }
+  finally { deleting.delete(key); }
+}
+
+function deletionInProgress() {
+  return frameworkError({ code: 'TRADEWIND_WORKFLOW_DELETING', kind: 'conflict',
+    message: '该信风工作流正在删除', source: 'tradewind.execution', retryable: false });
 }
 
 function normalizedRoot(dataDir: string): string {

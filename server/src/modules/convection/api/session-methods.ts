@@ -28,13 +28,14 @@ export function convectionSessionManifests(): ModuleMethodManifest[] {
   return [
     method('createSession', 'design', ['chairAgentId', 'participantAgentIds']),
     method('renameSession', 'design', ['sessionId', 'title']),
+    method('updateTopic', 'design', ['sessionId', 'topic']),
     method('joinSession', 'design', ['sessionId', 'agentId']),
     method('leaveSession', 'design', ['sessionId', 'agentId']),
     method('reorderSession', 'design', ['sessionId', 'participantAgentIds']),
     method('setChair', 'design', ['sessionId', 'agentId']),
     method('deleteSession', 'administer', ['sessionId']),
-    method('editMessage', 'design', ['sessionId', 'index', 'content']),
-    method('deleteMessage', 'administer', ['sessionId', 'index']),
+    method('editMessage', 'design', ['sessionId', 'messageId', 'content']),
+    method('deleteMessage', 'administer', ['sessionId', 'messageId']),
     method('resetContext', 'administer', ['sessionId', 'mode']),
     method('compactContext', 'administer', ['sessionId']),
     method('compactChairContext', 'administer', ['sessionId']),
@@ -52,6 +53,13 @@ export function convectionSessionHandlers(
     },
     renameSession: action(parseTextAction, async input => {
       await sessions.rename(input.sessionId, input.value);
+      return { ok: true };
+    }),
+    updateTopic: action(value => {
+      const record = recordWith(value, ['sessionId', 'topic']);
+      return { sessionId: text(record.sessionId), topic: text(record.topic) };
+    }, async input => {
+      await sessions.updateTopic(input.sessionId, input.topic);
       return { ok: true };
     }),
     joinSession: action(parseAgentAction, async input => ({
@@ -76,22 +84,14 @@ export function convectionSessionHandlers(
       await sessions.remove(input.sessionId);
       return { ok: true };
     }),
-    editMessage: {
-      parse: parseEdit,
-      invoke: async (_context, input) => {
-        const value = input as { sessionId: string; index: number; content: string };
-        await sessions.editMessage(value.sessionId, value.index, value.content);
-        return { ok: true };
-      },
-    },
-    deleteMessage: {
-      parse: parseMessageIndex,
-      invoke: async (_context, input) => {
-        const value = input as { sessionId: string; index: number };
-        await sessions.deleteMessage(value.sessionId, value.index);
-        return { ok: true };
-      },
-    },
+    editMessage: action(parseEdit, async input => {
+      await sessions.editMessage(input.sessionId, input.messageId, input.content);
+      return { ok: true };
+    }),
+    deleteMessage: action(parseMessage, async input => {
+      await sessions.deleteMessage(input.sessionId, input.messageId);
+      return { ok: true };
+    }),
     resetContext: {
       parse: parseReset,
       invoke: async (context, input) => {
@@ -167,15 +167,15 @@ function parseReorder(value: unknown): { sessionId: string; participantAgentIds:
   return { sessionId: text(record.sessionId), participantAgentIds: record.participantAgentIds.map(text) };
 }
 
-function parseEdit(value: unknown): { sessionId: string; index: number; content: string } {
-  const record = recordWith(value, ['sessionId', 'index', 'content']);
-  return { sessionId: text(record.sessionId), index: index(record.index),
+function parseEdit(value: unknown): { sessionId: string; messageId: string; content: string } {
+  const record = recordWith(value, ['sessionId', 'messageId', 'content']);
+  return { sessionId: text(record.sessionId), messageId: text(record.messageId),
     content: typeof record.content === 'string' ? record.content : invalidInput() };
 }
 
-function parseMessageIndex(value: unknown): { sessionId: string; index: number } {
-  const record = recordWith(value, ['sessionId', 'index']);
-  return { sessionId: text(record.sessionId), index: index(record.index) };
+function parseMessage(value: unknown): { sessionId: string; messageId: string } {
+  const record = recordWith(value, ['sessionId', 'messageId']);
+  return { sessionId: text(record.sessionId), messageId: text(record.messageId) };
 }
 
 function parseReset(value: unknown): { sessionId: string; mode: 'clean' | 'summary' } {
@@ -194,11 +194,6 @@ function recordWith(value: unknown, keys: string[]): Record<string, unknown> {
 function text(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw invalidInput();
   return value;
-}
-
-function index(value: unknown): number {
-  if (!Number.isInteger(value) || (value as number) < 0) throw invalidInput();
-  return value as number;
 }
 
 function invalidInput(): never {

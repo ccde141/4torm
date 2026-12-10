@@ -3,13 +3,18 @@ import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { FileMonsoonSessionRepository } from '../infrastructure/session-repository.js';
 import type { FileMonsoonTurnJournal } from '../infrastructure/turn-journal.js';
 import type { SessionWriteMode } from '../domain/session.js';
-import type { MonsoonSession } from '../domain/session.js';
+import { isMonsoonBranchTargetId, type MonsoonSession } from '../domain/session.js';
 import type { CurrentInputEstimate } from '../../../engine/shared/model-request-usage.js';
+import type { CollaborationActivityReader } from '../../../engine/collaboration/activity.js';
+import { isMonsoonCollaborationMode, type MonsoonCollaborationMode } from '../../../shared/monsoon-collaboration.js';
+import { compareMonsoonSessionOrder, isMonsoonSessionTier } from '../../../shared/monsoon-session-organization.js';
 
 export interface MonsoonSessionPorts {
+  readBranchDelegations?: (agentId: string, sessionId: string) => Promise<import('../../../shared/monsoon-branch-history.js').InheritedDelegation[]>;
   workRecords?: import('../application/work-record-query.js').MonsoonWorkRecordQuery;
   sessions: FileMonsoonSessionRepository;
   journal: FileMonsoonTurnJournal;
+  collaborationActivity?: CollaborationActivityReader;
   preview?: (session: MonsoonSession, model?: string) => Promise<MonsoonSession & { currentInput?: CurrentInputEstimate }>;
 }
 
@@ -18,11 +23,12 @@ export function monsoonSessionManifests(): ModuleMethodManifest[] {
     ['createSession', 'design'], ['listSessions', 'observe'], ['readSession', 'observe'],
     ['replaceSession', 'design'], ['deleteSession', 'administer'],
     ['previewInput', 'observe'],
-    ['markSessionRead', 'design'],
+    ['markSessionRead', 'design'], ['setCollaborationMode', 'design'],
+    ['openSession', 'design'], ['setSessionTier', 'design'], ['branchSession', 'design'],
   ] as const;
   return names.map(([id, permission]) => ({ id,
     kind: permission === 'observe' ? 'query' : 'command', permission,
-    audiences: ['human', 'internal'],
+    audiences: id === 'openSession' ? ['human'] : ['human', 'internal'],
     inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' },
   }));
 }
@@ -37,6 +43,28 @@ export function monsoonSessionHandlers(ports: MonsoonSessionPorts): Record<strin
     return { ...session, currentInput };
   };
   return {
+    openSession: { parse: value => lookup(value, true),
+      invoke: (_context, input) => {
+        const { agentId, sessionId } = input as { agentId: string; sessionId: string };
+        return sessions.organize(agentId, sessionId, 'open');
+      } },
+    setSessionTier: { parse: parseTier,
+      invoke: (_context, input) => {
+        const { agentId, sessionId, tier } = input as ReturnType<typeof parseTier>;
+        return sessions.organize(agentId, sessionId, tier);
+      } },
+    branchSession: { parse: parseBranch,
+      invoke: (_context, input) => {
+        const { agentId, sessionId, targetId } = input as ReturnType<typeof parseBranch>;
+        return sessions.branch(agentId, sessionId, targetId);
+      } },
+    setCollaborationMode: { parse: parseCollaborationMode,
+      invoke: async (_context, input) => {
+        const { agentId, sessionId, collaborationMode } = input as {
+          agentId: string; sessionId: string; collaborationMode: MonsoonCollaborationMode;
+        };
+        return sessions.setCollaborationMode(agentId, sessionId, collaborationMode);
+      } },
     markSessionRead: { parse: parseRead,
       invoke: async (_context, input) => {
         const { agentId, sessionId, lastReadAt } = input as { agentId: string; sessionId: string; lastReadAt: string };
@@ -47,7 +75,7 @@ export function monsoonSessionHandlers(ports: MonsoonSessionPorts): Record<strin
     listSessions: { parse: value => lookup(value, false),
       invoke: async (_context, input) => {
         const agentId = (input as { agentId: string }).agentId;
-        return sessions.list(agentId);
+        return (await sessions.list(agentId)).sort(compareMonsoonSessionOrder);
       } },
     previewInput: { parse: parsePreview,
       invoke: async (_context, input) => {
@@ -61,7 +89,9 @@ export function monsoonSessionHandlers(ports: MonsoonSessionPorts): Record<strin
         const session = await sessions.get(agentId, sessionId);
         if (!session) return null;
         return { ...await preview(session),
-          pendingRuns: await journal.pending(agentId, sessionId, session.messages) };
+          ...(session.branchedFromSessionId && ports.readBranchDelegations
+            ? { inheritedDelegations: await ports.readBranchDelegations(agentId, sessionId) } : {}),
+          pendingRuns: await journal.pending(agentId, sessionId, session.messages, true, session.deletedMessageIds) };
       } },
     replaceSession: { parse: parseReplace,
       invoke: async (_context, input) => {
@@ -78,6 +108,30 @@ export function monsoonSessionHandlers(ports: MonsoonSessionPorts): Record<strin
         return { ok: true };
       } },
   };
+}
+
+function parseTier(value: unknown) {
+  const { tier, ...identity } = record(value);
+  if (!isMonsoonSessionTier(tier)) throw invalid();
+  return { ...sessionIdentity(identity), tier };
+}
+
+function parseBranch(value: unknown) {
+  const { targetId, ...identity } = record(value);
+  if (!isMonsoonBranchTargetId(targetId) || targetId === identity.sessionId) throw invalid();
+  return { ...sessionIdentity(identity), targetId };
+}
+
+function sessionIdentity(value: Record<string, unknown>) {
+  if (Object.keys(value).some(key => !['agentId', 'sessionId'].includes(key))) throw invalid();
+  return { agentId: id(value.agentId), sessionId: id(value.sessionId) };
+}
+
+function parseCollaborationMode(value: unknown) {
+  const item = record(value);
+  if (Object.keys(item).some(key => !['agentId', 'sessionId', 'collaborationMode'].includes(key))
+    || !isMonsoonCollaborationMode(item.collaborationMode)) throw invalid();
+  return { agentId: id(item.agentId), sessionId: id(item.sessionId), collaborationMode: item.collaborationMode };
 }
 
 function parseRead(value: unknown) {
@@ -110,10 +164,9 @@ function parseReplace(value: unknown) {
 
 function lookup(value: unknown, session: boolean) {
   const item = record(value);
-  const allowed = session ? ['agentId', 'sessionId'] : ['agentId'];
-  if (Object.keys(item).some(key => !allowed.includes(key))) throw invalid();
-  return session ? { agentId: id(item.agentId), sessionId: id(item.sessionId) }
-    : { agentId: id(item.agentId) };
+  if (session) return sessionIdentity(item);
+  if (Object.keys(item).some(key => key !== 'agentId')) throw invalid();
+  return { agentId: id(item.agentId) };
 }
 
 function record(value: unknown): Record<string, unknown> {

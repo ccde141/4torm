@@ -1,3 +1,5 @@
+import type { ConvectionRoundEndStatus, ConvectionRoundKind, ConvectionSeatResults } from '../domain/session-snapshot.js';
+
 export interface AbortConvectionRoundCommand {
   sessionId: string;
   runId: string;
@@ -8,9 +10,10 @@ export interface AbortConvectionRoundReceipt extends AbortConvectionRoundCommand
 }
 
 export interface FinishConvectionRoundCommand extends AbortConvectionRoundCommand {
-  status?: 'completed' | 'aborted' | 'failed';
+  status?: ConvectionRoundEndStatus;
   error?: string;
   agentIds?: string[];
+  seatResults?: ConvectionSeatResults;
 }
 
 export interface ConvectionCommands {
@@ -18,8 +21,6 @@ export interface ConvectionCommands {
   finish(input: FinishConvectionRoundCommand): Promise<FinishConvectionRoundCommand & { finished: true }>;
   abort(input: AbortConvectionRoundCommand): Promise<AbortConvectionRoundReceipt>;
 }
-import type { ConvectionRoundKind } from '../domain/session-snapshot.js';
-
 export interface BeginConvectionRoundCommand {
   sessionId: string;
   round: ConvectionRoundKind;

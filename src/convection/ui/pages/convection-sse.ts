@@ -1,3 +1,5 @@
+import type { ExternalRoundEvent } from './convection-external-events';
+import type { ConvectionTerminalStatus } from './convection-runtime';
 import { backendFetch } from '../../../lib/backend-client';
 import {
   ClientFrameworkError,
@@ -6,7 +8,8 @@ import {
   type ClientErrorData,
 } from '../../../api/error-contract';
 
-type ConvectionEvent = { type?: string; message?: string; [key: string]: unknown };
+type ConvectionEvent = ExternalRoundEvent | { type: 'round-start'; runId: string; round: 'public' | 'chair' }
+  | { type: 'round-result'; status: Exclude<ConvectionTerminalStatus, 'crashed'> };
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 interface ConvectionSseErrors { missingStream: string; executionFailed: string; interrupted: string }
 const DEFAULT_ERRORS: ConvectionSseErrors = {
@@ -61,7 +64,7 @@ export async function streamConvectionSSE(
       if (!text.startsWith('data:')) continue;
       const payload = text.slice(5).trim();
       if (!payload || payload === '[DONE]') continue;
-      const event = JSON.parse(payload) as ConvectionEvent;
+      const event = JSON.parse(payload) as ConvectionEvent | { type: 'done' };
       if (event.type === 'done') return;
       if (event.type === 'error') throw errorFromPayload(event, errors.executionFailed);
       onEvent(event);

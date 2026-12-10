@@ -8,9 +8,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { agentMemoryDir } from '../../services/data-paths.js';
-import { atomicWriteFile } from './atomic-io';
 import type { ToolDef } from './tool-defs-loader';
 import { withAgentMemoryMutation } from './agent-memory-lock.js';
+import { commitMemoryWrite, recoverMemoryWrite } from './agent-memory-transaction.js';
 import { FrameworkError } from './framework-error.js';
 import { recallToolDefs, executeRecallTool } from './memory-recall/read-tools.js';
 import { MEMORY_REFERENCE_NOTE, MEMORY_MAINTENANCE_GUIDANCE } from './memory-guidance.js';
@@ -83,6 +83,17 @@ function memoryCorrupt(): FrameworkError {
     message: '长期记忆数据损坏，原文件已保留，请修复后再继续。', source: 'agent.memory', retryable: false });
 }
 
+function accessMemory<T>(dataDir: string, agentId: string, work: () => Promise<T>): Promise<T> {
+  return withAgentMemoryMutation(dataDir, agentId, async () => {
+    await recoverMemoryWrite(memoryDir(dataDir, agentId));
+    return work();
+  });
+}
+
+function normalizeTags(tags: string[]): string[] {
+  return tags.flatMap(tag => tag.split(',')).map(tag => tag.replace(/[\r\n]+/g, ' ').replace(/\|/g, '｜').trim()).filter(Boolean);
+}
+
 // ── slug 生成 ──────────────────────────────────────────────────────
 
 /** 摘要 → kebab-case slug，非法字符转连字符；空则回退 mem。 */
@@ -150,9 +161,8 @@ async function readIndex(dataDir: string, agentId: string): Promise<MemoryIndexR
   return rows;
 }
 
-async function writeIndex(dataDir: string, agentId: string, rows: MemoryIndexRow[]): Promise<void> {
-  const body = ['# 记忆索引（召回热路径唯一读取此文件）', '', ...rows.map(serializeIndexRow), ''].join('\n');
-  await atomicWriteFile(indexPath(dataDir, agentId), body);
+function serializeIndex(rows: MemoryIndexRow[]): string {
+  return ['# 记忆索引（召回热路径唯一读取此文件）', '', ...rows.map(serializeIndexRow), ''].join('\n');
 }
 
 // ── 条目文件读写（frontmatter + 正文） ────────────────────────────
@@ -230,7 +240,7 @@ export async function writeMemory(
   agentId: string,
   input: WriteMemoryInput,
 ): Promise<{ slug: string }> {
-  return withAgentMemoryMutation(dataDir, agentId, () => writeMemoryMutation(dataDir, agentId, input));
+  return accessMemory(dataDir, agentId, () => writeMemoryMutation(dataDir, agentId, input));
 }
 
 async function writeMemoryMutation(
@@ -251,7 +261,7 @@ async function writeMemoryMutation(
   const entry: MemoryEntry = {
     slug,
     category: input.category,
-    tags: input.tags ?? [],
+    tags: normalizeTags(input.tags ?? []),
     summary,
     detail: input.detail,
     created: input.now,
@@ -264,26 +274,27 @@ async function writeMemoryMutation(
     ...(input.tier ? { tier: input.tier } : {}),
   };
 
-  await atomicWriteFile(entryPath(dataDir, agentId, slug), serializeEntry(entry));
   rows.push({ slug, category: entry.category, tags: entry.tags, summary: entry.summary, tier: memoryTier(entry) });
-  await writeIndex(dataDir, agentId, rows);
+  await commitMemoryWrite(memoryDir(dataDir, agentId), slug, serializeEntry(entry), serializeIndex(rows));
   return { slug };
 }
 
 /** 列举全部记忆索引（给 memory_list 工具用）。 */
 export async function listMemory(dataDir: string, agentId: string): Promise<MemoryIndexRow[]> {
-  return readIndex(dataDir, agentId);
+  return accessMemory(dataDir, agentId, () => readIndex(dataDir, agentId));
 }
 
 /** 列举全部条目的全文（给人类面板用）：读 index 再逐条读全文，按 updated 倒序。 */
 export async function listMemoryFull(dataDir: string, agentId: string): Promise<MemoryEntry[]> {
-  const rows = await readIndex(dataDir, agentId);
-  const entries: MemoryEntry[] = [];
-  for (const r of rows) {
-    const e = await readMemory(dataDir, agentId, r.slug);
-    if (e) entries.push(e);
-  }
-  return entries.sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
+  return accessMemory(dataDir, agentId, async () => {
+    const rows = await readIndex(dataDir, agentId);
+    const entries: MemoryEntry[] = [];
+    for (const r of rows) {
+      const entry = await readMemoryEntry(dataDir, agentId, r.slug);
+      if (entry) entries.push(entry);
+    }
+    return entries.sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
+  });
 }
 
 /** 读单条全文（给 memory_read 工具用）；不存在返回 null。 */
@@ -292,6 +303,20 @@ export async function readMemory(
   agentId: string,
   slug: string,
 ): Promise<MemoryEntry | null> {
+  return accessMemory(dataDir, agentId, () => readMemoryEntry(dataDir, agentId, slug));
+}
+
+/** Captures recall metadata from the same locked version as the entry body. */
+export function readMemorySnapshot(dataDir: string, agentId: string, slug: string) {
+  return accessMemory(dataDir, agentId, async () => {
+    const entry = await readMemoryEntry(dataDir, agentId, slug);
+    if (!entry) return null;
+    const { mtime, mtimeMs, size } = await fs.stat(entryPath(dataDir, agentId, slug));
+    return { entry, mtime, mtimeMs, size };
+  });
+}
+
+async function readMemoryEntry(dataDir: string, agentId: string, slug: string): Promise<MemoryEntry | null> {
   const file = entryPath(dataDir, agentId, slug);
   let raw: string;
   try {
@@ -307,11 +332,11 @@ export async function readMemory(
 
 /** 删一条（人类在面板操作）：删条目文件 + 从 index 摘除。不存在则静默。 */
 export async function deleteMemory(dataDir: string, agentId: string, slug: string, expectedUpdated?: string): Promise<void> {
-  await withAgentMemoryMutation(dataDir, agentId, async () => {
-    if (expectedUpdated) assertMemoryVersion(await readMemory(dataDir, agentId, slug), expectedUpdated);
+  await accessMemory(dataDir, agentId, async () => {
+    const file = entryPath(dataDir, agentId, slug);
+    if (expectedUpdated) assertMemoryVersion(await readMemoryEntry(dataDir, agentId, slug), expectedUpdated);
     const rows = (await readIndex(dataDir, agentId)).filter(r => r.slug !== slug);
-    await fs.rm(entryPath(dataDir, agentId, slug), { force: true });
-    await writeIndex(dataDir, agentId, rows);
+    await commitMemoryWrite(path.dirname(file), slug, null, serializeIndex(rows));
   });
 }
 
@@ -333,14 +358,14 @@ export async function updateMemory(
   slug: string,
   patch: UpdateMemoryInput,
 ): Promise<MemoryEntry | null> {
-  return withAgentMemoryMutation(dataDir, agentId, () => updateMemoryMutation(dataDir, agentId, slug, patch));
+  return accessMemory(dataDir, agentId, () => updateMemoryMutation(dataDir, agentId, slug, patch));
 }
 
 async function updateMemoryMutation(
   dataDir: string, agentId: string, slug: string, patch: UpdateMemoryInput,
 ): Promise<MemoryEntry | null> {
   const rows = await readIndex(dataDir, agentId);
-  const cur = await readMemory(dataDir, agentId, slug);
+  const cur = await readMemoryEntry(dataDir, agentId, slug);
   if (!cur) return null;
   if (patch.expectedUpdated) assertMemoryVersion(cur, patch.expectedUpdated);
   const detail = patch.detail ?? cur.detail;
@@ -364,16 +389,15 @@ async function updateMemoryMutation(
     summaryPending,
     detail,
     category: patch.category ?? cur.category,
-    tags: patch.tags ?? cur.tags,
+    tags: normalizeTags(patch.tags ?? cur.tags),
     updated: new Date(Math.max(Date.parse(patch.now), (Date.parse(cur.updated) || 0) + 1)).toISOString(),
     ...(patch.tier ? { tier: patch.tier } : {}),
     ...(patch.scope !== undefined ? { scope: patch.scope.replace(/[\r\n]/g, ' ').slice(0, 400) } : {}),
   };
-  await atomicWriteFile(entryPath(dataDir, agentId, slug), serializeEntry(next));
   const i = rows.findIndex(r => r.slug === slug);
   const row: MemoryIndexRow = { slug, category: next.category, tags: next.tags, summary: next.summary, tier: memoryTier(next) };
   if (i >= 0) rows[i] = row; else rows.push(row);
-  await writeIndex(dataDir, agentId, rows);
+  await commitMemoryWrite(memoryDir(dataDir, agentId), slug, serializeEntry(next), serializeIndex(rows));
   return next;
 }
 
@@ -418,6 +442,10 @@ export async function recallMemory(
   taskHint?: string,
   opts: RecallOptions = {},
 ): Promise<string> {
+  return accessMemory(dataDir, agentId, () => selectMemory(dataDir, agentId, taskHint, opts));
+}
+
+async function selectMemory(dataDir: string, agentId: string, taskHint: string | undefined, opts: RecallOptions): Promise<string> {
   const rows = (await readIndex(dataDir, agentId)).filter(row => memoryTier(row) !== 'archived');
   if (rows.length === 0) return '';
 
@@ -438,7 +466,7 @@ export async function recallMemory(
 
   const blocks: string[] = [];
   for (const row of selected) {
-    const entry = await readMemory(dataDir, agentId, row.slug);
+    const entry = await readMemoryEntry(dataDir, agentId, row.slug);
     if (entry) blocks.push(`## ${entry.summary}\n${entry.detail}`);
   }
   if (blocks.length === 0) return '';

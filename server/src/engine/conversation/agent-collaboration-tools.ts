@@ -2,18 +2,14 @@ import { AgentToolOutput, type AgentToolDefinition } from '../collaboration/cont
 import {
   invokeAgentCollaborationTool,
   readAgentCollaborationTools,
+  type AgentCollaborationIdentity,
 } from '../collaboration/agent-gateway.js';
 import type { ToolDef } from '../shared/tool-defs-loader.js';
 import { frameworkCapabilityToolName } from '../../shared/framework-capability.js';
 
-interface AgentToolIdentity {
-  agentId: string;
-  sessionId?: string;
-}
-
 interface AgentToolPorts {
-  list(identity: AgentToolIdentity): Promise<AgentToolDefinition[]>;
-  invoke(tool: string, input: unknown, identity: AgentToolIdentity & {
+  list(identity: AgentCollaborationIdentity): Promise<AgentToolDefinition[]>;
+  invoke(tool: string, input: unknown, identity: AgentCollaborationIdentity & {
     signal?: AbortSignal;
   }): Promise<unknown>;
 }
@@ -36,7 +32,7 @@ export class AgentCollaborationTools {
 
   private constructor(
     definitions: ToolDef[],
-    private readonly identity: AgentToolIdentity,
+    private readonly identity: AgentCollaborationIdentity,
     private readonly ports: AgentToolPorts,
   ) {
     this.definitions = definitions;
@@ -50,7 +46,7 @@ export class AgentCollaborationTools {
   }
 
   static async load(
-    identity: AgentToolIdentity,
+    identity: AgentCollaborationIdentity,
     reservedNames: readonly string[] = [],
     ports: AgentToolPorts = defaultPorts,
   ): Promise<AgentCollaborationTools> {
@@ -158,7 +154,7 @@ function capabilityInput(value: unknown): Record<string, unknown> {
 }
 
 export async function loadAgentCollaborationToolDefs(
-  identity: AgentToolIdentity,
+  identity: AgentCollaborationIdentity,
 ): Promise<ToolDef[]> {
   return (await AgentCollaborationTools.load(identity)).runtimeDefinitions;
 }

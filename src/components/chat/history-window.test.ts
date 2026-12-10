@@ -25,3 +25,16 @@ test('an unfinished latest turn remains visible while empty historical placehold
   assert.equal(result.hiddenCount, 1);
   assert.equal(result.messages[0]?.id, 'message-2');
 });
+
+test('an empty confirmed stopped turn remains visible after the stream closes', () => {
+  const stopped = { ...message(1), role: 'assistant' as const, content: '', streamStopped: true };
+  const result = historyWindow([message(0), stopped], false, 3);
+  assert.deepEqual(result.messages.map(value => value.id), ['message-0', 'message-1']);
+});
+
+test('an otherwise empty turn retains its confirmed dispatch after reload', () => {
+  const dispatched: ChatMessage = { ...message(1), role: 'assistant', content: '', activitySequence: [
+    { kind: 'team', event: { id: 'dispatch', memberId: 'member', stage: 'dispatched', timestamp: message(1).timestamp } },
+  ] };
+  assert.deepEqual(historyWindow([message(0), dispatched], false, 3).messages, [message(0), dispatched]);
+});

@@ -50,7 +50,8 @@ export async function readHistoryArchive(dataDir: string, input: RunArchiveInput
   const value = await readJson(file, MAX_ARCHIVE_BYTES);
   if (!validContent(value, input.kind)) throw historyError('TRADEWIND_HISTORY_CORRUPT', '运行归档内容格式无效');
   const conversation = input.kind !== 'output';
-  const text = JSON.stringify(conversation ? projectArchivedConversation(value, input.kind === 'meeting') : value, null, 2);
+  const text = JSON.stringify(conversation
+    ? projectArchivedConversation(value, input.kind === 'meeting', input.includeChairMessages ?? false) : value, null, 2);
   const revision = createHash('sha256').update(text).digest('hex');
   if (input.revision !== undefined && input.revision !== revision) throw historyError(
     'TRADEWIND_HISTORY_CHANGED', '归档内容已变化，请重新从 0 读取');
@@ -59,6 +60,16 @@ export async function readHistoryArchive(dataDir: string, input: RunArchiveInput
   return { revision, text: text.slice(input.offset, end), totalChars: text.length,
     ...(conversation ? { presentation: 'public-conversation' as const } : {}),
     ...(end < text.length ? { nextOffset: end } : {}) };
+}
+
+export async function readRunOutputSummary(dataDir: string, identity: RunIdentity): Promise<string | undefined> {
+  const directory = await runDirectory(dataDir, identity);
+  const segments = ['output.json'];
+  if ((await safeArtifactSize(directory, segments)) === undefined) return;
+  const value = await readJson(path.join(directory, ...segments), MAX_ARCHIVE_BYTES);
+  if (!Array.isArray(value) || !validContent(value, 'output')) return;
+  const latest = value.at(-1)?.content;
+  return typeof latest === 'string' ? latest.trim().slice(0, 280) || undefined : undefined;
 }
 
 function archiveSegments(graph: WorkflowGraph, input: RunArchiveInput): string[] {

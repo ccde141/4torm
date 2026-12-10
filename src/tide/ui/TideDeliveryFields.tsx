@@ -13,7 +13,7 @@ export default function TideDeliveryFields({ value, onChange, sessions, loading,
 }) {
   const { t } = useLocale();
   const id = useId();
-  return <section className="tide-form__section" aria-labelledby={`${id}-heading`}>
+  return <section className="glass-panel-backing tide-form__section" aria-labelledby={`${id}-heading`}>
     <h3 id={`${id}-heading`}><TideIcon name="message" />{t('tide.create.pushTarget')}</h3>
     <div className="tide-form__choices" role="group" aria-label={t('tide.create.pushTarget')}>
       {(['accumulate', 'designated'] as const).map(mode => <label key={mode} className="tide-form__choice"

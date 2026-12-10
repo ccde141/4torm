@@ -110,17 +110,24 @@ test('气旋终态写入要求匹配当前运行身份', async () => {
   }
 });
 
-test('损坏的气旋运行记录阻止启动且保留原文', async () => {
+test('气旋启动隔离损坏记录并收口正常记录', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cyclone-corrupt-'));
   const directory = path.join(root, 'cyclone', 'runtime');
-  const file = path.join(directory, 'broken.json');
+  const corruptRun = { ...execution, runId: 'broken-run' };
+  const name = `${createHash('sha256').update(corruptRun.operationId).update('\0').update(corruptRun.runId).digest('hex')}.json`;
+  const file = path.join(directory, name);
   try {
-    await mkdir(directory, { recursive: true });
+    await new CycloneRunRepository(root).start(execution);
     await writeFile(file, '{broken', 'utf8');
+    const reloaded = new CycloneRunRepository(root);
+    assert.equal(await reloaded.initialize(), 1);
+    assert.deepEqual(reloaded.recoveryIssues(), [{ file: name, code: 'CYCLONE_RUN_CORRUPT' }]);
+    assert.equal((await reloaded.get(execution.operationId, execution.runId))?.status, 'crashed');
     await assert.rejects(
-      new CycloneRunRepository(root).initialize(),
+      reloaded.get(corruptRun.operationId, corruptRun.runId),
       error => (error as { data?: { code?: string } }).data?.code === 'CYCLONE_RUN_CORRUPT',
     );
+    await assert.rejects(reloaded.start(corruptRun), /气旋运行记录无效/);
     assert.equal(await readFile(file, 'utf8'), '{broken');
   } finally {
     await rm(root, { recursive: true, force: true });

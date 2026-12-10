@@ -3,31 +3,107 @@
 const net = require('node:net');
 const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 
-function createDesktopBrowserBridge({ token, registry }) {
-  return {
-    async handle(input) {
-      const id = typeof input?.id === 'string' ? input.id : null;
-      try {
-        if (!id) throw new Error('desktop browser request id is invalid');
-        if (input.token !== token) throw new Error('desktop browser bridge is unauthorized');
-        const result = await dispatch(registry, input.action, input.payload);
-        return { id, ok: true, result: encodeResult(input.action, result) };
-      } catch (error) {
-        return { id, ok: false, error: error.message };
-      }
-    },
-  };
+function createDesktopBrowserBridge({ token, registry, requestTimeoutMs = 25_000 }) {
+  const queues = new Map();
+  const screenshots = new Map();
+  let revoked = false;
+
+  function assertCurrent() {
+    if (revoked) throw new Error('desktop browser bridge is closed');
+  }
+
+  async function handle(input) {
+    const id = typeof input?.id === 'string' ? input.id : null;
+    try {
+      if (!id) throw new Error('desktop browser request id is invalid');
+      if (input.token !== token) throw new Error('desktop browser bridge is unauthorized');
+      assertCurrent();
+      const result = await run(input.action, input.payload);
+      assertCurrent();
+      return { id, ok: true, result: encodeResult(input.action, result) };
+    } catch (error) {
+      return { id, ok: false, error: error.message };
+    }
+  }
+
+  function run(action, payload) {
+    if (action === 'screenshot') {
+      const id = requireExecutionId(payload?.executionId);
+      const current = screenshots.get(id);
+      if (current) return current;
+      const capture = withTimeout(dispatch(registry, action, payload), requestTimeoutMs, 'desktop browser screenshot timed out')
+        .finally(() => screenshots.delete(id));
+      screenshots.set(id, capture);
+      return capture;
+    }
+    if (['inspect', 'events', 'close'].includes(action)) {
+      return withTimeout(dispatch(registry, action, payload), requestTimeoutMs, `desktop browser ${action} timed out`);
+    }
+    return runCapture(action, payload);
+  }
+
+  function runCapture(action, payload) {
+    const executionId = requireExecutionId(payload?.executionId);
+    const tail = (queues.get(executionId) ?? Promise.resolve()).then(() => undefined, () => undefined);
+    let expired = false;
+    const promise = withTimeout(
+      tail.then(() => {
+        assertCurrent();
+        if (!expired) return dispatch(registry, action, payload);
+      }),
+      requestTimeoutMs,
+      'desktop browser bridge request timed out',
+    ).finally(() => { expired = true; });
+    const settled = promise.then(() => undefined, () => undefined);
+    // A request that expires in the queue must keep its predecessor in the chain and never run later.
+    const queueTail = tail.then(() => settled);
+    queues.set(executionId, queueTail);
+    void queueTail.then(() => {
+      if (queues.get(executionId) === queueTail) queues.delete(executionId);
+    });
+    return promise;
+  }
+
+  return { handle, revoke() { revoked = true; } };
+}
+
+function withTimeout(operation, timeoutMs, message) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return operation;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([operation, timeout]).finally(() => clearTimeout(timer));
 }
 
 async function dispatch(registry, action, payload) {
   const executionId = requireExecutionId(payload?.executionId);
   if (action === 'open') {
-    await registry.create(executionId, requireUrl(payload?.url));
-    return registry.inspect(executionId);
+    let created = false;
+    try {
+      await registry.create(executionId, requireUrl(payload?.url));
+      created = true;
+    } catch (error) {
+      // 桥接响应丢失后，客户端可能用同一 executionId 重试 open；已存在的 surface 直接复用。
+      if (!/surface already exists/.test(error?.message ?? '')) throw error;
+    }
+    try {
+      return await registry.inspect(executionId);
+    } catch (error) {
+      if (created) registry.close?.(executionId);
+      throw error;
+    }
   }
   if (action === 'navigate') return registry.navigate(executionId, requireUrl(payload?.url));
   if (action === 'inspect') return registry.inspect(executionId);
+  if (action === 'screenshot') return registry.screenshot(executionId);
   if (action === 'interact') return registry.interact(executionId, payload);
+  if (action === 'set-control') {
+    if (!['agent', 'human'].includes(payload.control)) throw new Error('desktop browser control is invalid');
+    registry.setInputEnabled(executionId, payload.control === 'human');
+    return payload.control;
+  }
   if (action === 'wait') return registry.wait(executionId, payload?.ms);
   if (action === 'events') return registry.drainEvents(executionId);
   if (action === 'close') {
@@ -52,7 +128,7 @@ function encodeCapture(capture) {
 }
 
 function encodeResult(action, result) {
-  if (!result || action === 'events') return result;
+  if (!Buffer.isBuffer(result?.frame) || action === 'events') return result;
   return encodeCapture(result);
 }
 
@@ -69,6 +145,7 @@ function createDesktopBrowserBridgeServer({ bridge, endpoint, secure = () => {},
   });
 
   const close = () => closing ??= new Promise((resolve, reject) => {
+    bridge.revoke?.();
     for (const socket of connections) socket.destroy();
     const finished = error => {
       try { cleanup(); }

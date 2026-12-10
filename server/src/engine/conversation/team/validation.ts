@@ -9,7 +9,7 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(text);
 }
 export function validateOwner(owner: TeamOwner): void {
-  if (![owner.agentId, owner.sessionId].every(value => text(value) && /^[a-zA-Z0-9_-]{1,160}$/.test(value))) {
+  if (![owner.agentId, owner.sessionId].every(value => text(value) && /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$/.test(value))) {
     throw teamError('TEAM_INVALID_OWNER');
   }
 }
@@ -66,7 +66,7 @@ export function parseState(raw: string, owner: TeamOwner): TeamState {
       && (!text(member.run.requestId) || !/^[a-zA-Z0-9_-]{1,160}$/.test(member.run.requestId))) throw teamError('TEAM_CORRUPT');
     if (member.run !== undefined && (!record(member.run)
       || !['id', 'runtimeId', 'task'].every(key => text(member.run && (member.run as Record<string, unknown>)[key]))
-      || !['running', 'completed', 'failed', 'aborted', 'crashed'].includes(String(member.run.status)))) throw teamError('TEAM_CORRUPT');
+      || !['running', 'snapshot', 'completed', 'failed', 'aborted', 'crashed'].includes(String(member.run.status)))) throw teamError('TEAM_CORRUPT');
     const run = member.run;
     if (record(run)) {
       if (['phase', 'tool', 'recentResult', 'stopReason'].some(key => run[key] !== undefined && !text(run[key]))) throw teamError('TEAM_CORRUPT');
@@ -79,7 +79,8 @@ export function parseState(raw: string, owner: TeamOwner): TeamState {
     if (!Array.isArray(state.messages)) throw teamError('TEAM_CORRUPT');
     const messageIds = new Set<string>();
     for (const message of state.messages) {
-      if (!record(message) || !['id', 'memberId', 'runId', 'content', 'createdAt'].every(key => text(message[key]))
+      if (!record(message) || (message.branchHistory !== undefined && typeof message.branchHistory !== 'boolean')
+        || !['id', 'memberId', 'runId', 'content', 'createdAt'].every(key => text(message[key]))
         || !ids.has(String(message.memberId)) || messageIds.has(String(message.id))
         || !['to-main', 'to-member'].includes(String(message.direction))
         || !['queued', 'included', 'undelivered'].includes(String(message.status))
@@ -91,7 +92,8 @@ export function parseState(raw: string, owner: TeamOwner): TeamState {
     }
   }
   for (const report of state.reports) {
-    if (!record(report) || !['id', 'memberId', 'runId', 'task', 'content'].every(key => text(report[key]))
+    if (!record(report) || (report.branchHistory !== undefined && typeof report.branchHistory !== 'boolean')
+      || !['id', 'memberId', 'runId', 'task', 'content'].every(key => text(report[key]))
       || !ids.has(String(report.memberId)) || reportIds.has(String(report.id)) || typeof report.acknowledged !== 'boolean'
       || !['completed', 'failed', 'aborted', 'crashed'].includes(String(report.outcome))) throw teamError('TEAM_CORRUPT');
     reportIds.add(String(report.id));

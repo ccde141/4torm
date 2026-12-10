@@ -1,6 +1,6 @@
 import type { ChatSession } from '../../store/chat';
 import type { Agent, ChatMessage, ImageAttachment } from '../../types';
-import type { ImageDraft } from './image-attachments';
+import type { ImageDraft, UploadedImageDraft } from './image-attachments';
 import type { TurnLaunchInput } from './turn-launcher';
 
 export interface SubmitTurnInput {
@@ -9,6 +9,7 @@ export interface SubmitTurnInput {
   sessionId: string | null;
   text: string;
   drafts: ImageDraft[];
+  requireAllImages?: boolean;
   messages: ChatMessage[];
 }
 
@@ -25,7 +26,7 @@ export interface SubmitTurnPorts {
   createSession(agent: Agent, model: string): Promise<ChatSession>;
   loadSession(sessionId: string): Promise<ChatSession | null>;
   deleteImage(agentId: string, sessionId: string, attachmentId: string): Promise<void>;
-  uploadImage(agentId: string, sessionId: string, draft: ImageDraft): Promise<ImageAttachment>;
+  uploadImage(agentId: string, sessionId: string, draft: UploadedImageDraft): Promise<ImageAttachment>;
   generateMessageId(): string;
   prepared(turn: PreparedTurn): void;
   rollback(sessionId: string | null, messages: ChatMessage[]): void;
@@ -62,14 +63,15 @@ export async function submitMonsoonTurn(
       if (!resolved.created) ports.prepared(prepared);
     }
     if (input.drafts.length) {
-      await uploadDrafts(input, resolved.session.id, ports, uploaded);
+      const attachments = await prepareAttachments(input, resolved.session.id, ports, uploaded);
       prepared = prepareMessage(input, resolved.session.messages, resolved.session.id,
-        uploaded, ports.generateMessageId());
+        attachments, ports.generateMessageId());
       ports.prepared(prepared);
     }
     if (ports.hasRunner(resolved.session.id)
       || !ports.launch({ session: resolved.session, messages: prepared!.messages,
-        agent: input.agent, model: input.model })) {
+        agent: input.agent, model: input.model,
+        ...(input.requireAllImages && input.drafts.length > 1 ? { requireAllImages: true } : {}) })) {
       ports.presentRunner(resolved.session.id);
       return 'occupied';
     }
@@ -94,15 +96,27 @@ async function resolveSession(
   return { session, created: false };
 }
 
-async function uploadDrafts(
+async function prepareAttachments(
   input: SubmitTurnInput,
   sessionId: string,
   ports: SubmitTurnPorts,
-  attachments: ImageAttachment[],
-): Promise<void> {
+  uploaded: ImageAttachment[],
+): Promise<ImageAttachment[]> {
+  const attachments: ImageAttachment[] = [];
   for (const draft of input.drafts) {
-    attachments.push(await ports.uploadImage(input.agent.id, sessionId, draft));
+    if ('source' in draft) {
+      if (draft.source.agentId !== input.agent.id || draft.source.sessionId !== sessionId) {
+        throw new Error('图片不属于当前会话');
+      }
+      const { id, name, mimeType, size } = draft;
+      attachments.push({ id, name, mimeType, size });
+    } else {
+      const attachment = await ports.uploadImage(input.agent.id, sessionId, draft);
+      uploaded.push(attachment);
+      attachments.push(attachment);
+    }
   }
+  return attachments;
 }
 
 function prepareMessage(

@@ -30,8 +30,8 @@ function normalizeThinking(
   body: Record<string, unknown>, model: string, mode: 'auto' | 'enabled' | 'disabled',
 ): void {
   delete body.thinking;
-  if (mode === 'auto') return;
   if (model.toLowerCase() !== 'minimax-m3') {
+    if (mode === 'auto') return;
     throw new Error('MiniMax 显式 thinkingMode 仅适用于 MiniMax-M3；M2.x 始终思考');
   }
   body.thinking = { type: mode === 'disabled' ? 'disabled' : 'adaptive' };

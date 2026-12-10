@@ -1,0 +1,89 @@
+.workspace-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+}
+
+/* Capture plain labels separately. Capturing a container around glass would
+   isolate its descendants from the wallpaper even on frame zero. */
+:root:active-view-transition-type(workspace-switch):not(:active-view-transition-type(workspace-arrival))
+  [data-workspace-label] {
+  view-transition-name: match-element;
+  view-transition-class: workspace-label;
+}
+:root:active-view-transition-type(workspace-switch) .header__page-heading {
+  view-transition-name: workspace-heading;
+}
+:root:active-view-transition-type(workspace-arrival),
+:root:active-view-transition-type(workspace-arrival) .header__page-heading {
+  view-transition-name: none;
+}
+:root:active-view-transition-type(workspace-switch)::view-transition {
+  pointer-events: none;
+}
+:root:active-view-transition-type(workspace-switch)::view-transition-group(*) {
+  animation: none;
+}
+/* The already-composited wallpaper, glass and borders dissolve in place. */
+:root:active-view-transition-type(workspace-switch)::view-transition-old(root) {
+  clip-path: inset(var(--workspace-clip-top) 0 0 var(--workspace-clip-left));
+  mix-blend-mode: normal;
+  /* Let the incoming content become visible while it is still moving. */
+  animation: workspace-frame-out 360ms cubic-bezier(.22, .55, .36, 1) both;
+}
+:root:active-view-transition-type(workspace-switch)::view-transition-old(*.workspace-label) {
+  mix-blend-mode: normal;
+  animation: workspace-dissolve-out var(--motion-workspace-out) var(--ease-workspace-out) both;
+}
+:root:active-view-transition-type(workspace-switch)::view-transition-old(workspace-heading) {
+  mix-blend-mode: normal;
+  animation: workspace-heading-out var(--motion-workspace-out) var(--ease-workspace-out) both;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Animate column contents directly so the rail and the wallpaper stay fixed.
+     A page without a secondary rail moves as one foreground. */
+  :where(.page-panel--dissolve:not(:has(.glass-secondary-rail)),
+    .page-panel--dissolve .glass-secondary-rail > *,
+    :is(.page-panel--dissolve, .page-panel--dissolve *):has(.glass-secondary-rail) > :not(.glass-secondary-rail, :has(.glass-secondary-rail))) {
+    animation: workspace-dissolve-in var(--motion-workspace-in) var(--ease-emphasized) backwards;
+  }
+  .main-content:has(.page-panel--dissolve) .header__page-heading {
+    animation: workspace-heading-in var(--motion-workspace-in) var(--ease-emphasized) backwards;
+  }
+  .main-content:has(.page-panel--dissolve) :is(.header__title, .header__subtitle) {
+    animation: workspace-heading-shadow-in 230ms ease-in;
+  }
+}
+@keyframes workspace-dissolve-in {
+  from { translate: 0 16px; }
+  to   { translate: none; }
+}
+@keyframes workspace-heading-in {
+  from { translate: 0 16px; opacity: 0; filter: blur(2px); }
+  to   { translate: none; opacity: 1; filter: none; }
+}
+@keyframes workspace-heading-shadow-in {
+  from { text-shadow: none; }
+}
+@keyframes workspace-heading-out {
+  from { transform: translateY(0); opacity: 1; filter: blur(0); }
+  40%  { opacity: .1; }
+  to   { transform: translateY(calc(-1 * var(--motion-workspace-lift))); opacity: 0; filter: blur(2px); }
+}
+@keyframes workspace-frame-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes workspace-dissolve-out {
+  from { opacity: 1; filter: blur(0); transform: translateY(0); }
+  40%  { opacity: .1; }
+  to   { opacity: 0; filter: blur(2px); transform: translateY(calc(-1 * var(--motion-workspace-lift))); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:active-view-transition-type(workspace-switch)::view-transition-old(*) {
+    animation: none;
+    visibility: hidden;
+  }
+}

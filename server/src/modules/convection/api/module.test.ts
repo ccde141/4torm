@@ -106,7 +106,7 @@ test('对流不公开可绕过目的级轮次服务的开始与完成命令', ()
   });
   assert.deepEqual(module.manifest.methods.map(method => method.id), [
     'listSessions', 'readSession',
-    'abortRound', 'createSession', 'renameSession', 'joinSession', 'leaveSession',
+    'abortRound', 'createSession', 'renameSession', 'updateTopic', 'joinSession', 'leaveSession',
     'reorderSession', 'setChair', 'deleteSession', 'editMessage', 'deleteMessage',
     'resetContext',
     'compactContext',
@@ -122,8 +122,8 @@ test('对流会话配置写入只通过中心声明的方法进入应用服务',
       calls.push(`join:${sessionId}:${agentId}`);
       return ['agent-a', agentId];
     },
-    editMessage: async (sessionId, index, content) => {
-      calls.push(`edit:${sessionId}:${index}:${content}`);
+    editMessage: async (sessionId, messageId, content) => {
+      calls.push(`edit:${sessionId}:${messageId}:${content}`);
     },
     resetContext: async (sessionId, mode) => {
       calls.push(`reset:${sessionId}:${mode}`);
@@ -141,13 +141,15 @@ test('对流会话配置写入只通过中心声明的方法进入应用服务',
     participantAgentIds: ['agent-a', 'agent-b'],
   });
   assert.deepEqual(await router.invoke({ feature: 'convection', method: 'editMessage',
-    input: { sessionId: 'conv-1', index: 2, content: '修订' } }, ctx), { ok: true });
+    input: { sessionId: 'conv-1', messageId: 'message-2', content: '修订' } }, ctx), { ok: true });
+  await assert.rejects(router.invoke({ feature: 'convection', method: 'editMessage',
+    input: { sessionId: 'conv-1', index: 2, content: '修订' } }, ctx), /对流会话参数无效/);
   assert.deepEqual(await router.invoke({ feature: 'convection', method: 'resetContext',
     input: { sessionId: 'conv-1', mode: 'clean' } }, {
     ...ctx, permissions: new Set(['administer']),
   }), { ok: true, mode: 'clean', archived: '001.json', summaryFailed: false });
   assert.deepEqual(calls, [
-    'rename:conv-1:新标题', 'join:conv-1:agent-b', 'edit:conv-1:2:修订',
+    'rename:conv-1:新标题', 'join:conv-1:agent-b', 'edit:conv-1:message-2:修订',
     'reset:conv-1:clean',
   ]);
 });
@@ -243,7 +245,11 @@ test('对流轮次终态通过中心等待口唤醒同一 runId', async t => {
     chairAgentId: 'chair-a', participantAgentIds: ['agent-a'],
   });
   let release!: () => void;
-  feature.executor.speak = async () => new Promise<void>(resolve => { release = resolve; });
+  feature.executor.speak = async session => {
+    await new Promise<void>(resolve => { release = resolve; });
+    session.runPlan!.steps[0].state = 'completed';
+    session.runPlan!.currentStepIndex = 1;
+  };
   const run = await feature.discussionRounds.start({
     sessionId: session.id, round: 'public', message: '开始',
   });

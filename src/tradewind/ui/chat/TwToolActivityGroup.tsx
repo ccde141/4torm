@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from '../../../i18n/LocaleContext';
+import type { NodeWorkItem } from './node-turn-display';
+import { StreamGlyph } from '../../../components/common/StreamGlyph';
 
-type Activity = {
-  tool?: string;
-  status?: string;
-};
-
-export default function TwToolActivityGroup<T extends Activity>({ items, renderItem }: {
-  items: T[];
-  renderItem: (item: T, index: number) => ReactNode;
+export default function TwToolActivityGroup({ items, renderItem, part }: {
+  items: NodeWorkItem[];
+  renderItem: (item: NodeWorkItem, index: number) => ReactNode;
+  part: string;
 }) {
   const { t } = useLocale();
-  const running = items.some(item => item.status === 'running' || item.status === 'pending');
-  const failed = items.some(item => item.status === 'error');
+  const tools = items.flatMap(item => item.kind === 'tool' ? [item.step] : []);
+  const active = tools.findLast(step => step.status === 'running' || step.status === 'pending');
+  const running = !!active;
+  const failed = tools.some(step => step.status === 'error');
   const [open, setOpen] = useState(running);
   const wasRunning = useRef(running);
   useEffect(() => {
@@ -24,11 +24,12 @@ export default function TwToolActivityGroup<T extends Activity>({ items, renderI
     : failed ? t('tradewind.chat.tools.partialFailure') : t('tradewind.chat.tools.completed');
 
   return (
-    <details className="tw-tool-activity" open={open}
+    <details className="tw-tool-activity" open={open} data-tw-stream-part={part}
       onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="tw-tool-activity__summary">
         <span className="tw-tool-activity__arrow">›</span>
-        <span>{t('tradewind.chat.tools.activity', { count: items.length })}</span>
+        {active && <StreamGlyph kind="tool" tool={active.tool} />}
+        <span>{t('tradewind.chat.tools.activity', { count: tools.length })}</span>
         <span className="tw-tool-activity__state">{state}</span>
       </summary>
       <div className="tw-tool-activity__body">{items.map(renderItem)}</div>

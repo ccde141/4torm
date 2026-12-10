@@ -1,12 +1,16 @@
 import type { ContextMessage, ProviderReasoningEnvelope } from '../types.js';
+import { imageIdentity } from '../model-request/image-identity.js';
 import type { ToolDef } from '../tool-defs-loader.js';
 import { providerRequestHeaders } from '../../../model-runtime/providers/runtime-fetch.js';
+import { providerHost } from '../../../model-runtime/providers/host.js';
+import { mergeCustomRequestParameters } from '../../../model-runtime/providers/custom-request-parameters.js';
 import { mapAnthropicTools } from './anthropic-tools.js';
 import { placeFrameworkReferences } from '../model-request/reference-placement.js';
 import { normalizeSystemMessages } from '../system-messages.js';
 import { parseAnthropicUsage } from './anthropic-usage.js';
 import { providerHttpError } from '../provider-request-error.js';
 import { frameworkError } from '../framework-error.js';
+import { translateReasoningHistory } from '../../../model-runtime/providers/reasoning-history.js';
 import {
   completeHistoricalToolNameMap,
   downgradeIncompleteNativeToolHistory,
@@ -15,9 +19,11 @@ import {
 } from '../model-request/tool-history.js';
 
 interface AnthropicRequestInput {
+  modelHistoryState?: import('../../../model-runtime/contracts/reasoning-state.js').ModelHistoryState;
   baseUrl: string;
   apiKey?: string;
   customHeaders?: Record<string, string>;
+  customRequestParameters?: unknown;
   model: string;
   messages: ContextMessage[];
   tools?: ToolDef[];
@@ -25,6 +31,7 @@ interface AnthropicRequestInput {
   stream: boolean;
   maxTokens: number;
   temperature?: number;
+  preferBody?: boolean;
 }
 
 interface AnthropicRequest {
@@ -35,6 +42,9 @@ interface AnthropicRequest {
 }
 
 type ContentBlock = Record<string, unknown>;
+const ADAPTIVE_OPT_IN_MODELS = new Set([
+  'claude-opus-4-6', 'claude-opus-4-7', 'claude-opus-4-8', 'claude-sonnet-4-6',
+]);
 
 export interface AnthropicResult {
   content: string;
@@ -59,7 +69,7 @@ export function buildAnthropicRequest(input: AnthropicRequestInput): AnthropicRe
   const safeHistory = nativeHistory
     ? downgradeIncompleteNativeToolHistory(history, historyNames)
     : history;
-  const { system, messages } = mapMessages(safeHistory, historyNames);
+  const { system, messages } = mapMessages(translateReasoningHistory(safeHistory, input.modelHistoryState), historyNames);
   const headers = Object.fromEntries(providerRequestHeaders(input, 'anthropic-messages',
     { 'Content-Type': 'application/json' }));
 
@@ -70,10 +80,30 @@ export function buildAnthropicRequest(input: AnthropicRequestInput): AnthropicRe
     stream: input.stream,
   };
   if (system) body.system = system;
-  if (input.temperature !== undefined) body.temperature = input.temperature;
   if (tools.length) body.tools = tools;
 
-  return { url: messagesUrl(input.baseUrl), headers, body, nameMap };
+  const configuredBody = mergeCustomRequestParameters(body, input.customRequestParameters);
+  applyGenerationDefaults(configuredBody, input, headers['anthropic-version'] ?? '');
+  return { url: messagesUrl(input.baseUrl), headers, body: configuredBody, nameMap };
+}
+
+function applyGenerationDefaults(body: Record<string, unknown>, input: AnthropicRequestInput, version: string): void {
+  const adaptive = ADAPTIVE_OPT_IN_MODELS.has(input.model)
+    && /^https:\/\//i.test(input.baseUrl) && providerHost(input.baseUrl) === 'api.anthropic.com';
+  const fixedSampling = version >= '2026-10-21' || input.model === 'claude-opus-4-7' || input.model === 'claude-opus-4-8';
+  const topP = body.top_p;
+  const compatibleTopP = !Object.hasOwn(body, 'top_p') || (version < '2026-10-21'
+    && (fixedSampling ? topP === 0.99 : typeof topP === 'number' && topP >= 0.95 && topP <= 1));
+  if (adaptive && !input.preferBody && !Object.hasOwn(body, 'thinking')
+    && !Object.hasOwn(body, 'temperature') && !Object.hasOwn(body, 'top_k') && compatibleTopP) {
+    body.thinking = { type: 'adaptive', display: 'summarized' };
+  }
+  const mode = isContentBlock(body.thinking) ? body.thinking.type : undefined;
+  const allowDefaultSampling = !adaptive || (!fixedSampling && mode !== 'adaptive' && mode !== 'enabled');
+  if (allowDefaultSampling && input.temperature !== undefined && !Object.hasOwn(body, 'temperature')
+    && (!adaptive || !Object.hasOwn(body, 'top_p'))) {
+    body.temperature = input.temperature;
+  }
 }
 
 function messagesUrl(baseUrl: string): string {
@@ -134,10 +164,10 @@ function mapMessage(
 }
 
 function imageBlocks(message: ContextMessage): ContentBlock[] {
-  return (message.images ?? []).map(image => ({ type: 'image', source: {
+  return (message.images ?? []).flatMap(image => [{ type: 'text', text: imageIdentity(image) }, { type: 'image', source: {
     type: 'base64', media_type: image.mimeType,
     data: image.dataUrl.slice(image.dataUrl.indexOf(',') + 1),
-  } }));
+  } }] );
 }
 
 function parseToolInput(name: string, value: string): Record<string, unknown> {

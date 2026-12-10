@@ -36,7 +36,7 @@ async function fixture(t: test.TestContext, doneArgs?: unknown) {
   const events: NativeSubAgentEvent[] = [];
   const params: NativeSubAgentParams = {
     agent: { id: 'agent', name: 'agent', model: 'local:fixture', rolePrompt: '', temperature: 0,
-      tools: [], skills: [], workspace: '', sandboxLevel: 'project', toolMode: 'selected' },
+      promptProfile: 'balanced', tools: [], skills: [], workspace: '', sandboxLevel: 'project', toolMode: 'selected' },
     model: 'local:fixture', tools: [{ name: 'done', description: 'Finish', parameters: {
       type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'],
     } }], systemPrompt: '', task: 'test', context: '', dataDir, sandboxSection: '', escalationNote: '',

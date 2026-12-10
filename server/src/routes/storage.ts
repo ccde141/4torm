@@ -21,6 +21,9 @@ const MIME_MAP: Record<string, string> = {
   '.bmp': 'image/bmp',
   '.avif': 'image/avif',
 };
+const DELEGATION_ROOTS = ['delegation', 'runtime/delegations', 'collaboration/receipts'];
+const DELEGATION_OWNERSHIP_ERROR = '功能区委托及回执只能通过框架委托接口访问';
+type StorageMode = 'read' | 'file-write' | 'mkdir' | 'delete';
 
 function mimeFromExt(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -76,7 +79,7 @@ export async function storageRoutes(app: FastifyInstance): Promise<void> {
   // PUT /api/storage/write?path=xxx
   app.put('/write', async (req, reply) => {
     const filePath = (req.query as any).path || '';
-    const target = await storageTarget(dataDir, filePath);
+    const target = await storageTarget(dataDir, filePath, 'file-write');
     const ownership = target.error;
     if (ownership) return reply.status(403).send({ error: ownership });
     const resolved = target.resolved;
@@ -95,7 +98,7 @@ export async function storageRoutes(app: FastifyInstance): Promise<void> {
   // PUT /api/storage/upload?path=xxx (base64 binary)
   app.put('/upload', async (req, reply) => {
     const filePath = (req.query as any).path || '';
-    const target = await storageTarget(dataDir, filePath);
+    const target = await storageTarget(dataDir, filePath, 'file-write');
     const ownership = target.error;
     if (ownership) return reply.status(403).send({ error: ownership });
     const resolved = target.resolved;
@@ -111,7 +114,7 @@ export async function storageRoutes(app: FastifyInstance): Promise<void> {
   // DELETE /api/storage/delete?path=xxx
   app.delete('/delete', async (req, reply) => {
     const filePath = (req.query as any).path || '';
-    const target = await storageTarget(dataDir, filePath, true);
+    const target = await storageTarget(dataDir, filePath, 'delete');
     const ownership = target.error;
     if (ownership) return reply.status(403).send({ error: ownership });
     try {
@@ -126,7 +129,7 @@ export async function storageRoutes(app: FastifyInstance): Promise<void> {
   // POST /api/storage/mkdir?path=xxx
   app.post('/mkdir', async (req, reply) => {
     const filePath = (req.query as any).path || '';
-    const target = await storageTarget(dataDir, filePath);
+    const target = await storageTarget(dataDir, filePath, 'mkdir');
     const ownership = target.error;
     if (ownership) return reply.status(403).send({ error: ownership });
     const resolved = target.resolved;
@@ -135,7 +138,7 @@ export async function storageRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
-async function storageTarget(dataDir: string, filePath: string, deleting = false) {
+async function storageTarget(dataDir: string, filePath: string, mode: StorageMode = 'read') {
   const lexical = resolveSafePath(dataDir, filePath);
   const [base, resolved] = await Promise.all([canonicalPath(dataDir), canonicalPath(lexical)]);
   const actual = path.relative(base, resolved);
@@ -143,29 +146,60 @@ async function storageTarget(dataDir: string, filePath: string, deleting = false
     return { resolved, relative: actual, error: '路径越界' };
   }
   const requested = path.relative(path.resolve(dataDir), lexical);
-  const names = [requested, actual].map(value => value.replaceAll('\\', '/').toLowerCase() || '.');
-  return { resolved, relative: names[1]!, error: names.map(value => ownershipError(value, deleting)).find(Boolean) };
+  const names = [requested, actual].map(ownershipPath);
+  const relative = names[1]!;
+  const error = names.map(value => ownershipError(value, mode)).find(Boolean);
+  if (error) return { resolved, relative, error };
+  const roots = await Promise.all(DELEGATION_ROOTS.map(root => canonicalPath(path.join(dataDir, root))));
+  const protectedRoots = roots.map(root => ownershipPath(path.relative(base, root)));
+  return { resolved, relative,
+    error: isDelegationOwnedPath(relative, mode, protectedRoots) ? DELEGATION_OWNERSHIP_ERROR : undefined };
 }
 
-async function canonicalPath(target: string): Promise<string> {
+function ownershipPath(value: string): string {
+  return value.replaceAll('\\', '/').toLowerCase() || '.';
+}
+
+async function canonicalPath(target: string, links = 0): Promise<string> {
   try { return await fs.realpath(target); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const entry = await fs.lstat(target).catch((status: NodeJS.ErrnoException) => {
+      if (status.code !== 'ENOENT') throw status;
+    });
+    if (entry?.isSymbolicLink()) {
+      if (links >= 20) throw error;
+      const link = await fs.readlink(target);
+      return canonicalPath(path.resolve(path.dirname(target), link), links + 1);
+    }
     const parent = path.dirname(target);
     if (parent === target) throw error;
-    return path.join(await canonicalPath(parent), path.basename(target));
+    return path.join(await canonicalPath(parent, links), path.basename(target));
   }
 }
 
-function ownershipError(normalized: string, deleting: boolean): string | undefined {
+function ownershipError(normalized: string, mode: StorageMode): string | undefined {
   if (normalized === 'providers.json' || normalized === '.') return '模型配置只能通过模型设置接口访问';
   if (isMonsoonOwnedPath(normalized)) return '季风数据只能通过会话接口访问';
   if (isAgentOwnedPath(normalized)) return 'Agent 数据只能通过 Agent 实体接口访问';
-  if (deleting && (/^agents(?:\/[^/]+)?$/.test(normalized)
+  if (isDelegationOwnedPath(normalized, mode)) return DELEGATION_OWNERSHIP_ERROR;
+  if (mode === 'delete' && (/^agents(?:\/[^/]+)?$/.test(normalized)
     || /^agents\/[^/]+\/(?:sessions|\.workspace)$/.test(normalized))) {
     return '该目录包含 Agent 或季风数据，请通过对应管理接口删除';
   }
   return undefined;
+}
+
+function isDelegationOwnedPath(normalized: string, mode: StorageMode, roots = DELEGATION_ROOTS): boolean {
+  const target = normalizeWindowsName(normalized);
+  const replacesSubtree = mode === 'file-write' || mode === 'delete';
+  return roots.map(normalizeWindowsName).some(root => root === '.' || target === root || target.startsWith(`${root}/`)
+    || (replacesSubtree && root.startsWith(`${target}/`)));
+}
+
+function normalizeWindowsName(name: string): string {
+  return process.platform === 'win32'
+    ? name.split('/').map(part => part.split(':', 1)[0]!.replace(/[ .]+$/, '')).join('/') : name;
 }
 
 function isMonsoonOwnedPath(normalized: string): boolean {

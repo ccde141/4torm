@@ -84,21 +84,29 @@ test('等待可以中止或被新输入打断，不消费回报也不停止成�
   } finally { release(); await runtime.wait(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('回报持久化失败时收尾真实失败，不自动重跑工作', async () => {
+test('回执写入异常只通知一次，恢复后补交原回执并可再次派工', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'team-handoff-io-'));
   try {
     const store = new TeamStore(dir, { agentId: 'a', sessionId: 's' });
     const policy = { tools: [], skills: [], sandboxLevel: 'project' as const };
     const member = await store.create({ name: 'm', mission: 'm', rolePrompt: '', taskContext: '', constraints: '', permissions: policy }, policy);
+    const finish = store.finish.bind(store);
     store.finish = async () => { throw new Error('fixture disk failure'); };
     let calls = 0;
     const runtime = new TeamRuntime(store, async () => { calls++; return 'side effect already happened'; });
     await runtime.dispatch(member.id, 'task', policy, 'one');
     await assert.rejects(runtime.wait(), /fixture disk failure/);
-    await assert.rejects(createTeamHandoff(runtime).beforeFinish(), /fixture disk failure/);
+    const handoff = createTeamHandoff(runtime);
+    assert.match((await handoff.beforeFinish()).join(''), /fixture disk failure/);
+    assert.deepEqual(await handoff.beforeFinish(), []);
     assert.equal(calls, 1);
     assert.equal((await store.read()).reports.length, 0);
+    store.finish = finish;
     await runtime.dispatch(member.id, 'task', policy, 'one');
     assert.equal(calls, 1);
+    await runtime.dispatch(member.id, 'next task', policy, 'two');
+    await runtime.wait();
+    assert.equal(calls, 2);
+    assert.deepEqual((await store.read()).reports.map(item => item.requestId), ['one', 'two']);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

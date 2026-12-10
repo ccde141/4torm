@@ -122,11 +122,15 @@ test('结算、计划修改和暂停共用文件事务，旧执行快照不会�
   const entered = deferred();
   const release = deferred();
   let held = false;
-  const read = settlement.read.bind(settlement);
-  t.mock.method(settlement, 'read', async () => {
-    const snapshot = await read();
-    if (!held) { held = true; entered.resolve(); await release.promise; }
-    return snapshot;
+  const read = fs.readFile.bind(fs);
+  t.mock.method(fs, 'readFile', async (...args: Parameters<typeof fs.readFile>) => {
+    const contents = await read(...args);
+    if (!held && args[0] === tideTasksFile(dataDir)) {
+      held = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return contents;
   });
   const finishing = settlement.mutate(original.id, current => ({ ...current,
     lastRun: '2026-10-21T00:00:00.000Z', nextRun: '2026-10-23T00:00:00.000Z' }));

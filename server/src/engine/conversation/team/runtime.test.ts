@@ -5,6 +5,38 @@ import os from 'node:os';
 import path from 'node:path';
 import { TeamRuntime } from './runtime.js';
 import { TeamStore } from './store.js';
+import { createTeamHandoff } from './handoff.js';
+
+test('lost progress is reported with the real outcome and later tasks start independently', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'team-progress-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new TeamStore(root, { agentId: 'a', sessionId: 's' });
+  const policy = { tools: [], skills: [], sandboxLevel: 'project' as const };
+  const member = await store.create({ name: 'm', mission: 'm', rolePrompt: '', taskContext: '', constraints: '', permissions: policy }, policy);
+  const activity = store.activity.bind(store);
+  let writes = 0, executions = 0;
+  t.mock.method(store, 'activity', async (...args: Parameters<typeof activity>) => {
+    if (++writes === 1) throw new Error('progress fixture failure');
+    return activity(...args);
+  });
+  const runtime = new TeamRuntime(store, async (_member, task, _checkpoint, _signal, control) => {
+    executions++;
+    control.observe({ type: 'tool-call', tool: 'work', args: {} });
+    control.observe({ type: 'tool-result', tool: 'work', ok: true, result: 'done' });
+    if (task === 'first') throw new Error('executor fixture failure');
+    return 'done';
+  });
+  await runtime.dispatch(member.id, 'first', policy);
+  await runtime.wait();
+  const notice = (await createTeamHandoff(runtime).notifications()).join('');
+  assert.match(notice, /executor fixture failure/);
+  assert.match(notice, /progress fixture failure/);
+  await runtime.dispatch(member.id, 'second', policy);
+  await runtime.wait();
+  assert.deepEqual((await store.read()).reports.map(report => report.outcome), ['failed', 'completed']);
+  assert.equal(executions, 2);
+  assert.equal(writes, 4);
+});
 
 test('member compaction uses existing run phases without publishing new human-facing activity', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'team-compaction-phase-'));
@@ -62,6 +94,27 @@ test('dispatch returns before execution finishes, preserves history and records 
   assert.equal((await store.read()).reports[1].outcome, 'failed');
   assert.match((await store.read()).reports[1].content, /Provider rejected/);
   assert.equal(calls, 2);
+});
+
+test('a lost receipt confirmation retries only the same report across concurrent waits', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'team-report-retry-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new TeamStore(root, { agentId: 'a', sessionId: 's' });
+  const policy = { tools: [], skills: [], sandboxLevel: 'project' as const };
+  const finish = store.finish.bind(store);
+  let writes = 0, executions = 0;
+  t.mock.method(store, 'finish', async (...args: Parameters<typeof finish>) => {
+    const result = await finish(...args);
+    if (++writes === 1) throw new Error('receipt confirmation lost');
+    return result;
+  });
+  const runtime = new TeamRuntime(store, async () => { executions++; return 'done'; });
+  await runtime.startNew({ name: 'm', mission: 'm', rolePrompt: '', taskContext: '', constraints: '', permissions: policy },
+    'work', policy, 'one');
+  await Promise.all([runtime.wait(), runtime.wait()]);
+  assert.equal((await store.read()).reports.length, 1);
+  assert.equal(writes, 2);
+  assert.equal(executions, 1);
 });
 
 test('explicit stop cancels members and does not mark cancellation completed', async t => {

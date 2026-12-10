@@ -10,6 +10,11 @@ const MAX_IMAGES = 4;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 
+function isToolImageName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 255
+    && !/[\\/]/.test(value) && !value.includes('\0');
+}
+
 /** Parse durable references only. Image bytes never belong in a context record. */
 export function readToolImageRefs(value: unknown): ToolImageRef[] {
   if (value === undefined) return [];
@@ -18,8 +23,7 @@ export function readToolImageRefs(value: unknown): ToolImageRef[] {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('工具图片引用无效');
     const ref = item as Record<string, unknown>;
     if (Object.keys(ref).some(key => !['id', 'name', 'mimeType', 'size'].includes(key))
-      || typeof ref.id !== 'string' || !UUID.test(ref.id) || typeof ref.name !== 'string'
-      || !ref.name || ref.name.length > 255 || /[\\/]/.test(ref.name) || ref.name.includes('\0')
+      || typeof ref.id !== 'string' || !UUID.test(ref.id) || !isToolImageName(ref.name)
       || typeof ref.mimeType !== 'string' || !Object.hasOwn(IMAGE_TYPES, ref.mimeType)
       || !Number.isSafeInteger(ref.size) || Number(ref.size) < 1 || Number(ref.size) > MAX_IMAGE_BYTES) {
       throw new Error('工具图片引用字段无效');
@@ -58,7 +62,9 @@ export async function persistToolOutcome(
         await fs.writeFile(temporary, data, { flag: 'wx' });
         await fs.rename(temporary, file);
       } catch (error) { await fs.rm(temporary, { force: true }).catch(() => {}); throw error; }
-      toolImages.push({ id, name: `${source === 'MCP' ? 'mcp' : 'tool'}-image-${index + 1}.${extension}`,
+      const name = isToolImageName(image.name) && image.name !== '.' && image.name !== '..' ? image.name
+        : `${source === 'MCP' ? 'mcp' : 'tool'}-image-${index + 1}.${extension}`;
+      toolImages.push({ id, name,
         mimeType: image.mimeType, size: data.length });
     } catch (error) {
       notices.push(`${label}第 ${index + 1} 张图片未保存：${saveFailure(error)}。`);

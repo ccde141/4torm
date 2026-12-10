@@ -10,7 +10,7 @@
 
 新建 Agent 时，框架内置工具默认处于选中状态，自定义工具和 MCP 工具需要手动选择；技能附带的工具会随技能自动加入，不需要在全局工具列表中重复选择。
 
-工具旁的危险标记表示它具备写入、删除或命令执行等能力，主要用于能力识别和气旋 `plan` 模式的只读限制，不代表每次调用前都会再次请求确认。
+工具旁的危险标记表示它具备写入、删除或命令执行等能力。气旋 `plan` 群聊会从发言工具列表中移除带此标记的工具，联络等协作操作仍按各自的权限开放。此标记不代表每次调用前都会再次请求确认。
 
 ## 工具目录
 
@@ -18,10 +18,13 @@
 
 框架协作能力按功能区分组，基础工具单独列出；展开后可以查看用途和参数定义。框架工具定义为只读，为 Agent 启用或关闭工具，请到控制台中打开该 Agent 的「工具」配置。
 
+![工具目录与分组管理界面](/images/extend/tools.webp)
+
 ## 内置工具
 
 | 工具 | 用途 |
 |------|------|
+| `read_image` | 读取本地图片文件供支持视觉的模型查看 |
 | `read_file` | 读取文件内容 |
 | `write_file` | 创建或覆盖文件 |
 | `edit_file` | 精确替换文件中的内容 |
@@ -33,13 +36,13 @@
 | `webfetch_advanced` | 使用浏览器获取动态网页内容 |
 | `use_skill` | 按需加载已经启用的技能说明 |
 
-`ask`、任务板、季风工作队以及特定功能区中的 `delegate` 等系统能力不属于全局工具，不会出现在工具目录中。
+`webfetch` 通过 HTTP 读取静态页面或 API。动态渲染用 `webfetch_advanced`，它需要后端的 Playwright Chromium。通过源码运行时，可在仓库根目录用 `npx playwright install chromium` 单独安装。
 
-框架内置工具定义固定在 `server/src/tools/framework/catalog.json`，由服务端维护并在工具目录中显示为只读。用户注册表不能用同名定义覆盖它们。
+`ask`、任务板、季风 Agent 团队以及气旋、信风中的内部子任务委托等系统能力不属于全局工具，不会出现在工具目录中。
+
+内置工具定义由系统维护并在工具目录中显示为只读，自定义工具不能用同名定义覆盖它们。
 
 ## 创建和管理工具
-
-![按功能区分组的框架工具与自定义工具区域](/images/extend/tool-registry-current.png)
 
 在「自定义工具」区域点击「添加自定义工具」，填写工具名称、用途、参数格式、危险标记和执行方式后，点击「注册工具」。已有自定义工具可以编辑或删除。
 
@@ -221,7 +224,7 @@ const file = resolvePath(args.filePath, ctx, { write: true })
 
 技能可以通过自己的 `tools.json` 和 `executors/` 提供专用工具。启用技能后，这些工具会自动加入 Agent 的工具列表。
 
-技能工具会优先从该技能目录下的 `executors/` 加载执行器；找不到时再回退到全局执行器目录。全局工具和不同技能之间应避免使用相同名称。
+技能工具只从该技能目录下的 `executors/` 加载执行器，不会回退到全局执行器目录。全局工具和不同技能之间应避免使用相同名称。
 
 完整结构见[技能 · 使用与制作](./skills)。
 
@@ -235,12 +238,9 @@ MCP 工具名称使用 `mcp:服务名:工具名` 的形式，以免与本地工�
 
 ## 存储与接口
 
-本地工具使用以下目录：
+本机自定义工具与执行器位于以下目录：
 
 ```text
-server/src/tools/framework/
-  catalog.json              # 框架工具，只读
-
 data/tools/
   registry.json             # 本机自定义工具，运行时生成
   registry.template.json    # 空白副本模板
@@ -252,17 +252,8 @@ data/tools/
 
 | 方法 | 路径 | 用途 |
 |------|------|------|
-| `GET` | `/api/tools/catalog` | 读取框架工具和自定义工具合并目录 |
-| `PUT` | `/api/tools/custom` | 保存自定义工具；拒绝覆盖框架工具 |
+| `GET` | `/api/tools/catalog` | 读取内置工具和自定义工具合并目录 |
+| `PUT` | `/api/tools/custom` | 保存自定义工具；拒绝覆盖内置工具 |
 | `POST` | `/api/tools/exec` | 执行本地工具 |
 
 任务板与执行视窗通过独立的执行观察接口读取状态并进行接管、刷新、关闭或终止，不属于工具注册接口。
-
-工具装配和执行的主要代码位于：
-
-- `server/src/tools/framework/catalog.json`
-- `server/src/tools/custom-registry.ts`
-- `src/store/tools.ts`
-- `server/src/engine/shared/tool-defs-loader.ts`
-- `server/src/services/tool-executor.ts`
-- `server/src/routes/tools.ts`

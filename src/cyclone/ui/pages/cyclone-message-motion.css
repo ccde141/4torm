@@ -1,0 +1,2 @@
+/* One owner for the transcript entrance, including nested tool cards which use the chat base class. */
+.chat__message[data-cyclone-message], [data-cyclone-message] .chat__message { animation: none; }

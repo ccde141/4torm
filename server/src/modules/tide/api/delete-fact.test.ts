@@ -8,11 +8,13 @@ import { AgentCollaborationGateway } from '../../../engine/collaboration/agent-g
 import type { CollaborationContext } from '../../../engine/collaboration/contracts.js';
 import { CollaborationRouter } from '../../../engine/collaboration/router.js';
 import { FrameworkError } from '../../../engine/shared/framework-error.js';
-import { tideRuntimeDir } from '../../../services/data-paths.js';
+import { tideRuntimeDir, tideTasksFile } from '../../../services/data-paths.js';
+import { recoverStartupState, StartupRecoveryDiagnostics } from '../../../services/startup-recovery.js';
 import { TideTaskService } from '../application/task-service.js';
 import { FileTideRunRepository } from '../infrastructure/run-repository.js';
 import { FileTideRunStateRepository } from '../infrastructure/run-state-repository.js';
 import { FileTideTaskRepository } from '../infrastructure/task-repository.js';
+import { tideTaskSessionDir } from '../sessions/session-paths.js';
 import { createTideFeature } from './factory.js';
 
 const context: CollaborationContext = {
@@ -79,7 +81,9 @@ test('旧版残留运行事实不让已删任务重新出现在索引或检查�
   await feature.runStates.finish(task.id, run.runId, 'failed', {
     code: 'TIDE_RUN_FAILED', message: '测试失败',
   });
-  await new FileTideTaskRepository(dataDir).remove(task.id);
+  const repository = new FileTideTaskRepository(dataDir);
+  await repository.beginDeletion(task.id);
+  await repository.finishDeletion(task.id);
   const router = new CollaborationRouter([feature.module]);
   assert.equal((await feature.runStates.getRun(task.id, run.runId))?.status, 'failed');
   assert.deepEqual((await router.listOperationRecords('tide', {}, context)).items, []);
@@ -91,21 +95,69 @@ test('旧版残留运行事实不让已删任务重新出现在索引或检查�
   }, {}, context), isCode('RECORD_NOT_FOUND'));
 });
 
-test('运行事实清理失败会报告失败并保留任务供再次删除', async t => {
+test('删除中途失败后任务保持不可调度，重启补扫完成清理', async t => {
   const dataDir = await tempDataDir(t);
   const feature = createTideFeature({ dataDir });
   const task = await feature.tasks.create(taskInput('清理失败'));
+  const sessionDir = tideTaskSessionDir(dataDir, task.agentId, task.id, task.name);
+  await fs.mkdir(sessionDir, { recursive: true });
+  await fs.writeFile(path.join(sessionDir, 'session-main.json'), '{}');
   const run = await feature.runStates.create(task.id, 'manual', 'main');
   await feature.runStates.finish(task.id, run.runId, 'failed');
+  const runs = new FileTideRunRepository(dataDir);
+  await runs.save(record(task.id, run.runId, run.createdAt));
   class FailingRunStates extends FileTideRunStateRepository {
     override async removeTask(): Promise<void> { throw new Error('simulated delete failure'); }
   }
-  const service = new TideTaskService(dataDir, new FileTideTaskRepository(dataDir),
-    new FileTideRunRepository(dataDir), new FailingRunStates(dataDir), feature.scheduler);
+  const repository = new FileTideTaskRepository(dataDir);
+  const service = new TideTaskService(dataDir, repository, runs, new FailingRunStates(dataDir), feature.scheduler);
 
   await assert.rejects(service.remove(task.id), /simulated delete failure/);
-  assert.equal((await feature.tasks.detail(task.id)).task.id, task.id);
+  const [stored] = JSON.parse(await fs.readFile(tideTasksFile(dataDir), 'utf8'));
+  assert.equal(stored.deleting, true);
+  assert.equal(stored.enabled, false);
+  assert.equal(stored.nextRun, undefined);
+  await assert.rejects(fs.stat(sessionDir), { code: 'ENOENT' });
+  assert.deepEqual(await feature.tasks.list(), []);
+  await assert.rejects(feature.tasks.detail(task.id), isCode('TIDE_TASK_NOT_FOUND'));
+  await assert.rejects(feature.tasks.setEnabled(task.id, true), isCode('TIDE_TASK_NOT_FOUND'));
+  await assert.rejects(feature.tasks.runNow(task.id), isCode('TIDE_TASK_NOT_FOUND'));
+  await assert.rejects(feature.scheduler.runScheduled(task.id), isCode('TIDE_TASK_NOT_FOUND'));
+  await assert.rejects(repository.upsert(task), isCode('TIDE_TASK_DELETING'));
+  const kept = await feature.tasks.create(taskInput('不影响其他任务'));
   assert.equal((await feature.runStates.getRun(task.id, run.runId))?.status, 'failed');
+
+  const legacyFile = path.join(tideRuntimeDir(dataDir),
+    `${createHash('sha256').update(task.id).digest('hex')}.json`);
+  await fs.writeFile(legacyFile, '旧运行文件损坏');
+  const restarted = createTideFeature({ dataDir });
+  const diagnostics = new StartupRecoveryDiagnostics();
+  await recoverStartupState(dataDir, {
+    recoverDeletions: () => restarted.tasks.recoverDeletions(),
+    recoverRuns: () => restarted.runStates.recoverCrashed(),
+  }, diagnostics);
+  assert.equal(diagnostics.health().status, 'ok');
+  await assert.rejects(fs.stat(legacyFile), { code: 'ENOENT' });
+  assert.deepEqual(await restarted.tasks.recoverDeletions(), []);
+  assert.deepEqual((await restarted.tasks.list()).map(item => item.id), [kept.id]);
+  assert.equal(await restarted.runStates.getRun(task.id, run.runId), null);
+  assert.equal(await runs.get(task.id, run.runId), null);
+  assert.deepEqual(JSON.parse(await fs.readFile(tideTasksFile(dataDir), 'utf8')), [kept]);
+});
+
+test('待删除记录的身份无效时保留墓碑，继续恢复后续任务', async t => {
+  const dataDir = await tempDataDir(t);
+  const feature = createTideFeature({ dataDir });
+  const damaged = await feature.tasks.create(taskInput('无效身份'));
+  const pending = await feature.tasks.create(taskInput('待清理'));
+  await fs.writeFile(tideTasksFile(dataDir), JSON.stringify([
+    { ...damaged, agentId: '../other', deleting: true, enabled: false },
+    { ...pending, deleting: true, enabled: false },
+  ]));
+  assert.deepEqual(await feature.tasks.recoverDeletions(),
+    [{ taskId: damaged.id, code: 'TIDE_TASK_INPUT_INVALID' }]);
+  assert.deepEqual(await new FileTideTaskRepository(dataDir).pendingDeletions(), [damaged.id]);
+  assert.deepEqual(await feature.tasks.list(), []);
 });
 
 function taskInput(name: string) {

@@ -23,11 +23,24 @@ test('图片原子保存为UUID引用，重读恢复相同像素且持久结果�
   assert.doesNotMatch(JSON.stringify(outcome), /dataUrl|base64|iVBOR/);
   const ref = outcome.toolImages![0];
   assert.match(ref.id, /^[0-9a-f-]{36}$/);
+  assert.equal(ref.name, 'mcp-image-1.png');
   assert.equal(ref.size, 8);
   assert.equal((await readToolImage(root, ref)).dataUrl, `data:image/png;base64,${PNG}`);
   const reloaded = await persistMcpToolOutcome(root, JSON.parse(JSON.stringify(outcome)));
   assert.deepEqual(reloaded, outcome);
   assert.equal((await fs.readdir(path.join(root, 'mcp', 'media'))).length, 1);
+});
+
+test('图片保留合法原文件名，带路径的名称回退且不参与存储定位', async t => {
+  const root = await fixture(t);
+  const outcome = await persistMcpToolOutcome(root, { result: '', ok: true, inlineImages: [
+    { ...image, name: '原图 01.jpg' }, { ...image, name: '..' },
+    { ...image, name: '../outside.png' }, { ...image, name: 'sub\\photo.png' },
+  ] });
+  const refs = outcome.toolImages!;
+  assert.deepEqual(refs.map(ref => ref.name), ['原图 01.jpg', 'mcp-image-2.png', 'mcp-image-3.png', 'mcp-image-4.png']);
+  assert.deepEqual((await fs.readdir(path.join(root, 'mcp', 'media'))).sort(), refs.map(ref => `${ref.id}.png`).sort());
+  assert.equal((await readToolImage(root, refs[0])).name, '原图 01.jpg');
 });
 
 test('图像数量、类型、编码与8MiB限制明确降级，文字和真实工具状态不丢失', async t => {

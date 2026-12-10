@@ -31,6 +31,14 @@ export interface VisualObservationDetail {
 
 export type ObservationFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+export class ObservationReadError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 const defaultFetch: ObservationFetch = (url, init) => backendFetch(url, init);
 
 export function observationOwnerQuery(owner: VisualObservationOwner): string {
@@ -56,7 +64,7 @@ export async function readVisualObservation(
   fetcher: ObservationFetch = defaultFetch,
 ): Promise<VisualObservationDetail> {
   const response = await fetcher(`${observationUrl(id)}?${observationOwnerQuery(owner)}`, { signal });
-  if (!response.ok) throw new Error(await responseError(response, 'Unable to read execution surface'));
+  if (!response.ok) throw new ObservationReadError(await responseError(response, 'Unable to read execution surface'), response.status);
   return (await response.json() as { item: VisualObservationDetail }).item;
 }
 

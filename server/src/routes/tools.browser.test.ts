@@ -75,10 +75,22 @@ test('the discovered browser tool reaches owned runtime actions and respects ski
       assert.equal(calls.at(-1)?.scope, scope);
     }
   }
+  const observation = { scope: 'conversation', ownerId: 'conversation-owner' };
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM9sAAAAASUVORK5CYII=';
+  const capture = t.mock.method(browserRuntime, 'captureScreenshot', async () => ({ result: 'revision: 2', frame: Buffer.from(png, 'base64') }));
+  const screenshot = await app.inject({ method: 'POST', url: '/api/tools/exec',
+    payload: { tool: browser.name, agentId: 'agent', args: { action: 'screenshot', revision: '1' }, observation } });
+  assert.equal(screenshot.statusCode, 200);
+  assert.equal(screenshot.json().result, 'revision: 2');
+  assert.equal(screenshot.json().toolImages?.[0].name, 'browser-screenshot.png');
+  assert.equal(screenshot.json().inlineImages, undefined);
+  assert.ok(!screenshot.body.includes(png));
+  assert.equal(capture.mock.callCount(), 1);
+
   await fs.writeFile(agents, JSON.stringify({ agent: { id: 'agent', config: { skills: [] } } }));
   const denied = await app.inject({ method: 'POST', url: '/api/tools/exec',
-    payload: { tool: browser.name, agentId: 'agent', args: { action: 'inspect' },
-      observation: { scope: 'conversation', ownerId: 'conversation-owner' } } });
+    payload: { tool: browser.name, agentId: 'agent', args: { action: 'screenshot', revision: '2' }, observation } });
   assert.match(denied.json().error, /Browser Skill is not enabled/);
+  assert.equal(capture.mock.callCount(), 1);
   assert.equal(calls.length, 6);
 });

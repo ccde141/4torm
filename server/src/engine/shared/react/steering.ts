@@ -6,7 +6,7 @@ import type { ReActLoopParams, ToolCallRecord } from './native-loop.js';
 export interface ReActSteering {
   hasPending(): boolean;
   /** Remove the next ordered batch. Inputs are always human text, never tool/system messages. */
-  drain(): readonly string[];
+  drain(): readonly (string | { id: string; content: string })[];
   /** Separate opt-in callback: do not expand the existing cross-feature stream protocol. */
   onSkipped?: (tool: string, reason: string) => void;
 }
@@ -14,10 +14,11 @@ export interface ReActSteering {
 export const STEERING_SKIP_REASON = '（因人类插话取消，未执行；请根据新的要求重新决定后续操作。）';
 
 /** Only called before a model request, after all native tool calls have paired results. */
-export function applyPendingInput(params: ReActLoopParams): void {
+export function applyPendingInput(params: Pick<ReActLoopParams, 'messages' | 'signal' | 'steering'>): void {
   if (params.signal?.aborted || !params.steering?.hasPending()) return;
-  for (const content of params.steering.drain()) {
-    params.messages.push({ role: 'user', content, origin: 'human' });
+  for (const input of params.steering.drain()) {
+    params.messages.push({ role: 'user', origin: 'human',
+      ...(typeof input === 'string' ? { content: input } : { content: input.content, humanInputId: input.id }) });
   }
 }
 

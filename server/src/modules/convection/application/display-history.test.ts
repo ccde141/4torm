@@ -27,9 +27,10 @@ test('display history preserves raw evidence through repeated compactions withou
   const second = { ...saved, publicMessages: [secondMarker, ...saved.publicMessages.filter(message => message.speaker === '人类')] };
   retainConvectionDisplay(saved, second, secondMarker);
   assert.equal(convectionDisplayMessages(second).filter(message => message.content === '原始答复').length, 1);
-  assert.equal(editConvectionDisplay(second, 0, '修正原始要求'), true);
+  const records = convectionDisplayMessages(second);
+  assert.equal(editConvectionDisplay(second, records[0].recordId!, '修正原始要求'), true);
   assert.equal(second.publicMessages.find(message => message.timestamp === 1)?.content, '修正原始要求');
-  assert.equal(editConvectionDisplay(second, 1), true);
+  assert.equal(editConvectionDisplay(second, records[1].recordId!), true);
   assert.equal(convectionDisplayMessages(second).some(message => message.content === '原始答复'), false);
   second.publicMessages.push({ speaker: 'member', content: '新的答复', timestamp: 6 });
   assert.equal(convectionDisplayMessages(second).at(-1)?.content, '新的答复');
@@ -64,12 +65,12 @@ test('editing repeated source records updates only their retained model counterp
   const humans = convectionDisplayMessages(saved).filter(message => message.speaker === '人类');
   assert.equal(new Set(humans.map(message => message.recordId)).size, 6);
   assert.deepEqual(saved.publicMessages.slice(1).map(message => message.recordId), humans.slice(-4).map(message => message.recordId));
-  assert.equal(editConvectionDisplay(saved, 0, '只修改归档原文'), true);
+  assert.equal(editConvectionDisplay(saved, humans[0].recordId!, '只修改归档原文'), true);
   assert.equal(saved.publicMessages.slice(1).every(message => message.content === '相同要求'), true);
-  assert.equal(editConvectionDisplay(saved, 2, '修改第三条要求'), true);
+  assert.equal(editConvectionDisplay(saved, humans[2].recordId!, '修改第三条要求'), true);
   assert.deepEqual(saved.publicMessages.slice(1).map(message => message.content),
     ['修改第三条要求', '相同要求', '相同要求', '相同要求']);
-  assert.equal(editConvectionDisplay(saved, 3), true);
+  assert.equal(editConvectionDisplay(saved, humans[3].recordId!), true);
   assert.equal(saved.publicMessages.length, 4);
   assert.equal(saved.publicDisplayContextCount, 4);
   assert.equal(saved.publicMessages.some(message => message.recordId === humans[3].recordId), false);
@@ -86,7 +87,7 @@ test('editing a compacted reply replaces its model projection without restoring 
   session.publicDisplayContextCount = 1;
   await saveSession(directory, session);
   const saved = (await loadSession(directory, session.id))!;
-  assert.equal(editConvectionDisplay(saved, 0, '人类修正后的答复'), true);
+  assert.equal(editConvectionDisplay(saved, 'reply', '人类修正后的答复'), true);
   assert.match(convectionContext(saved.publicMessages)[0].content, /人类修正后的答复/);
   assert.doesNotMatch(convectionContext(saved.publicMessages)[0].content, /原投影|旧工具证据/);
   assert.equal(saved.publicMessages[0].toolCalls?.[0].result, '旧工具证据');

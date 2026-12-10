@@ -25,7 +25,7 @@ test('active Monsoon termination is durable before HTTP/2 transport is closed', 
   const shutdown = performGracefulShutdown({
     stopScheduler: () => {}, stopMonsoon: () => fixture.runtime.shutdown(),
     stopTradewind: async () => {}, drainTide: async () => {}, drainCyclone: async () => {},
-    drainConvection: async () => {}, stopBackgroundExecutions: async () => {},
+    drainConvection: async () => {}, stopBackgroundExecutions: async () => {}, stopBrowserExecutions: async () => {},
     drainWrites: drainAtomicWrites, shutdownMcp: () => {}, closeServer: () => fixture.app.close(),
   }, 1000);
   await fixture.aborted;
@@ -55,7 +55,7 @@ async function activeMonsoonObservation() {
     dataDir: dir, agentId: 'agent-fixture', sessionId: 'fixture-session', model: 'fixture-model',
     temperature: 0, toolNames: [], toolMode: 'selected', skillIds: [], workspace: dir,
     sandboxLevel: 'project', native: false,
-  });
+  }, 'fixture-run');
   const app = Fastify({ http2: true, https: { key: tls.key, cert: tls.cert, allowHTTP1: true } });
   installTransportShutdown(app);
   app.addHook('onClose', () => runtime.shutdown());
@@ -115,20 +115,24 @@ for (const stage of ['compileContext', 'journal.begin'] as const) {
     const fixture = await preparationWindow(stage);
     t.after(fixture.dispose);
     await fixture.entered;
+    const rejected = assert.rejects(fixture.starting, /季风模块正在关闭/);
     const shutdown = fixture.runtime.shutdown().then(() => { fixture.order.push('shutdown'); });
     try {
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.deepEqual(fixture.order, []);
     } finally { fixture.proceed(); }
-    const prepared = await fixture.starting;
+    await rejected;
     await shutdown;
     await drainAtomicWrites();
-    assert.deepEqual(fixture.order, ['journal', 'shutdown']);
-    const header = JSON.parse((await readFile(fixture.journalFile(), 'utf8')).trim());
-    assert.equal(header.runId, 'fixture-run');
+    if (stage === 'journal.begin') {
+      assert.deepEqual(fixture.order, ['journal', 'shutdown']);
+      const header = JSON.parse((await readFile(fixture.journalFile(), 'utf8')).trim());
+      assert.equal(header.runId, 'fixture-run');
+    } else {
+      assert.deepEqual(fixture.order, ['shutdown']);
+      assert.equal(fixture.journalFile(), '');
+    }
     assert.equal(await fixture.repository.getRun('fixture-session', 'fixture-run'), null);
-    await assert.rejects(fixture.runtime.trackExecution(() => prepared.execute(() => {})),
-      /季风模块正在关闭/);
   });
 }
 
@@ -143,7 +147,7 @@ async function preparationWindow(stage: 'compileContext' | 'journal.begin') {
   const chat = new MonsoonChatPreparation(dir, runtime, {
     loadAgent: async () => ({ id: 'agent-fixture', name: 'fixture', model: 'fixture-model',
       temperature: 0, tools: [], toolMode: 'selected', skills: [], workspace: dir,
-      sandboxLevel: 'project', rolePrompt: '' }),
+      sandboxLevel: 'project', rolePrompt: '', promptProfile: 'balanced' }),
     resolveNativeMode: async () => ({ native: false }),
     compileContext: async () => {
       if (stage === 'compileContext') { entered.resolve(); await proceed.promise; }
@@ -151,6 +155,7 @@ async function preparationWindow(stage: 'compileContext' | 'journal.begin') {
     },
   });
   const service = new MonsoonTurnService({ chat, runtime,
+    hasHistoricalRun: async () => false,
     sessions: { get: async () => ({ messageRevision: 0 }), updateTokenUsage: async () => {} },
     journal: { begin: async (...args) => {
       if (stage === 'journal.begin') { entered.resolve(); await proceed.promise; }

@@ -1,15 +1,11 @@
-/**
- * 气旋创建群聊配置面板（阶段 B）
- *
- * 右侧主界面填配置 → 点创建 → 建群 + 跑入会发言 → 进入群聊。
- * 配置项：群名、话题、build/plan 模式、初始工位多选 + 每个工位的入会发言行为。
- */
-
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { ActionButton, FoldBody } from '../../../components/common/ControlPrimitives';
+import { GlassOptionPicker } from '../../../components/common/GlassOptionPicker';
 import { useLocale } from '../../../i18n/LocaleContext';
 import type { MessageKey } from '../../../i18n/locale';
+import type { JoinBehavior } from './room-invite';
+import './create-room-panel.css';
 
-type JoinBehavior = 'summary' | 'intro' | 'none';
 type RoomMode = 'build' | 'plan';
 interface SeatLite { id: string; title: string; }
 
@@ -22,7 +18,6 @@ const BEHAVIOR_KEY: Record<JoinBehavior, MessageKey> = {
 export default function CreateRoomPanel({ seats, initialSeatIds = [], onCreate, onCancel }: {
   seats: SeatLite[];
   initialSeatIds?: string[];
-  /** 返回创建好的 roomId（用于跳转）；入会发言由本面板内部流式跑完后再调 */
   onCreate: (cfg: {
     title: string; topic: string; mode: RoomMode;
     participantSeatIds: string[];
@@ -31,6 +26,7 @@ export default function CreateRoomPanel({ seats, initialSeatIds = [], onCreate, 
   onCancel: () => void;
 }) {
   const { t } = useLocale();
+  const formId = useId();
   const [title, setTitle] = useState(() => t('cyclone.room.defaultTitle'));
   const [topic, setTopic] = useState(() => t('cyclone.room.defaultTopic'));
   const [mode, setMode] = useState<RoomMode>('build');
@@ -40,11 +36,12 @@ export default function CreateRoomPanel({ seats, initialSeatIds = [], onCreate, 
   const [creating, setCreating] = useState(false);
 
   const pickedIds = Object.keys(picked);
+  const behaviorOptions = (Object.keys(BEHAVIOR_KEY) as JoinBehavior[]).map(value => ({ value, label: t(BEHAVIOR_KEY[value]) }));
 
   function toggleSeat(id: string) {
     setPicked(p => {
       const next = { ...p };
-      if (id in next) delete next[id];
+      if (Object.hasOwn(next, id)) delete next[id];
       else next[id] = 'summary';
       return next;
     });
@@ -67,58 +64,72 @@ export default function CreateRoomPanel({ seats, initialSeatIds = [], onCreate, 
   }
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-6)', maxWidth: 640 }}>
-      <h2 style={{ margin: '0 0 var(--space-5)', fontSize: 'var(--text-lg)' }}>{t('cyclone.room.createTitle')}</h2>
+    <div className="cyclone__seat-editor-scroll cyclone-room-create-scroll">
+      <form className="cyclone__seat-editor cyclone-room-create glass-panel-backing" aria-labelledby={`${formId}-heading`}
+        aria-busy={creating} onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <h2 id={`${formId}-heading`} className="cyclone__seat-editor-title">{t('cyclone.room.createTitle')}</h2>
 
-      <label style={labelStyle}>{t('cyclone.room.name')}</label>
-      <input value={title} onChange={e => setTitle(e.target.value)} style={inputStyle} />
-
-      <label style={labelStyle}>{t('cyclone.room.topic')}</label>
-      <input value={topic} onChange={e => setTopic(e.target.value)} style={inputStyle} />
-
-      <label style={labelStyle}>{t('cyclone.room.mode')}</label>
-      <div style={{ display: 'flex', gap: 'var(--space-2)', marginBottom: 'var(--space-4)' }}>
-        {(['build', 'plan'] as RoomMode[]).map(m => (
-          <button key={m} onClick={() => setMode(m)}
-            style={{ ...modeBtnStyle, ...(mode === m ? modeBtnActiveStyle : null) }}>
-            {t(m === 'build' ? 'cyclone.room.modeBuild' : 'cyclone.room.modePlan')}
-          </button>
-        ))}
-      </div>
-
-      <label style={labelStyle}>{t('cyclone.room.initialSeats')}</label>
-      {seats.length === 0 && <div style={{ opacity: .5, fontSize: 'var(--text-sm)', marginBottom: 'var(--space-4)' }}>{t('cyclone.room.noSeats')}</div>}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', marginBottom: 'var(--space-5)' }}>
-        {seats.map(s => {
-          const on = s.id in picked;
-          return (
-            <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', padding: 'var(--space-2) var(--space-3)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', background: on ? 'var(--color-accent-subtle)' : 'transparent' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', cursor: 'pointer', flex: 1 }}>
-                <input type="checkbox" checked={on} onChange={() => toggleSeat(s.id)} />
-                <span>{s.title}</span>
+        <section className="cyclone-room-create__section" aria-labelledby={`${formId}-details`}>
+          <h3 id={`${formId}-details`}>{t('cyclone.settings.info')}</h3>
+          <div className="cyclone-room-create__fields">
+            <label>
+              <span className="cyclone__seat-editor-label">{t('cyclone.room.name')}</span>
+              <input value={title} onChange={event => setTitle(event.target.value)} disabled={creating}
+                className="cyclone__seat-editor-field" />
+            </label>
+            <label>
+              <span className="cyclone__seat-editor-label">{t('cyclone.room.topic')}</span>
+              <input value={topic} onChange={event => setTopic(event.target.value)} disabled={creating}
+                className="cyclone__seat-editor-field" />
+            </label>
+          </div>
+          <fieldset className="cyclone-room-create__modes" disabled={creating}>
+            <legend className="cyclone__seat-editor-label">{t('cyclone.room.mode')}</legend>
+            {(['build', 'plan'] as const).map(m => (
+              <label key={m} className="cyclone-room-create__mode" data-selected={mode === m || undefined}>
+                <input type="radio" name={`${formId}-mode`} value={m} checked={mode === m} onChange={() => setMode(m)} />
+                <span>{t(m === 'build' ? 'cyclone.room.modeBuild' : 'cyclone.room.modePlan')}</span>
               </label>
-              {on && (
-                <select value={picked[s.id]} onChange={e => setPicked(p => ({ ...p, [s.id]: e.target.value as JoinBehavior }))}
-                  style={{ padding: '2px 6px', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text)', fontSize: 'var(--text-xs)' }}>
-                  {(Object.keys(BEHAVIOR_KEY) as JoinBehavior[]).map(b => <option key={b} value={b}>{t(BEHAVIOR_KEY[b])}</option>)}
-                </select>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            ))}
+          </fieldset>
+        </section>
 
-      <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-        <button onClick={submit} disabled={creating} className="btn btn--primary">
-          {creating ? t('cyclone.room.creating') : t('cyclone.room.createAndEnter')}
-        </button>
-        <button onClick={onCancel} disabled={creating} className="btn">{t('common.cancel')}</button>
-      </div>
+        <section className="cyclone-room-create__section" aria-labelledby={`${formId}-roster`}>
+          <div className="cyclone-room-create__section-header">
+            <h3 id={`${formId}-roster`}>{t('cyclone.room.initialSeats')}</h3>
+            {seats.length > 0 && <span className="cyclone-room-create__count" aria-live="polite">
+              {t('cyclone.room.selectedSeats', { count: pickedIds.length, total: seats.length })}
+            </span>}
+          </div>
+          {seats.length === 0 ? <p className="cyclone-room-create__empty">{t('cyclone.room.noSeats')}</p> : (
+            <ul className="cyclone-room-create__roster">
+              {seats.map(seat => {
+                const selected = Object.hasOwn(picked, seat.id);
+                return <li key={seat.id} className="cyclone-room-create__seat" data-selected={selected || undefined}>
+                  <label className="cyclone-room-create__seat-toggle">
+                    <input type="checkbox" checked={selected} onChange={() => toggleSeat(seat.id)} disabled={creating} />
+                    <span>{seat.title}</span>
+                  </label>
+                  <FoldBody id={`${formId}-behavior-${seat.id}`} open={selected}>
+                    <div className="cyclone-room-create__seat-behavior">
+                      <GlassOptionPicker label={t('cyclone.room.seatBehavior', { seat: seat.title })}
+                        value={picked[seat.id] ?? 'summary'} options={behaviorOptions} disabled={creating}
+                        onChange={behavior => setPicked(current => ({ ...current, [seat.id]: behavior }))} />
+                    </div>
+                  </FoldBody>
+                </li>;
+              })}
+            </ul>
+          )}
+        </section>
+
+        <div className="cyclone__seat-editor-actions">
+          <ActionButton type="submit" variant="portal" disabled={creating}>
+            {t(creating ? 'cyclone.room.creating' : 'cyclone.room.createAndEnter')}
+          </ActionButton>
+          <ActionButton onClick={onCancel} disabled={creating}>{t('common.cancel')}</ActionButton>
+        </div>
+      </form>
     </div>
   );
 }
-
-const labelStyle: React.CSSProperties = { display: 'block', fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-1)', marginTop: 'var(--space-3)', fontWeight: 600 };
-const inputStyle: React.CSSProperties = { width: '100%', padding: 'var(--space-2) var(--space-3)', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', color: 'var(--color-text)', marginBottom: 'var(--space-2)', boxSizing: 'border-box' };
-const modeBtnStyle: React.CSSProperties = { flex: 1, padding: 'var(--space-2) var(--space-3)', background: 'transparent', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', color: 'var(--color-text-secondary)', cursor: 'pointer', fontSize: 'var(--text-sm)' };
-const modeBtnActiveStyle: React.CSSProperties = { background: 'var(--color-accent-subtle)', borderColor: 'var(--color-accent)', color: 'var(--color-accent)', fontWeight: 600 };

@@ -96,7 +96,7 @@ test('二级展示协作示例，三级目录只列当前获准操作', async ()
   });
 });
 
-test('能力指南展开操作示例，能力路由保留简短工作队分工例子', async () => {
+test('能力路由保留 Agent 团队入口，操作示例在能力指南展开', async () => {
   await withModules(modules => {
     const descriptor = modules[2].manifest.agentCapability!;
     const defs = [
@@ -106,15 +106,18 @@ test('能力指南展开操作示例，能力路由保留简短工作队分工�
       ...definitions(descriptor, ['list_agents', 'create_workflow', 'list_workflows']),
     ];
     const route = renderCapabilityRouter(activeMainCapabilities(defs));
-    assert.match(route, /两个互不依赖的模块各有测试/);
-    assert.doesNotMatch(route, /### 使用示例|核对已保存的工作流结构/);
+    assert.match(route, /用 `team_start` 创建成员并派工/);
+    assert.match(route, /framework_guide.*`team`/);
+    assert.doesNotMatch(route, /### 使用示例|两个互不依赖的模块各有测试|核对已保存的工作流结构/);
+    const team = renderMainCapabilityGuide('team', defs, null);
+    assert.match(team, /### 使用示例[\s\S]*成员已完成调查，主线需要核验并继续派工/);
     const board = renderMainCapabilityGuide('board', defs, null);
     assert.match(board, /### 使用示例/);
     assert.match(board, /task_board/);
   });
 });
 
-test('工作队二级说明完整协作链，三级仅提供本轮真实工具', () => {
+test('Agent 团队二级说明完整协作链，三级仅提供本轮真实工具', () => {
   const names = ['team_read', 'team_review', 'team_ack', 'team_dispatch'];
   const defs = names.map(name => ({ name, description: name, parameters: {} }));
   const guide = renderMainCapabilityGuide('team', defs, null);

@@ -184,7 +184,7 @@ test('真实超级工具启动回执经普通工具事件回到 Agent，关闭�
   const args = { action: 'start_workflow', input: '{"workflowId":"wf-a"}' };
   const result = await caller.call(name, args);
   assert.deepEqual(JSON.parse(result), { operationId: 'wf-a', runId: 'exec-a',
-    workflowId: 'wf-a', workflowName: '发布', executionId: 'exec-a', status: 'running' });
+    workflowId: 'wf-a', workflowName: '发布', executionId: 'exec-a', status: 'accepted', executionStatus: 'running' });
   assert.deepEqual(events.map(event => [event.type, event.ok]),
     [['tool-call', undefined], ['tool-result', true]]);
   assert.deepEqual((events[1]?.meta as { workflowExecution?: { executionId?: string } })

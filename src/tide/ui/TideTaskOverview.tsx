@@ -5,6 +5,7 @@ import { formatRelative, formatSchedule } from './tide-styles';
 import { parseTideScheduleForm } from './tide-form-values';
 import { resolveTideRuntime, visibleTideNextRun } from './tide-runtime';
 import TideIcon from './TideIcon';
+import TideStreamFeedback from './TideStreamFeedback';
 import { formatCurrentInput, formatModelUsage } from '../../lib/model-usage';
 
 export default function TideTaskOverview({ task, agentName, running, runState, children }: {
@@ -20,19 +21,21 @@ export default function TideTaskOverview({ task, agentName, running, runState, c
   const nextRun = visibleTideNextRun(task);
   const runtime = resolveTideRuntime(task, runState ? { operationId: task.id, title: task.name,
     runId: runState.runId, status: runState.status } : undefined, false);
-  const kind = running && !runtime.active ? 'running' : runtime.kind;
+  const active = runtime.active || (running && !runState);
+  const kind = running && !runState ? 'running' : runtime.kind;
   const status = t(kind === 'running' ? 'tide.task.status.executing' : `tide.task.status.${kind}`);
   const delivery = task.selfLoop ? t('tide.detail.selfLoop', { count: task.windowN })
     : task.pushMode === 'designated' ? t('tide.detail.designated')
     : t('tide.detail.accumulate', { count: task.windowN });
 
-  return <section className="tide-detail__overview" aria-label={t('tide.detail.overview')}>
+  return <section className="tide-detail__overview glass-panel-backing" aria-label={t('tide.detail.overview')}>
     <header className="tide-detail__heading">
       <span className="tide-detail__symbol"><TideIcon name="clock" /></span>
       <div className="tide-detail__identity"><p>{t('tide.detail.overview')}</p><h2>{task.name}</h2></div>
-      <span className="tide-detail__status" data-state={kind} aria-live="polite"><span />{status}</span>
+      {!active && <span className="tide-detail__status" data-state={kind} aria-live="polite"><span />{status}</span>}
       {children && <div className="tide-detail__heading-actions">{children}</div>}
     </header>
+    {active && <TideStreamFeedback run={runState} state={kind === 'queued' || kind === 'waiting' ? kind : 'running'} />}
     <div className="tide-detail__agent" title={task.agentId}>
       <TideIcon name="user" /><span>{t('tide.detail.agent')}</span>
       <strong>{agentName || task.agentId}</strong>{agentName && <code>{task.agentId}</code>}

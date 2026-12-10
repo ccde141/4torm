@@ -8,8 +8,12 @@ export class PendingWorkTracker {
   }
 
   async drain(): Promise<void> {
+    const failures: unknown[] = [];
     while (this.pending.size > 0) {
-      await Promise.all([...this.pending]);
+      const outcomes = await Promise.allSettled([...this.pending]);
+      for (const result of outcomes) if (result.status === 'rejected') failures.push(result.reason);
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, '潮汐任务收尾失败');
   }
 }

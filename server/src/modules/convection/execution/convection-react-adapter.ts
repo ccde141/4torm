@@ -23,7 +23,7 @@ export interface AgentReActResult {
 }
 
 export interface ConvectionReActEvent {
-  type: 'token' | 'reasoning' | 'tool-call' | 'tool-result' | 'heartbeat' | 'error' | 'usage' | 'model-request';
+  type: 'token' | 'reasoning' | 'tool-call' | 'tool-result' | 'tool-progress' | 'heartbeat' | 'error' | 'usage' | 'model-request';
   label: string;
   chunk?: string;
   tool?: string;
@@ -33,6 +33,7 @@ export interface ConvectionReActEvent {
   toolImages?: import('../../../engine/shared/types.js').ToolImageRef[];
   phase?: 'llm-waiting' | 'tool-exec';
   elapsed?: number;
+  argumentChars?: number;
   message?: string;
   usage?: TokenUsage | null;
   request?: import('../../../engine/shared/model-request-usage.js').ModelRequestUsage;
@@ -71,11 +72,6 @@ export interface ConvectionTextDependencies {
   callAgentTool(name: string, args: Record<string, unknown>): Promise<string | ToolCallOutcome>;
 }
 
-function mapEvent(label: string, event: ReActStreamEvent): ConvectionReActEvent | null {
-  if (event.type === 'tool-progress') return null;
-  return { ...event, label };
-}
-
 function defaultDependencies(params: RunReActParams): ConvectionTextDependencies {
   return {
     callModel: async (messages, options, onChunk, signal, onReasoning) => params.llm
@@ -90,7 +86,8 @@ function defaultDependencies(params: RunReActParams): ConvectionTextDependencies
       onReasoning,
     }),
     callAgentTool: async (name, args) => {
-      const memoryResult = await executeConvectionMemoryTool(params.dataDir, params.agentId, name, legacyToolArguments(args));
+      const memoryResult = await executeConvectionMemoryTool(params.dataDir, params.agentId, name,
+        legacyToolArguments(args), params.sessionId);
       if (memoryResult !== null) return memoryResult;
       return callToolOutcome({
         mediaAccess: { dataDir: params.dataDir, feature: 'convection', target: { sessionId: params.sessionId } },
@@ -134,10 +131,7 @@ export async function runConvectionReActWith(
     tools: { call: dependencies.callAgentTool },
     allowedTools: params.allowedTools,
     signal: params.signal,
-    onEvent: event => {
-      const mapped = mapEvent(params.label, event);
-      if (mapped) params.onEvent?.(mapped);
-    },
+    onEvent: params.onEvent && ((event: ReActStreamEvent) => params.onEvent?.({ ...event, label: params.label })),
   });
 
   return {

@@ -59,7 +59,7 @@ export interface McpToolOutcome {
   toolImages?: ToolImageRef[];
   structuredContent?: Record<string, unknown>;
   /** Transport-local bytes; removed before returning a manager result. */
-  inlineImages?: Array<{ mimeType: string; data: string }>;
+  inlineImages?: Array<{ mimeType: string; data: string; name?: string }>;
 }
 
 export interface JsonRpcRequest {

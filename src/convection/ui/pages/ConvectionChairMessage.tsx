@@ -1,8 +1,10 @@
 import ReasoningBlock from '../../../components/chat/ReasoningBlock';
 import { renderTextWithCode } from '../../../engine/markdown';
-import { useLocale } from '../../../i18n/LocaleContext';
 import { formatTimestamp } from '../../../utils/time';
 import { convectionReasoningProps } from './convection-message-map';
+import { StreamCaret } from '../../../components/common/StreamGlyph';
+import ConvectionStreamFeedback from './ConvectionStreamFeedback';
+import type { ConvectionStreamState } from './convection-stream-feedback';
 import './convection-chair-message.css';
 
 interface ChairMessage {
@@ -11,6 +13,7 @@ interface ChairMessage {
   streaming?: boolean;
   reasoning?: string;
   waitingInfo?: { phase: 'llm-waiting' | 'tool-exec'; elapsed: number };
+  streamFeedback?: ConvectionStreamState;
   timestamp?: string;
 }
 
@@ -18,28 +21,29 @@ interface ChairMessage {
 export default function ConvectionChairMessage({ message, messageId, suppressWaiting = false }: {
   message: ChairMessage; messageId: string; suppressWaiting?: boolean;
 }) {
-  const { t } = useLocale();
   const kind = message.role === 'user' ? 'user' : 'assistant';
-  const reasoning = convectionReasoningProps(message.reasoning, !!message.streaming);
-  const waiting = message.streaming && !suppressWaiting ? message.waitingInfo : undefined;
+  const feedback: ConvectionStreamState | undefined = !suppressWaiting && message.streaming && kind === 'assistant'
+    ? message.streamFeedback ?? message.waitingInfo ?? { phase: message.content ? 'model-output' : message.reasoning ? 'reasoning' : 'llm-waiting' }
+    : undefined;
+  const reasoning = convectionReasoningProps(message.reasoning, feedback?.phase === 'reasoning');
   const separated = kind === 'assistant' && !!message.reasoning;
+  const timestamp = message.timestamp && <div className="chat__timestamp" title={formatTimestamp(message.timestamp, true)}>
+    {formatTimestamp(message.timestamp)}
+  </div>;
   return <div className={`conv__chair-msg conv__chair-msg--${kind} convection-chair-turn`}>
-    <div className={`conv__chair-bubble conv__chair-bubble--${kind}`}>
-      {reasoning && <ReasoningBlock {...reasoning} preview />}
-      {waiting && <div className="conv__waiting-hint">
-        {t('convection.turn.waitingModel')}
-        <span className="conv__waiting-elapsed">{Math.round(waiting.elapsed / 1000)}s</span>
-        <span className="thinking-card__tool-spinner" />
-      </div>}
-      {(message.content || (message.streaming && !message.waitingInfo && !suppressWaiting)) && (
+    {feedback && !reasoning && !message.content ? <>
+      <ConvectionStreamFeedback status={feedback} floating />
+      {timestamp}
+    </> : <div className={`conv__chair-bubble conv__chair-bubble--${kind}`}>
+      {reasoning && <ReasoningBlock {...reasoning} preview trackEdgeDistance />}
+      {feedback && <ConvectionStreamFeedback status={feedback} />}
+      {message.content && (
         <div className={`convection-chair-turn__answer${separated ? ' convection-chair-turn__answer--separated' : ''}`}>
-          {renderTextWithCode(message.content, messageId)}
-          {message.streaming && !message.waitingInfo && !suppressWaiting ? '▍' : ''}
+          {renderTextWithCode(message.content, messageId,
+            kind === 'assistant' ? <StreamCaret active={feedback?.phase === 'model-output'} /> : undefined)}
         </div>
       )}
-      {message.timestamp && <div className="chat__timestamp" title={formatTimestamp(message.timestamp, true)}>
-        {formatTimestamp(message.timestamp)}
-      </div>}
-    </div>
+      {timestamp}
+    </div>}
   </div>;
 }

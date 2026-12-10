@@ -90,7 +90,9 @@ export interface CompactionSummaryInput {
 /** Islands own archives and revision/lease checks; the controller never opens their stores. */
 export interface CompactionOptions {
   dataDir: string;
-  area: CompactionArea;
+  area?: CompactionArea;
+  /** Optional, owner-managed automatic threshold for a model loop without a configured UI area. */
+  thresholdTokens?: number;
   model: string;
   kind: 'conversation' | 'meeting';
   chairModel?: string;

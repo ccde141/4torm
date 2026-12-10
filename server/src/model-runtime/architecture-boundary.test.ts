@@ -20,7 +20,6 @@ function productionFiles(dir: string): string[] {
 test('model runtime starts from explicit provider and transport contracts', () => {
   for (const relative of [
     'contracts/provider-config.ts',
-    'contracts/capabilities.ts',
     'contracts/verification.ts',
     'contracts/provider-configuration.ts',
     'config/provider-policy.ts',
@@ -58,7 +57,7 @@ test('feature islands do not bypass the model runtime through provider internals
   assert.deepEqual(violations, []);
 });
 
-test('provider implementations have one home while legacy paths are compatibility shells', () => {
+test('provider implementations have one home', () => {
   for (const relative of [
     'contracts/provider-adapter.ts',
     'providers/registry.ts',
@@ -70,9 +69,5 @@ test('provider implementations have one home while legacy paths are compatibilit
     assert.equal(fs.existsSync(path.join(runtimeDir, relative)), true, relative);
   }
   const legacyDir = path.join(serverSrc, 'engine/shared/provider-adapters');
-  const legacyFiles = productionFiles(legacyDir).map(file => path.basename(file)).sort();
-  assert.deepEqual(legacyFiles, ['registry.ts', 'types.ts']);
-  for (const file of productionFiles(legacyDir)) {
-    assert.match(fs.readFileSync(file, 'utf8'), /^export\s+(?:type\s+)?\{/);
-  }
+  assert.deepEqual(productionFiles(legacyDir), []);
 });

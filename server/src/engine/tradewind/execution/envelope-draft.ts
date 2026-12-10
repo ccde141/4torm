@@ -96,25 +96,15 @@ export class EnvelopeDraft {
 
 // ── 工具执行 ──────────────────────────────────────────────────────
 
-/** 终结工具名：native 循环识别到此调用后封口交接，结束本节点本轮。 */
+/** 终结工具名：封口交接成功后结束本节点本轮。 */
 export const COMPLETE_TASK_TOOL = 'complete_task';
 
-/** 自动模式全部信封工具名（node-runner 的 toolCaller 按名拦截路由到本执行器）。 */
+/** 正式信封轮的工具名，由节点运行器按名路由。 */
 export const ENVELOPE_TOOL_NAMES = ['envelope_add', 'envelope_remove', 'envelope_list', COMPLETE_TASK_TOOL] as const;
 
-/**
- * 判定"当前这一轮是否为信封轮"——决定是否挂信封四件套 + 终结门 + 封口投递。
- *
- * 关键原则（双平面分离）：终结门和信封投递属于"处理上游工作信封"这件事，
- * 不属于模式。三种轮里只有 envelope 轮该挂：
- * - envelope（上游工作信封）：主工作轮，可攒信封 + complete_task 封口投递下游。
- * - human（人类聊天）/ contact（横向被联络）：纯对话，不挂工具、不挂门、不投递。
- *
- * 且仅 native 成立：text 循环无可靠终结信号，保持"一轮→最后文本下发"现状。
- * 自动模式 vs 手动模式在此层无差异——差异退到编排层（native-only、有无会议室/暂停点）。
- */
-export function isEnvelopeRound(source: string, native: boolean | undefined, handoff = false): boolean {
-  return (native === true || handoff) && source === 'envelope';
+/** 交接权由运行时本轮的输入来源决定，两种工具协议共用。 */
+export function isEnvelopeRound(source: string): boolean {
+  return source === 'envelope';
 }
 
 /** 一轮被中断时的处置。 */

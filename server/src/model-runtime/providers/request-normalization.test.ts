@@ -59,13 +59,13 @@ test('custom parameters apply after provider normalization without exposing core
   }, { ...baseBody }), /不能覆盖核心字段.*messages/);
 });
 
-test('llama.cpp auto thinking inherits the server template without changing standard fields', () => {
+test('llama.cpp enables thinking by default without changing standard fields', () => {
   const body = normalizeChatRequestBody(
     { baseUrl: 'http://127.0.0.1:8080/v1', model: 'qwen3.5-9b-q6', profile: 'llama-cpp' },
     { ...baseBody, model: 'qwen3.5-9b-q6' },
   );
 
-  assert.equal('chat_template_kwargs' in body, false);
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true });
   assert.equal(body.temperature, 0.7);
   assert.equal(body.max_tokens, 8192);
 });
@@ -81,7 +81,7 @@ test('explicit provider type selects its adapter without endpoint inference', ()
     model: 'qwen',
     providerType: 'llama-cpp',
   }, { ...baseBody, model: 'qwen' });
-  assert.equal('chat_template_kwargs' in body, false);
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true });
 });
 
 test('llama.cpp consumes explicit thinking mode and token budget', () => {
@@ -100,6 +100,11 @@ test('llama.cpp consumes explicit thinking mode and token budget', () => {
   }, { model: 'qwen', messages: [] });
   assert.deepEqual(disabled.chat_template_kwargs, { enable_thinking: false });
   assert.equal(disabled.thinking_budget_tokens, 4096);
+
+  const customOff = normalizeChatRequestBody({ ...baseIdentity,
+    customRequestParameters: { chat_template_kwargs: { enable_thinking: false } },
+  }, { model: 'qwen', messages: [], chat_template_kwargs: { custom: true } });
+  assert.deepEqual(customOff.chat_template_kwargs, { custom: true, enable_thinking: false });
 });
 
 test('provider capability supplies a default output budget while explicit calls remain authoritative', () => {
@@ -363,7 +368,7 @@ test('generic providers keep array-valued native tool history unchanged', () => 
   assert.deepEqual(body.messages, messages);
 });
 
-test('reasoning history is forwarded only by providers with preserved thinking', () => {
+test('reasoning history defaults to the adapter format or the generic response field', () => {
   assert.equal(resolveProviderModelCapabilities({
     baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k2.7-code',
   }).reasoningHistory, 'reasoning_content');
@@ -372,6 +377,18 @@ test('reasoning history is forwarded only by providers with preserved thinking',
   }).reasoningHistory, 'reasoning_content');
   assert.equal(resolveProviderModelCapabilities({
     baseUrl: 'https://example.test/v1', model: 'custom-model',
+  }).reasoningHistory, 'observed');
+  assert.equal(resolveProviderModelCapabilities({
+    baseUrl: 'https://api.openai.com/v1', model: 'o3',
   }).reasoningHistory, 'omit');
+});
+
+test('SGLang DeepSeek V4 requests enable template thinking by default with explicit overrides respected', () => {
+  const identity = { baseUrl: 'http://localhost:30000/v1', model: 'deepseek-ai/DeepSeek-V4-Flash', providerType: 'sglang' as const };
+  assert.deepEqual(normalizeChatRequestBody(identity, baseBody).chat_template_kwargs, { thinking: true });
+  assert.deepEqual(normalizeChatRequestBody({ ...identity, customRequestParameters: {
+    chat_template_kwargs: { thinking: false },
+  } }, baseBody).chat_template_kwargs, { thinking: false });
+  assert.equal(normalizeChatRequestBody({ ...identity, providerType: 'openai-compatible' }, baseBody).chat_template_kwargs, undefined);
 });
 

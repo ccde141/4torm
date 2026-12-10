@@ -1,11 +1,15 @@
+import { createPortal } from 'react-dom';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import ExecutionSurfaceViewport from './ExecutionSurfaceViewport';
-import { getExecutionSurfaceCapability } from './execution-surface-capability';
+import { findExecutionSurfaceCapability, getExecutionSurfaceCapability } from './execution-surface-capability';
 import {
   selectOpenExecutionSurfaceItems,
   canTerminateExecution,
   type ExecutionSurfaceItem,
 } from './execution-surface';
 import { useLocale } from '../../i18n/LocaleContext';
+import { observationTone } from './taskboard-observations';
+import { SecondaryPanelHeader } from '../common/SecondaryPanelHeader';
 
 type Scope = 'conversation' | 'cyclone';
 
@@ -19,6 +23,7 @@ export default function ExecutionSurfaceOverlay({
   onSelect,
   onCloseTab,
   closingId,
+  error,
   onTerminate,
   onClose,
 }: {
@@ -31,41 +36,124 @@ export default function ExecutionSurfaceOverlay({
   onSelect: (id: string) => void;
   onCloseTab: (id: string) => void;
   closingId?: string | null;
+  error?: string;
   onTerminate: (id: string) => void;
   onClose: () => void;
 }) {
   const { t } = useLocale();
   const tabs = selectOpenExecutionSurfaceItems(items, openIds);
   const selected = tabs.find(item => item.id === activeId);
+  const isMonsoon = scope === 'conversation';
+  const titleId = useId();
+  const available = isMonsoon ? items.filter(item => !openIds.includes(item.id) && findExecutionSurfaceCapability(item.viewer)) : [];
+  const Toolbar = isMonsoon ? 'div' : 'header';
+  const backdrop = useRef<HTMLDivElement>(null);
+  const pendingExit = useRef<(() => void) | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const hasSelection = Boolean(selected);
+  useLayoutEffect(() => {
+    if (!isMonsoon || !hasSelection) return;
+    const opener = document.activeElement;
+    const application = document.getElementById('root');
+    const wasInert = application?.inert ?? false;
+    backdrop.current?.querySelector<HTMLButtonElement>('.secondary-panel__close')?.focus({ preventScroll: true });
+    if (application) application.inert = true;
+    return () => {
+      if (application) application.inert = wasInert;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [isMonsoon, hasSelection]);
+  useLayoutEffect(() => {
+    // Selecting the last unopened run removes its picker; keep keyboard focus in the pane.
+    if (isMonsoon && activeId && document.activeElement === document.body) {
+      backdrop.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    }
+  }, [isMonsoon, activeId]);
+  function dismiss(action: () => void) {
+    if (pendingExit.current) return;
+    if (!isMonsoon || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { action(); return; }
+    pendingExit.current = action;
+    setLeaving(true);
+  }
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    let current = true;
+    const animations = backdrop.current?.getAnimations() ?? [];
+    const finish = () => {
+      if (!current) return;
+      current = false;
+      const action = pendingExit.current;
+      pendingExit.current = null;
+      setLeaving(false);
+      action?.();
+    };
+    // Detaching Electron's native view may pause the compositor's animation clock.
+    const end = Math.max(0, ...animations.map(animation => Number(animation.effect?.getComputedTiming().endTime) || 0));
+    const timer = window.setTimeout(finish, end);
+    void Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [leaving]);
   if (!selected) return null;
 
-  return (
-    <div className="execution-surface-backdrop" style={{ ...backdropStyle, right: reservedRight }}>
-      <section className="execution-surface-panel" role="dialog" aria-modal="true" aria-label={t('chat.execution.window')} style={panelStyle}>
-        <header style={headerStyle}>
+  return createPortal(
+    <div ref={backdrop} inert={leaving} data-closing={leaving || undefined}
+      className={`execution-surface-backdrop${isMonsoon ? ' monsoon-execution-backdrop secondary-panel-backdrop' : ''}`}
+      style={isMonsoon ? undefined : { ...backdropStyle, right: reservedRight }}>
+      <section className={`execution-surface-panel${isMonsoon ? ' monsoon-execution-panel secondary-panel' : ''}`}
+        role="dialog" aria-modal="true" aria-label={isMonsoon ? undefined : t('chat.execution.window')} aria-labelledby={isMonsoon ? titleId : undefined}
+        onKeyDown={isMonsoon ? event => {
+          if (event.key === 'Escape' && !event.defaultPrevented) {
+            event.stopPropagation();
+            dismiss(onClose);
+          } else if (event.key === 'Tab') {
+            const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, [href], [tabindex="0"]');
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+              event.preventDefault();
+              (event.shiftKey ? last : first)?.focus();
+            }
+          }
+        } : undefined}
+        style={isMonsoon ? undefined : { ...panelStyle, ...cycloneDimensions }}>
+        {isMonsoon && <SecondaryPanelHeader title={t('chat.taskboard.executionView')} titleId={titleId}
+          context={`${t('dashboard.feature.monsoon')} / ${t('chat.taskboard.title')}`}
+          closeLabel={t('chat.execution.collapse')} onClose={() => dismiss(onClose)} />}
+        <Toolbar className={isMonsoon ? 'secondary-panel__toolbar' : undefined} style={isMonsoon ? undefined : headerStyle}>
           <div className="execution-surface-tabs" style={tabListStyle} aria-label={t('chat.execution.openTabs')}>
             {tabs.map(item => <div className="execution-surface-tab" key={item.id} style={tabItemStyle}>
-              <button className="execution-surface-tab__select" type="button" onClick={() => onSelect(item.id)} title={item.command} style={{ ...tabStyle, ...(item.id === selected.id ? activeTabStyle : {}) }}>
-                <span style={{ ...dotStyle, ...(item.status === 'failed' ? failedDotStyle : {}) }} />
+              <button className={`execution-surface-tab__select${isMonsoon ? ' work-tile work-control' : ''}`}
+                type="button" onClick={() => onSelect(item.id)} title={item.command} aria-pressed={item.id === selected.id}
+                data-work-tone={isMonsoon ? observationTone(item.status) : undefined} style={isMonsoon ? undefined : { ...tabStyle, ...(item.id === selected.id ? activeTabStyle : {}) }}>
+                {!isMonsoon && <span style={{ ...dotStyle, ...(item.status === 'failed' ? failedDotStyle : {}) }} />}
                 <span style={tabLabelStyle}>{tabLabel(item, fallbackLabel(item.viewer))}</span>
               </button>
-              <button className="execution-surface-tab__close" type="button" onClick={() => onCloseTab(item.id)} title={t('chat.execution.closeTab')} aria-label={t('chat.execution.closeTabNamed', { name: tabLabel(item, fallbackLabel(item.viewer)) })} style={tabCloseStyle}>×</button>
+              <button className={`execution-surface-tab__close${isMonsoon ? ' work-control' : ''}`} type="button"
+                onClick={() => tabs.length === 1 ? dismiss(() => onCloseTab(item.id)) : onCloseTab(item.id)}
+                title={t('chat.execution.closeTab')} aria-label={t('chat.execution.closeTabNamed', { name: tabLabel(item, fallbackLabel(item.viewer)) })} style={tabCloseStyle}>×</button>
             </div>)}
           </div>
+          {available.length > 0 && <select className="execution-surface-open work-control" value=""
+            aria-label={t('chat.taskboard.openAnotherExecution')} title={t('chat.taskboard.openAnotherExecution')}
+            onChange={event => onSelect(event.currentTarget.value)}>
+            <option disabled value="">{t('chat.taskboard.openAnotherExecution')}</option>
+            {available.map(item => <option key={item.id} value={item.id}>{tabLabel(item, fallbackLabel(item.viewer))}</option>)}
+          </select>}
           {canTerminateExecution(selected) && (
-            <button className="execution-surface-action execution-surface-action--danger" type="button" onClick={() => onTerminate(selected.id)} disabled={closingId === selected.id || selected.status === 'cancelling'} style={terminateStyle}>
+            <button className={`execution-surface-action execution-surface-action--danger${isMonsoon ? ' work-control' : ''}`} type="button" onClick={() => onTerminate(selected.id)} disabled={closingId === selected.id || selected.status === 'cancelling'} style={terminateStyle}>
               {selected.viewer === 'browser'
                 ? t(closingId === selected.id || selected.status === 'cancelling' ? 'chat.execution.closingBrowser' : 'chat.execution.closeBrowser')
                 : t(closingId === selected.id || selected.status === 'cancelling' ? 'chat.execution.terminating' : 'chat.execution.terminate')}
             </button>
           )}
-          <button className="execution-surface-action execution-surface-action--icon" type="button" onClick={onClose} title={t('chat.execution.collapse')} aria-label={t('chat.execution.collapse')} style={closeStyle}>×</button>
-        </header>
-        <div style={contentStyle}>
-          <ExecutionSurfaceViewport scope={scope} ownerId={ownerId} item={selected} onBack={onClose} suspendNativeSurface={closingId === selected.id} />
+          {!isMonsoon && <button className="execution-surface-action execution-surface-action--icon" type="button" onClick={onClose} title={t('chat.execution.collapse')} aria-label={t('chat.execution.collapse')} style={closeStyle}>×</button>}
+        </Toolbar>
+        {isMonsoon && error && <div role="alert" className="execution-surface-error">{error}</div>}
+        <div className={isMonsoon ? 'execution-surface-viewport' : undefined} style={contentStyle}>
+          <ExecutionSurfaceViewport scope={scope} ownerId={ownerId} item={selected} onBack={() => dismiss(onClose)} suspendNativeSurface={leaving || closingId === selected.id} />
         </div>
       </section>
-    </div>
+    </div>, document.body
   );
 
   function fallbackLabel(viewer?: string): string {
@@ -85,7 +173,7 @@ const backdropStyle: React.CSSProperties = {
   left: 0,
   top: 0,
   bottom: 0,
-  zIndex: 40,
+  zIndex: 200,
   display: 'grid',
   placeItems: 'center',
   padding: '12px',
@@ -93,11 +181,13 @@ const backdropStyle: React.CSSProperties = {
   backdropFilter: 'blur(5px)',
   WebkitBackdropFilter: 'blur(5px)',
 };
-const panelStyle: React.CSSProperties = {
+const cycloneDimensions: React.CSSProperties = {
   width: 'min(70vw, 1180px)',
   maxWidth: 'calc(100vw - 48px)',
   height: 'min(78vh, 840px)',
   maxHeight: 'calc(100vh - 24px)',
+};
+const panelStyle: React.CSSProperties = {
   overflow: 'hidden',
   display: 'flex',
   flexDirection: 'column',

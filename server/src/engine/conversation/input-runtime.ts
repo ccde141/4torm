@@ -1,6 +1,6 @@
 import { ConversationInputInbox, type InputReceipt } from './input-inbox.js';
 import { appendConversationInput, saveInputCheckpoint, type InputCheckpoint, type InputOwner } from './input-journal.js';
-import type { ContextMessage } from '../shared/types.js';
+import { INCOMPLETE_TOOL_RESULT, type ContextMessage } from '../shared/types.js';
 import type { ReActSteering } from '../shared/react/steering.js';
 
 export type ConversationInputEvent =
@@ -8,7 +8,7 @@ export type ConversationInputEvent =
   | { type: 'input-received'; receipt: InputReceipt }
   | { type: 'input-context'; runId: string; checkpoint: InputCheckpoint }
   | { type: 'input-closed'; runId: string; retained: InputReceipt[] }
-  | { type: 'input-skipped'; tool: string; reason: string };
+  | { type: 'input-skipped'; tool: string; reason: string; inputId?: string };
 
 /** One interactive run, never shared with Tide or another session/ask-resume execution. */
 export class ConversationInputRuntime {
@@ -18,10 +18,11 @@ export class ConversationInputRuntime {
   private dirty = false;
   private includedIds: string[] = [];
   private closing?: Promise<InputReceipt[]>;
+  private readonly pendingListeners = new Set<() => void>();
   readonly steering: ReActSteering;
 
   constructor(private readonly dataDir: string, readonly owner: InputOwner,
-    private readonly emit: (event: ConversationInputEvent) => void) {
+    private readonly emit: (event: ConversationInputEvent) => unknown) {
     this.inbox = new ConversationInputInbox(owner.runId, receipt => appendConversationInput(dataDir, owner, receipt));
     this.steering = {
       hasPending: () => this.inbox.hasPending(),
@@ -29,9 +30,9 @@ export class ConversationInputRuntime {
         const batch = this.inbox.drain();
         this.includedIds.push(...batch.map(receipt => receipt.id));
         this.dirty ||= batch.length > 0;
-        return batch.map(receipt => receipt.content);
+        return batch.map(({ id, content }) => ({ id, content }));
       },
-      onSkipped: (tool, reason) => emit({ type: 'input-skipped', tool, reason }),
+      onSkipped: (tool, reason) => emit({ type: 'input-skipped', tool, reason, inputId: this.inbox.firstPendingId() }),
     };
   }
 
@@ -44,7 +45,14 @@ export class ConversationInputRuntime {
   async submit(value: unknown): Promise<InputReceipt> {
     const receipt = await this.inbox.submit(value);
     this.emit({ type: 'input-received', receipt });
+    if (this.inbox.hasPending()) for (const listener of this.pendingListeners) listener();
     return receipt;
+  }
+
+  subscribePending(listener: () => void): () => void {
+    this.pendingListeners.add(listener);
+    if (this.inbox.hasPending()) listener();
+    return () => { this.pendingListeners.delete(listener); };
   }
 
   async beforeModel(): Promise<void> {
@@ -78,7 +86,8 @@ export class ConversationInputRuntime {
       includedIds: [...this.includedIds], closed,
     };
     await saveInputCheckpoint(this.dataDir, this.owner, checkpoint);
-    this.emit({ type: 'input-context', runId: this.owner.runId, checkpoint });
+    // A journaled transport can return completion of its replayable event append.
+    await this.emit({ type: 'input-context', runId: this.owner.runId, checkpoint });
   }
 }
 
@@ -93,7 +102,7 @@ export function snapshotContext(messages: ContextMessage[]): ContextMessage[] {
     const completed = new Set(context.slice(index + 1, end).map(message => message.toolCallId));
     const missing = calls.filter(call => !completed.has(call.id)).map(call => ({
       role: 'tool' as const, toolCallId: call.id,
-      content: '[Not completed in this execution segment; await explicit human continuation.]',
+      content: INCOMPLETE_TOOL_RESULT, toolOk: false,
     }));
     context.splice(end, 0, ...missing);
     index = end + missing.length - 1;

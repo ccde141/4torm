@@ -63,3 +63,25 @@ test('running context supersedes newly computed saved previews; stopped context 
   assert.equal((await fs.readdir(path.dirname(writer.file))).includes(path.basename(writer.file)), true,
     'a token preview must not clean up source journals');
 });
+
+test('a deleted or pre-compaction orphan run cannot inflate the next input estimate', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-preview-archived-run-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const session: MonsoonSession = { id: 's', agentId: 'a', agentName: 'Fixture', title: 'Fixture',
+    systemPrompt: '', model: 'removed:model', revision: 3, messageRevision: 3,
+    createdAt: timestamp, updatedAt: timestamp, deletedMessageIds: ['deleted'], messages: [{
+      id: 'summary', role: 'system', type: 'compact-marker', content: 'Kept summary',
+      timestamp: new Date(Date.now() + 60_000).toISOString(),
+    }] };
+  const preview = createMonsoonInputPreview(dataDir);
+  const before = (await preview(session)).currentInput?.tokens;
+  const journal = new FileMonsoonTurnJournal(dataDir);
+  for (const id of ['deleted', 'old-orphan']) {
+    const writer = await journal.begin('a', 's', id, 1);
+    await writer.append({ type: 'input-context', checkpoint: { context: [
+      { role: 'assistant', content: 'Old output '.repeat(10_000) },
+    ] } });
+  }
+  assert.equal((await preview(session)).currentInput?.tokens, before);
+});

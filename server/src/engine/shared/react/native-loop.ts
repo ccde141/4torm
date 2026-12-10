@@ -25,6 +25,7 @@ import { applyPendingInput, skipNativeTools, type ReActSteering } from './steeri
 import {
   abortedTermination,
   anomalyTermination,
+  completionRequiredError,
   failedTermination,
   modelOutputLimitError,
   reactError,
@@ -67,7 +68,7 @@ export interface LLMCaller {
     tools?: import('../tool-defs-loader').ToolDef[],
     onReasoning?: (chunk: string) => void,
     onToolProgress?: (progress: ToolPreparationProgress) => void,
-  ): Promise<{ content: string; reasoningContent?: string; reasoningEnvelope?: ProviderReasoningEnvelope; finishReason: 'stop' | 'length' | 'tool_calls' | null; usage?: TokenUsage; toolCalls?: import('../types').NativeToolCall[] }>;
+  ): Promise<{ content: string; reasoningContent?: string; reasoningEnvelope?: ProviderReasoningEnvelope; modelHistoryState?: import('../../../model-runtime/contracts/reasoning-state.js').ModelHistoryState; finishReason: 'stop' | 'length' | 'tool_calls' | null; usage?: TokenUsage; toolCalls?: import('../types').NativeToolCall[] }>;
 }
 
 /** 工具调用抽象——调用方注入具体实现 */
@@ -101,9 +102,19 @@ export type ReActStreamEvent = ModelRequestUsageEvent
   | { type: 'error'; message: string };
 
 /** ReAct 循环参数 */
+export interface ReActFinishDirective {
+  notices: readonly string[];
+  /** Apply a new model boundary even when the framework has no text notice to insert. */
+  continue: boolean;
+}
+
+export function finishDirective(value: readonly string[] | ReActFinishDirective): ReActFinishDirective {
+  return 'notices' in value ? value : { notices: value, continue: false };
+}
+
 export interface ReActLoopParams {
   /** Optional owner-managed handoff at a natural finish boundary; never acknowledges work. */
-  beforeFinish?: () => Promise<readonly string[]>;
+  beforeFinish?: () => Promise<readonly string[] | ReActFinishDirective>;
   /** Retain a completed reply before an owner waits for correspondence. Opt-in only. */
   retainBeforeFinish?: boolean;
   retainFinalContext?: boolean;
@@ -151,9 +162,9 @@ export interface NativeReActLoopParams extends ReActLoopParams {
    * - 模型某轮调用了 `completion.tool` → 该工具执行结果即最终交付，立刻终结（autoOutcome='completed'）。
    * - 模型某轮无 tool_call（想用文本收尾）→ 绝不当交付，注入"继续/必须调用终结工具"提示推它继续。
    *
-   * 用于信风自动模式（complete_task）。手动/普通会话不传 → 行为完全不变。
+   * With a reminder policy, only a successful tool call can complete the round.
    */
-  completion?: { tool: string };
+  completion?: { tool: string; reminder?: { text: string; maxReminders: number } };
 }
 
 /** 工具异常 hook 返回的挂起决策 */
@@ -225,16 +236,19 @@ function toolMessage(toolCallId: string, content: string, toolOk: boolean): Cont
 }
 
 export async function runReActLoopNative(params: NativeReActLoopParams): Promise<ReActLoopResult> {
-  const { messages: msgs, llm, tools, toolDefs, onEvent, signal } = params;
+  const { messages: msgs, llm, tools, toolDefs, onEvent, signal, completion } = params;
   const maxTurns = params.maxTurns ?? MAX_TURNS;
   const allToolCalls: ToolCallRecord[] = [];
   let latestUsage: TokenUsage | undefined;
   const answerParts: string[] = [];
   const protocolRecovery = new ToolCallRecovery();
-  const allowedTools = new Set([
+  const completionReminder = completion?.reminder;
+  let remindersRemaining = completionReminder?.maxReminders ?? Number.POSITIVE_INFINITY;
+  const currentTools = () => new Set([
     ...toolDefs.map(tool => tool.name),
     ...(params.completion ? [params.completion.tool] : []),
   ]);
+  let allowedTools = currentTools();
 
   for (let turn = 0; turn < maxTurns; turn++) {
     if (signal?.aborted) {
@@ -259,13 +273,16 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
     let content: string;
     let reasoningContent: string | undefined;
     let reasoningEnvelope: ProviderReasoningEnvelope | undefined;
+    let modelHistoryState: import('../../../model-runtime/contracts/reasoning-state.js').ModelHistoryState | undefined;
     let finishReason: 'stop' | 'length' | 'tool_calls' | null;
     let toolCalls: import('../types').NativeToolCall[] | undefined;
     try {
       const result = await callPreparedModel(llm, msgs, signal, { onChunk, onReasoning, onToolProgress, onEvent }, toolDefs);
+      allowedTools = currentTools();
       content = result.content;
       reasoningContent = result.reasoningContent;
       reasoningEnvelope = result.reasoningEnvelope;
+      modelHistoryState = result.modelHistoryState;
       finishReason = result.finishReason;
       toolCalls = result.toolCalls;
       latestUsage = result.usage;
@@ -298,7 +315,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
         turns: turn + 1, usage: latestUsage, termination: abortedTermination() };
     }
     if (params.steering?.hasPending()) {
-      msgs.push(createAssistantContextMessage(content, toolCalls, reasoningContent, reasoningEnvelope));
+      msgs.push(createAssistantContextMessage(content, toolCalls, reasoningContent, reasoningEnvelope, modelHistoryState));
       skipNativeTools(params, toolCalls ?? [], allToolCalls);
       const visible = toolReplyDisplayText(content, allowedTools);
       if (visible.trim()) answerParts.push(visible);
@@ -310,7 +327,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
       const failure = modelOutputLimitError('react.native.output');
       const partial = completeAnswer(answerParts, content);
       if (content.trim() || reasoningContent || reasoningEnvelope) {
-        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
       }
       onEvent?.({ type: 'error', message: failure.message });
       return { content: partial || `[错误] ${failure.message}`, rawContent: partial,
@@ -322,7 +339,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
     // 无工具调用：普通模式交付文本；显式终结模式继续等待终结工具。
     if (!toolCalls || toolCalls.length === 0) {
       if (leakedCall) {
-        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
         if (protocolRecovery.retry(msgs, true)) continue;
         const failure = reactErrorData('MODEL_PROTOCOL_ERROR', 'protocol',
           '模型未能提交有效的工具调用，正文中的操作未执行', 'react.native.protocol');
@@ -333,7 +350,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
       // length 截断且有内容时继续生成，不把半句当最终结果。
       if (finishReason === 'length' && content.trim()) {
         answerParts.push(content);
-        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
         msgs.push({
           role: 'user',
           content: '【系统：续写指令】你上一条输出因长度上限被截断。请直接从被截断处紧接着往下写，补全剩余内容。严禁重复已输出的内容，严禁重头叙述。',
@@ -341,31 +358,41 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
         continue;
       }
       // 显式终结门（opt-in）：无 tool_call = 没有显式终结，绝不把文本当交付。
-      if (params.completion) {
-        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
-        msgs.push({ role: 'user', content: content.trim()
-          ? `【系统提示】纯文本不代表交接完成。若工作已完成，请调用 ${params.completion.tool}；否则继续工作或使用所需工具。`
-          : `【系统提示】请继续推进任务；完成后调用 ${params.completion.tool} 交接。` });
+      if (completion) {
+        msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
+        if (remindersRemaining <= 0) {
+          const failure = completionRequiredError(completion.tool, 'react.native.completion');
+          return { content, rawContent: content, toolCalls: allToolCalls, turns: turn + 1,
+            usage: latestUsage, termination: failedTermination(failure) };
+        }
+        remindersRemaining--;
+        if (completionReminder) {
+          msgs.push({ role: 'user', origin: 'framework', content: completionReminder.text });
+        } else {
+          msgs.push({ role: 'user', content: content.trim()
+            ? `【系统提示】纯文本不代表交接完成。若工作已完成，请调用 ${completion.tool}；否则继续工作或使用所需工具。`
+            : `【系统提示】请继续推进任务；完成后调用 ${completion.tool} 交接。` });
+        }
         continue;
       }
 
       if (content.trim()) {
-        if (params.retainBeforeFinish) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+        if (params.retainBeforeFinish) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
         if (params.beforeFinish) {
-          const notices = await params.beforeFinish();
+          const { notices, continue: resume } = finishDirective(await params.beforeFinish());
           if (signal?.aborted) {
             const partial = completeAnswer(answerParts, content);
             return { content: partial || '[中止]', rawContent: partial, toolCalls: allToolCalls,
               turns: turn + 1, usage: latestUsage, termination: abortedTermination() };
           }
-          if (notices.length || params.steering?.hasPending()) {
-            if (!params.retainBeforeFinish) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+          if (resume || notices.length || params.steering?.hasPending()) {
+            if (!params.retainBeforeFinish) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
             msgs.push(...notices.map(content => ({ role: 'user' as const, origin: 'framework' as const, content })));
             continue;
           }
         }
         const answer = completeAnswer(answerParts, content);
-        if (!params.retainBeforeFinish && (params.steering || params.retainFinalContext)) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope));
+        if (!params.retainBeforeFinish && (params.steering || params.retainFinalContext)) msgs.push(createAssistantContextMessage(content, undefined, reasoningContent, reasoningEnvelope, modelHistoryState));
         return {
           content: answer, rawContent: answer, toolCalls: allToolCalls, turns: turn + 1,
           usage: latestUsage, termination: succeededTermination(),
@@ -388,7 +415,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
     if (finishReason === 'length') {
       if (content.trim()) answerParts.push(content);
       msgs.push(createAssistantContextMessage(
-        content || '（工具调用因输出长度上限被截断）', undefined, reasoningContent, reasoningEnvelope,
+        content || '（工具调用因输出长度上限被截断）', undefined, reasoningContent, reasoningEnvelope, modelHistoryState,
       ));
       msgs.push({
         role: 'user',
@@ -399,7 +426,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
 
     // ── 有工具调用：先把 assistant(tool_calls) 消息入历史（含可能的并发思考文本）──
     if (content.trim()) answerParts.push(content);
-    msgs.push(createAssistantContextMessage(content, toolCalls, reasoningContent, reasoningEnvelope));
+    msgs.push(createAssistantContextMessage(content, toolCalls, reasoningContent, reasoningEnvelope, modelHistoryState));
 
     // ── 逐个执行工具，回填 role:'tool' 配对消息 ──
     // 注：tool-call/tool-result 事件由 ToolCaller 内部 emit（带 ok 状态），
@@ -527,11 +554,10 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
   const last = msgs.filter(m => m.role === 'assistant').pop();
   const raw = last?.content ?? '';
   const answer = answerParts.length > 0 ? completeAnswer(answerParts) : raw.trim();
-  // completion 门下耗尽 MAX_TURNS 仍未显式封口（如模型一直在调工具从不收口）：
-  // 系统兜底强制封口，照样交接下游 + 打 anomaly 标记，绝不让下游因收不到信封而永久卡死。
-  if (params.completion && tools) {
-    const sealed = normalizeToolCallResult(await tools.call(params.completion.tool, {
-      note: `【异常自动封口】达到最大轮次（${maxTurns}）仍未显式调用 ${params.completion.tool}，已按当前信封内容强制封口。`,
+  // Preserve the legacy fallback only for callers without an explicit reminder policy.
+  if (completion && tools && !completionReminder) {
+    const sealed = normalizeToolCallResult(await tools.call(completion.tool, {
+      note: `【异常自动封口】达到最大轮次（${maxTurns}）仍未显式调用 ${completion.tool}，已按当前信封内容强制封口。`,
     })).result;
     const failure = reactErrorData(
       'REACT_TURN_LIMIT', 'protocol', `工具循环达到 ${maxTurns} 轮上限`, 'react.native.loop',
@@ -546,6 +572,7 @@ export async function runReActLoopNative(params: NativeReActLoopParams): Promise
   );
   return {
     content: answer || '（达到最大轮次）', rawContent: answer, toolCalls: allToolCalls,
-    turns: maxTurns, usage: latestUsage, termination: anomalyTermination(failure),
+    turns: maxTurns, usage: latestUsage,
+    termination: completionReminder ? failedTermination(failure) : anomalyTermination(failure),
   };
 }

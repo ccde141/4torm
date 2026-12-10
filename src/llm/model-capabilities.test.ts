@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { IMAGE_INPUT_CHECK_METHOD } from '../../server/src/shared/model-image-input.js';
 import {
   readModelCapability,
   retainProviderCapabilities,
@@ -36,6 +37,22 @@ test('versioned explicit rejection remains a valid unsupported result', () => {
       demo: { tools: { status: 'unsupported', checkedAt: 'now', method: 'forced-tool-v1' } },
     },
   }, 'demo', 'tools')?.status, 'unsupported');
+});
+
+test('image input projects old success and ignores old negative results', () => {
+  const provider = {
+    modelCapabilities: {
+      oldPositive: { vision: { status: 'supported', checkedAt: 'then' } },
+      oldNegative: { vision: { status: 'unsupported', checkedAt: 'then' } },
+      accepted: { vision: { status: 'accepted', checkedAt: 'now', method: IMAGE_INPUT_CHECK_METHOD } },
+      rejected: { vision: { status: 'unsupported', checkedAt: 'now', method: IMAGE_INPUT_CHECK_METHOD } },
+    },
+  } as const;
+
+  assert.deepEqual(readModelCapability(provider, 'oldPositive', 'vision'), { status: 'accepted', checkedAt: 'then' });
+  assert.equal(readModelCapability(provider, 'oldNegative', 'vision'), undefined);
+  assert.deepEqual(readModelCapability(provider, 'accepted', 'vision'), provider.modelCapabilities.accepted.vision);
+  assert.deepEqual(readModelCapability(provider, 'rejected', 'vision'), provider.modelCapabilities.rejected.vision);
 });
 
 test('structured capability result takes priority and preserves sibling results', () => {

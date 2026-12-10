@@ -9,9 +9,8 @@
 .confirm-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  --panel-backing-surface: rgb(0 0 0 / .55);
+  --panel-backing-filter: var(--glass-inset-filter);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -25,10 +24,10 @@
 
 /* 毛玻璃主体 + 贝塞尔回弹进场（--motion-modal-ease = ease-out-back，带超调） */
 .confirm-dialog {
+  position: relative;
   width: min(400px, calc(100vw - 48px));
-  background: var(--glass-bg-strong, var(--glass-bg));
-  backdrop-filter: blur(var(--glass-blur, 12px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 12px));
+  --panel-backing-surface: var(--glass-bg-strong);
+  --panel-backing-filter: var(--floating-filter);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
@@ -88,6 +87,8 @@
 
 .confirm-btn--cancel {
   background: rgba(255, 255, 255, 0.04);
+  -webkit-backdrop-filter: var(--glass-control-filter);
+  backdrop-filter: var(--glass-control-filter);
   color: var(--color-text-secondary);
 }
 .confirm-btn--cancel:hover { color: var(--color-text-primary); }

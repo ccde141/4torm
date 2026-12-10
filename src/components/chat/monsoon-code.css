@@ -1,0 +1,48 @@
+/* Also available to Monsoon detail panels mounted outside the workspace. */
+:root {
+  --monsoon-code-surface: rgb(16 23 30 / 78%);
+  --monsoon-code-border: rgb(198 215 229 / 18%);
+  --monsoon-code-ink: #edf2f6;
+}
+
+/* The Markdown renderer places the formatted block inside the fence's native pre.
+   Give the panel the only painted box and let its inner pre own horizontal scroll. */
+.monsoon-workspace .md-rendered pre:has(> .md-code-block) {
+  display: contents;
+}
+.monsoon-workspace .md-code-block {
+  background: var(--monsoon-code-surface);
+  border-color: var(--monsoon-code-border);
+  border-radius: 8px;
+  text-shadow: none;
+}
+.monsoon-workspace .md-code-block__header {
+  background: transparent;
+  border-bottom-color: var(--monsoon-code-border);
+}
+.monsoon-workspace :is(.md-code-block__lang, .md-code-block__copy) {
+  color: #c2ced8;
+}
+.monsoon-workspace .md-code-block__copy:is(:hover, :focus-visible) {
+  background: rgb(235 245 255 / 9%);
+  color: var(--monsoon-code-ink);
+}
+.monsoon-workspace .md-code-block > .md-code-block__body {
+  margin: 0;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--monsoon-code-ink);
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  overflow-x: auto;
+}
+.monsoon-workspace .md-inline-code {
+  padding: .03em .26em;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: inherit;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}

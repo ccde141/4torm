@@ -1,4 +1,5 @@
-import type { ContextMessage } from '../../shared/types';
+import type { LLMResult } from '../../shared/llm-bridge.js';
+import { createAssistantContextMessage } from '../../shared/provider-messages.js';
 
 export interface MeetingReasoningTarget {
   reasoning?: string;
@@ -10,12 +11,8 @@ export function appendMeetingReasoning(target: MeetingReasoningTarget, chunk: st
 }
 
 export function createChairAssistantMessage(
-  content: string,
-  reasoningContent?: string,
-): ContextMessage {
-  return {
-    role: 'assistant',
-    content,
-    ...(reasoningContent ? { reasoningContent } : {}),
-  };
+  reply: Pick<LLMResult, 'content' | 'reasoningContent' | 'reasoningEnvelope' | 'modelHistoryState'>,
+) {
+  return createAssistantContextMessage(reply.content, undefined, reply.reasoningContent,
+    reply.reasoningEnvelope, reply.modelHistoryState);
 }

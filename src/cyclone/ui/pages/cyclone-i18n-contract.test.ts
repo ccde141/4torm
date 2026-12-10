@@ -1,8 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { LocaleProvider } from '../../../i18n/LocaleContext';
+import { cycloneSeatChatEn, cycloneSeatChatZh } from '../../../i18n/cyclone-seat-chat-messages';
+import CycloneStreamFeedback from './CycloneStreamFeedback';
 
 const read = (name: string) => fs.readFileSync(`src/cyclone/ui/pages/${name}`, 'utf8');
+
+test('cyclone stream copy preserves both full bilingual packs at compact phrase lengths', () => {
+  const keys = Object.keys(cycloneSeatChatZh) as (keyof typeof cycloneSeatChatZh)[];
+  for (const [pool, count] of [['fast', 27], ['slow', 27], ['reasoning', 26], ['writing', 10]] as const) {
+    const poolKeys = keys.filter(key => key.startsWith(`cyclone.stream.${pool}.`));
+    assert.equal(poolKeys.length, count);
+    for (const key of poolKeys) {
+      assert.match(cycloneSeatChatZh[key], /^\p{Script=Han}{5}…$/u, key);
+      assert.match(cycloneSeatChatEn[key], /^[\p{Script=Latin}’'-]+(?: [\p{Script=Latin}’'-]+){1,2}…$/u, key);
+    }
+  }
+});
+
+test('cyclone renders external phase fallbacks without the Monsoon status component', () => {
+  for (const file of ['RoomComposer.tsx', 'SeatChat.tsx', 'SeatDispatchActivity.tsx']) {
+    assert.doesNotMatch(read(file), /ExecutionStatusBar/);
+  }
+  const html = renderToStaticMarkup(createElement(LocaleProvider, null,
+    createElement(CycloneStreamFeedback, { label: '外部运行中', target: 'notes.md', className: 'fixture' })));
+  assert.match(html, /chat__execution-status stream-feedback fixture/);
+  assert.match(html, /data-stream-glyph="waiting"/);
+  assert.match(html, /外部运行中/);
+  assert.match(html, /notes\.md/);
+  assert.doesNotMatch(html, /stream-feedback__fact/);
+});
 
 test('cyclone activity cards localize framework copy without translating payloads', () => {
   const files = [

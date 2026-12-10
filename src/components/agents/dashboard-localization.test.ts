@@ -8,7 +8,7 @@ import { resolveMessage, type Locale } from '../../i18n/locale';
 import { SYSTEM_STATUSES } from '../../store/statuses';
 import type { Agent } from '../../types';
 import { projectAgentActivity, type AgentActivityView } from './dashboard-activity';
-import { DashboardStatusFilters, DashboardStatusSummary } from './DashboardStatusControls';
+import { DashboardStatusFilters, DashboardStatusSummary, DashboardStyleFilters } from './DashboardStatusControls';
 
 // Card styles have no server-rendering behavior.
 registerHooks({ load(url, context, nextLoad) {
@@ -21,19 +21,46 @@ function render(locale: Locale, node: ReactNode) {
     { value: { locale, setLocale: () => {}, t: (key, values) => resolveMessage(locale, key, values) } }, node));
 }
 
-test('控制台汇总按语言显示智能体、空闲和会话，保留原数量', () => {
-  const summary = createElement(DashboardStatusSummary, { totalAgents: 6, idleAgents: 4, totalSessions: 12 });
+test('控制台汇总按语言显示智能体、各状态和会话，刻度与数量一致', () => {
+  const summary = createElement(DashboardStatusSummary, {
+    activityKinds: ['idle', 'idle', 'running', 'waiting', 'offline', 'unknown'],
+    totalSessions: 12,
+  });
   const zh = render('zh-CN', summary);
   assert.match(zh, />6<\/span><span>智能体<\/span>/);
-  assert.match(zh, />4<\/span><span>空闲<\/span>/);
+  assert.match(zh, />2<\/span><span>空闲<\/span>/);
+  assert.match(zh, />1<\/span><span>工作中<\/span>/);
+  assert.match(zh, />1<\/span><span>等待中<\/span>/);
+  assert.match(zh, />1<\/span><span>模型不可用<\/span>/);
+  assert.match(zh, />1<\/span><span>状态未知<\/span>/);
   assert.match(zh, />12<\/span><span>会话<\/span>/);
+  assert.deepEqual([...zh.matchAll(/data-kind="([^"]+)"/g)].map(match => match[1]),
+    ['idle', 'idle', 'running', 'waiting', 'offline', 'unknown']);
   assert.doesNotMatch(zh, /已确认|Agent|Sessions/);
   const en = render('en-US', summary);
   assert.match(en, />6<\/span><span>Agents<\/span>/);
-  assert.match(en, />4<\/span><span>Idle<\/span>/);
+  assert.match(en, />2<\/span><span>Idle<\/span>/);
+  assert.match(en, />1<\/span><span>Working<\/span>/);
+  assert.match(en, />1<\/span><span>Waiting<\/span>/);
+  assert.match(en, />1<\/span><span>Model unavailable<\/span>/);
+  assert.match(en, />1<\/span><span>Unknown<\/span>/);
   assert.match(en, />12<\/span><span>Sessions<\/span>/);
   assert.doesNotMatch(en, /confirmed|[\u4e00-\u9fff]/i);
   assert.equal(render('zh-CN', summary), zh);
+});
+
+test('没有智能体时不显示刻度，队伍较大时合并同状态刻度但保留准确数量', () => {
+  const empty = render('en-US', createElement(DashboardStatusSummary, { activityKinds: [], totalSessions: 0 }));
+  assert.doesNotMatch(empty, /dashboard__info-meter/);
+  const large = render('en-US', createElement(DashboardStatusSummary, {
+    activityKinds: [...Array.from({ length: 20 }, () => 'idle' as const), 'running'],
+    totalSessions: 35,
+  }));
+  assert.match(large, /dashboard__info-meter--scaled/);
+  assert.match(large, /data-kind="idle"[^>]*flex-grow:20/);
+  assert.match(large, /data-kind="running"[^>]*flex-grow:1/);
+  assert.match(large, />20<\/span><span>Idle<\/span>/);
+  assert.match(large, />1<\/span><span>Working<\/span>/);
 });
 
 test('内置状态筛选全部跟随语言，切换语言不改变筛选标识和选中状态', () => {
@@ -43,6 +70,8 @@ test('内置状态筛选全部跟随语言，切换语言不改变筛选标识�
     assert.deepEqual([...html.matchAll(/value="([^"]+)"/g)].map(match => match[1]),
       ['all', 'idle', 'busy', 'waiting', 'unknown']);
     assert.match(html, /value="busy"[^>]*aria-pressed="true"/);
+    assert.match(html, /value="unknown"[^>]*--dashboard-filter-lamp:var\(--work-error-lamp\)/);
+    assert.match(html, /role="group" aria-labelledby=/);
     assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 1);
     if (locale === 'zh-CN') {
       for (const label of ['全部', '空闲', '工作中', '等待中', '状态未知']) assert.ok(html.includes(label));
@@ -58,6 +87,19 @@ const agent: Agent = { id: 'agent-fixture', name: '研究员 Alice', role: '原�
   model: 'provider:model-fixture', description: '', status: 'idle', createdAt: '', updatedAt: '', tasksCompleted: 0 };
 const base: AgentActivityView = { kind: 'idle', label: 'LEGACY_PRESENTATION',
   summary: '当前未观察到执行中的事项', source: 'Agent 活动状态', complete: true, events: [] };
+
+test('工作风格筛选与卡片文案跟随语言，历史配置显示默认档位', () => {
+  for (const [locale, labels] of [
+    ['zh-CN', ['全部', '严谨执行', '均衡回应', '独特构想']],
+    ['en-US', ['All', 'Rigorous engineering', 'Everyday balance', 'Role-led creativity']],
+  ] as const) {
+    const html = render(locale, createElement(DashboardStyleFilters, { filter: 'balanced', onSelect() {} }));
+    assert.match(html, /value="balanced"[^>]*aria-pressed="true"/);
+    assert.deepEqual([...html.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]), labels);
+    const card = render(locale, createElement(AgentCard, { agent, activity: base, onClick() {} }));
+    assert.ok(card.includes(`data-agent-style="balanced">${labels[2]}</span>`));
+  }
+});
 
 test('卡片状态使用同一语言源，用户名称与角色不受标签翻译影响', () => {
   const idle = render('en-US', createElement(AgentCard, { agent, activity: base, onClick: () => {} }));

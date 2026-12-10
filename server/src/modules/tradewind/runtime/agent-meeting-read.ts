@@ -5,8 +5,10 @@ import { getMeetingFileName, getMeetingRoundUsageFileName, getMeetingsDir } from
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import { tradewindRunDir } from '../../../services/data-paths.js';
 import { getActiveTradewindOrchestrator } from '../../../services/tradewind-execution.js';
-import { projectAgentMeetingConversation } from './agent-meeting-view.js';
+import { sameTradewindDataRoot } from '../../../services/tradewind-execution-registry.js';
+import { projectAgentMeetingConversation, type PublicMeetingMessage } from './agent-meeting-view.js';
 import { readTokenUsageFile } from '../../../engine/tradewind/execution/token-usage.js';
+import { meetingDisplayMessages } from '../../../engine/tradewind/execution/meeting-display.js';
 
 interface Input { workflowId: string; executionId: string; nodeId: string;
   scope: 'public' | 'chair'; limit: number; round?: number }
@@ -16,16 +18,27 @@ export async function readAgentMeetingConversation(dataDir: string, input: Input
   const sameExecution = active?.getWorkflowId() === input.workflowId
     && active.getExecutionId() === input.executionId;
   const meeting = sameExecution ? activeMeetings.get(input.nodeId, input.executionId) : undefined;
-  if (meeting?.executionId === input.executionId
+  if (meeting?.executionId === input.executionId && meeting.workflowId === input.workflowId
+    && sameTradewindDataRoot(dataDir, meeting.dataDir)
     && (input.round === undefined || input.round === meeting.session.round)) {
     const session = meeting.session;
+    const participantOrder = session.participants.map(participant => participant.nodeId);
+    const currentParticipants = new Set(participantOrder);
+    const base = {
+      ...input, round: session.round, phase: session.phase, busy: session.busy || Boolean(meeting.roundIdentity),
+      tokenUsage: session.usageRecorder.state,
+      schedule: {
+        ...(meeting.roundIdentity && { runId: meeting.roundIdentity.runId }),
+        chairAgentId: session.chairAgentId, chairNodeId: session.chairNodeId ?? null,
+        participantOrder,
+        candidateNodeIds: meeting.configuredParticipants.map(participant => participant.nodeId)
+          .filter(nodeId => !currentParticipants.has(nodeId)),
+      },
+    };
     return input.scope === 'chair'
-      ? projectAgentMeetingConversation({ ...input, scope: 'chair', round: session.round,
-        phase: session.phase, busy: session.busy, messages: session.chairMessages,
-        tokenUsage: session.usageRecorder.state })
-      : projectAgentMeetingConversation({ ...input, scope: 'public', round: session.round,
-        phase: session.phase, busy: session.busy, messages: session.publicMessages,
-        streamingCurrent: session.streamingCurrent, tokenUsage: session.usageRecorder.state });
+      ? projectAgentMeetingConversation({ ...base, scope: 'chair', messages: session.chairMessages })
+      : projectAgentMeetingConversation({ ...base, scope: 'public', messages: meetingDisplayMessages(session),
+        streamingCurrent: session.streamingCurrent });
   }
   if (input.scope === 'chair') throw missing('会长私聊未归档，当前会议不可读取');
   return archivedMeeting(dataDir, input);
@@ -39,12 +52,13 @@ async function archivedMeeting(dataDir: string, input: Input) {
   const directory = getMeetingsDir(runDir);
   const round = input.round ?? await latestRound(directory, input.nodeId);
   const raw = await readJson(path.join(directory, getMeetingFileName(input.nodeId, round)));
-  if (!Array.isArray(raw) || !raw.every(message => record(message)
+  const messages = record(raw) ? raw.publicMessages : raw;
+  if (!Array.isArray(messages) || !messages.every(message => record(message)
     && typeof message.speaker === 'string' && typeof message.content === 'string'
     && typeof message.timestamp === 'number')) throw corrupt('会议归档格式无效');
   const tokenUsage = await readTokenUsageFile(path.join(directory, getMeetingRoundUsageFileName(input.nodeId, round)));
   return projectAgentMeetingConversation({ ...input, scope: 'public', round, phase: 'archived', busy: false,
-    messages: raw as Array<{ speaker: string; content: string; timestamp: number }>, tokenUsage });
+    messages: messages as PublicMeetingMessage[], tokenUsage });
 }
 
 async function latestRound(directory: string, nodeId: string): Promise<number> {

@@ -8,6 +8,7 @@ import { modelRuntimeRoutes } from '../../routes/model-runtime.js';
 import {
   createProvider, findProvider, patchProvider, publicConfiguration, readProviderDocument,
 } from './provider-store.js';
+import { resolveToolTransportContract } from './tool-transport-contract.js';
 
 async function fixture(t: test.TestContext) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-provider-config-'));
@@ -24,6 +25,22 @@ test('per-model response waits survive storage and public configuration without 
   assert.deepEqual((await publicConfiguration(dataDir)).providers[0].modelResponseWaitMinutes, { a: 180, b: 30 });
   await assert.rejects(patchProvider(dataDir, provider.id, { modelResponseWaitMinutes: { a: 0 } }));
   assert.deepEqual((await findProvider(dataDir, provider.id)).modelResponseWaitMinutes, { a: 180, b: 30 });
+});
+
+test('reasoning policy updates require a supported string and legacy values do not block unrelated edits', async t => {
+  const dataDir = await fixture(t);
+  const id = 'legacy';
+  await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [{
+    id, baseUrl: 'http://127.0.0.1:8080/v1', models: ['local'],
+    modelReasoningHistory: { local: ['reasoning_content'] },
+  }] }));
+  await patchProvider(dataDir, id, { label: 'Local' });
+  await patchProvider(dataDir, id, { modelReasoningHistory: { local: 'reasoning_content' } });
+  await assert.rejects(patchProvider(dataDir, id, { modelReasoningHistory: { local: ['reasoning_content'] } }),
+    { code: 'PROVIDER_CONFIGURATION_INPUT_INVALID' });
+  const stored = await findProvider(dataDir, id);
+  assert.equal(stored.label, 'Local');
+  assert.deepEqual(stored.modelReasoningHistory, { local: 'reasoning_content' });
 });
 
 test('configuration APIs redact credentials while edits retain omitted values and can explicitly clear them', async t => {
@@ -59,6 +76,51 @@ test('configuration APIs redact credentials while edits retain omitted values an
   const deleted = await app.inject({ method: 'DELETE', url: `/api/model-runtime/configuration/providers/${provider.id}` });
   assert.equal(deleted.statusCode, 200);
   assert.deepEqual(await publicConfiguration(dataDir), { providers: [], activeModel: '' });
+});
+
+test('the configuration route reports effective protocol, tool format, and reasoning history for each model', async t => {
+  const dataDir = await fixture(t);
+  const app = Fastify();
+  app.decorate('dataDir', dataDir); app.decorate('projectRoot', dataDir);
+  await app.register(modelRuntimeRoutes, { prefix: '/api/model-runtime' });
+  t.after(() => app.close());
+
+  const local = {
+    id: 'local', baseUrl: 'http://127.0.0.1:8080/v1', providerType: 'openai-compatible',
+    apiKey: 'fixture-api-secret', customHeaders: { authorization: 'fixture-header-secret' },
+    models: ['deepseek-v4.1-flash', 'overridden', 'plain', 'broken'],
+    modelReasoningHistory: { overridden: 'reasoning_details', broken: ['reasoning_content'] },
+  };
+  const probe = (status: string, fingerprint: string) => ({ status, fingerprint, checkedAt: 'fixture' });
+  await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [
+    { ...local, toolTransports: {
+      'deepseek-v4.1-flash': probe('native-confirmed', resolveToolTransportContract(local, 'deepseek-v4.1-flash').fingerprint),
+      overridden: probe('text-required', resolveToolTransportContract(local, 'overridden').fingerprint),
+      plain: probe('text-required', 'stale'),
+    } },
+    { id: 'anthropic', baseUrl: 'https://anthropic.test/v1', providerType: 'anthropic',
+      transport: 'openai-chat-completions', models: ['claude'], modelReasoningHistory: { claude: 'omit' } },
+    { id: 'unsupported', baseUrl: 'https://unsupported.test/v1', transport: 'legacy-unsupported', models: ['a'] },
+  ] }));
+
+  const response = await app.inject({ method: 'GET', url: '/api/model-runtime/configuration' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.doesNotMatch(response.body, /fixture-api-secret|fixture-header-secret/);
+  const [localResult, anthropicResult, unsupportedResult] = response.json().providers;
+  const protocol = 'openai-chat-completions';
+  assert.deepEqual(localResult.modelRuntime, {
+    'deepseek-v4.1-flash': { protocol, toolFormat: 'native', toolEvidence: 'native-confirmed', reasoningHistory: 'observed' },
+    overridden: { protocol, toolFormat: 'text', toolEvidence: 'text-required', reasoningHistory: 'reasoning_details' },
+    plain: { protocol, toolFormat: 'native', toolEvidence: 'unverified', reasoningHistory: 'observed' },
+    broken: { protocol, toolFormat: 'native', toolEvidence: 'unverified', reasoningHistory: 'invalid' },
+  });
+  assert.deepEqual(anthropicResult.modelRuntime, {
+    claude: { protocol: 'anthropic-messages', toolFormat: 'native', toolEvidence: 'unverified',
+      reasoningHistory: 'anthropic_thinking', configuredTransport: protocol },
+  });
+  assert.deepEqual(unsupportedResult.modelRuntime, {});
+  assert.equal((await findProvider(dataDir, 'local')).modelRuntime, undefined);
 });
 
 test('serialized configuration transactions preserve concurrent edits and unknown legacy fields', async t => {

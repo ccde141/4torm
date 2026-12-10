@@ -1,0 +1,35 @@
+.cy-workspace-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+:root:active-view-transition-type(cyclone-panel-arrival) { view-transition-name: none; }
+:root:active-view-transition-type(cyclone-panel)::view-transition { pointer-events: none; }
+:root:active-view-transition-type(cyclone-panel)::view-transition-group(*) { animation: none; }
+:root:active-view-transition-type(cyclone-panel):not(:active-view-transition-type(cyclone-panel-arrival))
+  [data-cyclone-panel-departure] {
+  view-transition-name: match-element;
+  view-transition-class: cyclone-panel-label;
+}
+:root:active-view-transition-type(cyclone-panel)::view-transition-old(*.cyclone-panel-label) {
+  mix-blend-mode: normal;
+  animation: workspace-dissolve-out var(--motion-panel-duration) var(--ease-workspace-out) both;
+}
+:root:active-view-transition-type(cyclone-panel)::view-transition-old(root) {
+  clip-path: inset(var(--cyclone-panel-clip));
+  mix-blend-mode: normal;
+  animation: workspace-frame-out var(--motion-panel-duration) var(--ease-workspace-out) both;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:active-view-transition-type(cyclone-panel-arrival) [data-cyclone-panel-arrival] > :not([hidden]) {
+    animation: cyclone-panel-rise var(--motion-panel-duration) var(--ease-emphasized) backwards;
+  }
+}
+@keyframes cyclone-panel-rise {
+  from { translate: 0 var(--motion-slide-distance); }
+  to { translate: none; }
+}

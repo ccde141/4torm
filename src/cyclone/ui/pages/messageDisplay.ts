@@ -2,6 +2,7 @@ import { isCompactionHistory } from '../../../components/common/compaction-histo
 import { projectContactResult, type ContactResultDisplay } from './contact-result';
 import { isCancelledToolResult } from './tool-result-status';
 import type { ToolImageRef } from '../../../engine/tool-media';
+import { displayReasoning } from './display-reasoning';
 
 /**
  * 气旋消息展示适配 —— 把后端 ContextMessage 存储格式转成季风式展示消息
@@ -24,12 +25,14 @@ export type DisplayBlock =
   | { kind: 'ask'; question: string; options?: string[]; answered: boolean; reply?: string };
 
 export interface DisplayMessage {
+  timestamp?: string;
   id: string;
   sourceIndex?: number;
   role: 'user' | 'assistant' | 'system';
   kind?: 'dispatch-receipt' | 'supervisor-information';
   dispatchId?: string;
   inputMessageId?: string;
+  replyToQuestionMessageId?: string;
   compactionId?: string;
   sourceTitle?: string;
   /** 文本气泡内容（已剥工具调用标签） */
@@ -41,8 +44,11 @@ export interface DisplayMessage {
 }
 
 interface StoredMsg {
+  timestamp?: string;
+  reasoningContent?: string;
   compactionId?: string;
   role: string;
+  origin?: string;
   content: string;
   toolCalls?: Array<{ id: string; name: string; arguments: string }>;
   toolCallId?: string;
@@ -89,8 +95,8 @@ function textEnvelope(content: string): Record<string, unknown> | undefined {
   } catch { return undefined; }
 }
 
-/** Normalize contact and framework image results from text ReAct, leaving stored indices intact. */
-function textContactMessages(stored: StoredMsg[]): StoredMsg[] {
+/** Give text ReAct calls the same display shape as native calls without moving stored indices. */
+function normalizeTextToolMessages(stored: StoredMsg[], supervisor: boolean): StoredMsg[] {
   const messages = stored.slice();
   const ids = new Set(stored.flatMap(message => message.toolCalls?.map(call => call.id) ?? []));
   for (const [index, message] of stored.entries()) {
@@ -98,19 +104,23 @@ function textContactMessages(stored: StoredMsg[]): StoredMsg[] {
     const call = textEnvelope(message.content);
     const next = stored[index + 1];
     const result = next?.role === 'user' ? textEnvelope(next.content) : undefined;
-    const imageResult = !!next?.toolImages?.length && result?.type === 'tool_result'
-      && result.name === call?.name && typeof result.content === 'string' && typeof result.ok === 'boolean';
     if (call?.type !== 'tool_call' || typeof call.name !== 'string'
-      || (call.name !== 'contact' && call.name !== 'contact_read' && !imageResult)
       || !call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) continue;
-    let id = `text-contact:${index}`;
+    const paired = result?.type === 'tool_result' && result.name === call.name
+      && typeof result.content === 'string' && typeof result.ok === 'boolean'
+      ? { content: result.content, ok: result.ok } : undefined;
+    const legacyAnswer = supervisor && call.name === 'ask' && next?.role === 'user'
+      && next.origin === 'human' && !next.inputMessageId && next.content.startsWith('人类回答：')
+      ? { content: next.content.slice('人类回答：'.length), ok: true } : undefined;
+    const outcome = paired ?? legacyAnswer;
+    if (!outcome && call.name !== 'ask' && call.name !== 'contact' && call.name !== 'contact_read') continue;
+    let id = `text-tool:${index}`;
     while (ids.has(id)) id += ':';
     ids.add(id);
     messages[index] = { ...message, content: '', toolCalls: [{ id, name: call.name,
       arguments: JSON.stringify(call.arguments) }] };
-    if (result?.type === 'tool_result' && result.name === call.name
-      && typeof result.content === 'string' && typeof result.ok === 'boolean') {
-      messages[index + 1] = { ...next, role: 'tool', content: result.content, toolCallId: id, toolOk: result.ok };
+    if (outcome) {
+      messages[index + 1] = { ...next, role: 'tool', content: outcome.content, toolCallId: id, toolOk: outcome.ok };
     }
   }
   return messages;
@@ -123,7 +133,8 @@ function textContactMessages(stored: StoredMsg[]): StoredMsg[] {
  * - 普通文本作为气泡
  */
 export function contextToDisplay(stored: StoredMsg[], askFallback = '需要你的确认', options: { supervisor?: boolean } = {}): DisplayMessage[] {
-  stored = textContactMessages(stored);
+  stored = normalizeTextToolMessages(stored, options.supervisor ?? false);
+  const thoughts = displayReasoning(stored);
   // 先建 toolCallId → result 索引
   const resultMap = new Map<string, string>();
   const resultOk = new Map<string, boolean>();
@@ -179,7 +190,7 @@ export function contextToDisplay(stored: StoredMsg[], askFallback = '需要你�
           return { kind: 'contact', id: tc.id, target: String(args.target ?? ''), message: String(args.message ?? ''),
             ...projectContactResult(latest ?? result, latest ? undefined : resultOk.get(tc.id)) };
         }
-        if (tc.name === 'ask') {
+        if (tc.name === 'ask' && !(resultOk.get(tc.id) === false && isCancelledToolResult(result))) {
           let options: string[] | undefined;
           if (args.options) {
             try { options = typeof args.options === 'string' ? JSON.parse(args.options) : args.options as string[]; }
@@ -192,13 +203,14 @@ export function contextToDisplay(stored: StoredMsg[], askFallback = '需要你�
       });
       const text = displayText(m.content);
       // 跳过纯工具调用且无文本的空壳（卡片已单列），但保留有文本或有卡片的
-      if (!text && blocks.length === 0) continue;
+      const reasoning = thoughts.get(sourceIndex);
+      if (!text && blocks.length === 0 && !reasoning) continue;
       out.push({
         id: `d${seq++}`, sourceIndex, role: 'assistant', content: text,
-        reasoning: m.reasoning, blocks: blocks.length ? blocks : undefined,
+        reasoning, blocks: blocks.length ? blocks : undefined,
       });
     } else if (m.role === 'user') {
-      out.push({ id: `d${seq++}`, sourceIndex, role: 'user', content: m.content,
+      out.push({ id: `d${seq++}`, sourceIndex, role: 'user', content: m.content, timestamp: m.timestamp,
         ...(m.inputMessageId ? { inputMessageId: m.inputMessageId } : {}),
         ...(m.dispatchId ? { dispatchId: m.dispatchId } : {}) });
     }

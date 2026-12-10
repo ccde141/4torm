@@ -3,11 +3,12 @@ import { useEffect, useState } from 'react';
 import type { TeamSnapshot } from './types';
 
 /** One request at a time; no idle polling, no retries hidden behind an error. */
-export function useTeam(agentId: string, sessionId: string, mainBusy: boolean) {
+export function useTeam(agentId: string, sessionId: string, mainBusy: boolean, enabled = true) {
   const [data, setData] = useState<TeamSnapshot | null>(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function read() {
@@ -33,6 +34,6 @@ export function useTeam(agentId: string, sessionId: string, mainBusy: boolean) {
     }
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [agentId, sessionId, mainBusy, refresh]);
-  return { data, error, reload: () => setRefresh(value => value + 1) };
+  }, [agentId, sessionId, mainBusy, refresh, enabled]);
+  return { data, error, refresh, reload: () => setRefresh(value => value + 1) };
 }

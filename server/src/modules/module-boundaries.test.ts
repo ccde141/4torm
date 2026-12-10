@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
-const SRC = path.resolve('src');
+const SRC = fileURLToPath(new URL('..', import.meta.url));
+const FRONTEND_SRC = path.resolve(SRC, '..', '..', 'src');
 const TIDE_ROOT = path.join(SRC, 'modules', 'tide');
 const MONSOON_ROOT = path.join(SRC, 'modules', 'monsoon');
 const TRADEWIND_ROOT = path.join(SRC, 'modules', 'tradewind');
@@ -207,10 +210,7 @@ test('shared probe protocol has no feature, transport, filesystem or model depen
 });
 
 function importsOf(source: string): string[] {
-  const imports: string[] = [];
-  const pattern = /(?:from\s+|import\s*\()(['"])([^'"]+)\1/g;
-  for (const match of source.matchAll(pattern)) imports.push(match[2]!);
-  return imports;
+  return moduleSpecifiers('boundary-source.ts', source);
 }
 
 test('relative imports cannot bypass feature public entries', async () => {
@@ -224,6 +224,98 @@ test('relative imports cannot bypass feature public entries', async () => {
         if (!target.startsWith(`${root}${path.sep}`) || file.startsWith(`${root}${path.sep}`)) continue;
         if (target !== path.join(root, 'public.js')) violations.push(`${path.relative(SRC, file)} -> ${specifier}`);
       }
+    }
+  }
+  assert.deepEqual(violations, []);
+});
+
+const legacyEngineOwners = new Map([
+  ['conversation', 'monsoon'], ['monsoon', 'monsoon'], ['convection', 'convection'],
+  ['cyclone', 'cyclone'], ['tradewind', 'tradewind'], ['tide', 'tide'],
+]);
+
+function backendFeature(file: string) {
+  const [kind, area, entry, ...nested] = path.relative(SRC, file).split(path.sep);
+  if (kind === 'engine') {
+    const owner = legacyEngineOwners.get(area);
+    return owner ? { owner, legacy: true, publicEntry: false } : undefined;
+  }
+  if (kind === 'modules' && area && entry) {
+    return { owner: area, legacy: false,
+      publicEntry: nested.length === 0 && /^public(?:\.[cm]?[jt]sx?)?$/.test(entry) };
+  }
+}
+
+function moduleSpecifiers(file: string, source: string): string[] {
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const specifiers: string[] = [];
+  function visit(node: ts.Node) {
+    let specifier: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = node.moduleSpecifier;
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      specifier = node.argument.literal;
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      specifier = node.moduleReference.expression;
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+      || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      specifier = node.arguments[0];
+    }
+    if (specifier && ts.isStringLiteralLike(specifier)) specifiers.push(specifier.text);
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return specifiers;
+}
+
+function privateFeatureImports(file: string, source: string): string[] {
+  const origin = backendFeature(file);
+  const frontend = file.startsWith(`${FRONTEND_SRC}${path.sep}`);
+  return moduleSpecifiers(file, source).filter(specifier => {
+    if (!specifier.startsWith('.')) return false;
+    const target = backendFeature(path.resolve(path.dirname(file), specifier));
+    return target && !target.publicEntry && (frontend || (origin?.legacy && origin.owner !== target.owner));
+  });
+}
+
+async function productionModuleFiles(root: string): Promise<string[]> {
+  const entries = await fs.readdir(root, { recursive: true, withFileTypes: true });
+  return entries.filter(entry => entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name)
+    && !/\.(?:test|spec)\./.test(entry.name)).map(entry => path.join(entry.parentPath, entry.name));
+}
+
+test('the guard detects deep imports through static, type and dynamic syntax', () => {
+  const cyclone = path.join(SRC, 'engine', 'cyclone', 'seat-runner.ts');
+  assert.deepEqual(privateFeatureImports(cyclone, `
+    const legacy = import('../tradewind/execution/node-runner.js');
+    type Foreign = import('../conversation/session-runner-contracts.js').ConversationEvent;
+    export type { TideTask } from '../../modules/tide/domain/task.js';
+    import { createTideFeature } from '../../modules/tide/public.js';
+    import { loadSeat } from './seat-store.js';
+    import { withSubAgentDeadline } from '../shared/sub-agent-deadline.js';
+  `), ['../tradewind/execution/node-runner.js', '../conversation/session-runner-contracts.js',
+    '../../modules/tide/domain/task.js']);
+
+  const frontend = path.join(FRONTEND_SRC, 'tradewind', 'reader.tsx');
+  assert.deepEqual(privateFeatureImports(frontend, `
+    import type { TradewindRunRecovery } from '../../server/src/modules/tradewind/application/recovery-port.js';
+    export { handlers } from '../../server/src/modules/tradewind/api/module.js';
+    import type { Public } from '../../server/src/modules/tradewind/public.js';
+    import type { Wire } from '../../server/src/shared/tradewind-run-recovery.js';
+    const ignored = "import '../../server/src/modules/tide/private.js'";
+  `), ['../../server/src/modules/tradewind/application/recovery-port.js',
+    '../../server/src/modules/tradewind/api/module.js']);
+});
+
+test('legacy engines and frontend code only use public cross-feature backend entries', async () => {
+  const [engine, frontend] = await Promise.all([
+    productionModuleFiles(path.join(SRC, 'engine')),
+    productionModuleFiles(FRONTEND_SRC),
+  ]);
+  const violations: string[] = [];
+  for (const file of [...engine.filter(file => backendFeature(file)?.legacy), ...frontend]) {
+    for (const specifier of privateFeatureImports(file, await fs.readFile(file, 'utf8'))) {
+      violations.push(`${path.relative(path.resolve(SRC, '..', '..'), file)} -> ${specifier}`);
     }
   }
   assert.deepEqual(violations, []);

@@ -89,9 +89,9 @@
 .chat__message--user .chat__bubble {
   position: relative;
   /* 基底与 AI 气泡完全一致 */
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--glass-reading-surface);
+  backdrop-filter: var(--glass-bubble-filter);
+  -webkit-backdrop-filter: var(--glass-bubble-filter);
   border: 1px solid var(--glass-border);
   border-bottom-right-radius: var(--border-radius-sm);
   /* 在 AI 气泡基础上叠加：细白色包边 + 光效 */
@@ -113,9 +113,9 @@
 }
 
 .chat__message--assistant .chat__bubble {
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--glass-reading-surface);
+  backdrop-filter: var(--glass-bubble-filter);
+  -webkit-backdrop-filter: var(--glass-bubble-filter);
   border: 1px solid var(--glass-border);
   border-bottom-left-radius: var(--border-radius-sm);
   box-shadow: var(--glass-shadow);
@@ -314,51 +314,16 @@
 }
 
 .chat__execution-status {
-  display: flex;
-  align-items: center;
   min-height: 24px;
-  gap: var(--space-2);
   margin-bottom: var(--space-2);
   padding: 3px var(--space-2);
   color: var(--color-text-secondary);
-  font-family: var(--font-mono);
   font-size: var(--text-xs);
-  border-left: 2px solid var(--color-accent);
-}
-
-.chat__execution-status-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 55%, transparent);
-  animation: chat-execution-pulse 1.4s ease-out infinite;
-}
-
-.chat__execution-status-label {
-  flex: 0 0 auto;
-}
-
-.chat__execution-status-target {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat__tool-running {
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--border-color));
   box-shadow: inset 2px 0 0 var(--color-accent);
-}
-
-@keyframes chat-execution-pulse {
-  70%, 100% { box-shadow: 0 0 0 7px transparent; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat__execution-status-dot { animation: none; }
 }
 
 .chat__input-wrapper {
@@ -508,7 +473,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-accent);
+  color: inherit;
   font-size: 13px;
   line-height: 1;
   transition: transform var(--duration-fast) var(--ease-out-back);
@@ -655,20 +620,6 @@
   white-space: pre-wrap;
 }
 
-.thinking-cursor {
-  display: inline-block;
-  width: 8px;
-  height: 16px;
-  background: var(--color-accent);
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  animation: blink 0.8s step-end infinite;
-}
-
-@keyframes blink {
-  50% { opacity: 0; }
-}
-
 .thinking-card__tool {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
@@ -730,16 +681,10 @@
 }
 
 .thinking-card__tool-spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--border-color);
-  border-top-color: var(--color-accent);
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  margin-inline-start: auto;
 }
-
-/* spin 已收编至 variables/motion.css（全局单点定义） */
 
 .thinking-card__tool-detail {
   border-top: 1px solid var(--border-color);
@@ -1388,12 +1333,12 @@
 }
 
 /* 收起标签 hover：提亮 + accent 描边 + 光晕，向界面其它玻璃按钮看齐 */
-.taskboard-rail {
+.taskboard-rail:not(.monsoon-task-rail) {
   transition: background var(--duration-fast) var(--ease-out-expo),
               border-color var(--duration-fast) var(--ease-out-expo),
               box-shadow var(--duration-fast) var(--ease-out-expo);
 }
-.taskboard-rail:hover {
+.taskboard-rail:not(.monsoon-task-rail):hover {
   background: var(--glass-bg-hover) !important;
   border-color: var(--color-accent) !important;
   box-shadow: -4px 0 16px -4px var(--color-accent-glow);
@@ -1429,7 +1374,7 @@
   gap: var(--space-1);
 }
 
-.taskboard-act {
+.taskboard-act:not(.work-control) {
   transition: background var(--duration-fast) var(--ease-out-expo),
               border-color var(--duration-fast) var(--ease-out-expo),
               color var(--duration-fast) var(--ease-out-expo);
@@ -1456,17 +1401,17 @@
   from { opacity: 0; transform: translateY(7px); }
   to   { opacity: 1; transform: translateY(0); }
 }
-.taskboard-drawer {
+.taskboard-drawer:not(.monsoon-taskboard) {
   animation: taskboard-slide-in var(--motion-drawer-duration) var(--motion-drawer-ease);
   transform-origin: right center;
   will-change: transform, opacity;
 }
-.taskboard-drawer > * {
+.taskboard-drawer:not(.monsoon-taskboard) > * {
   animation: taskboard-content-in var(--duration-slow) var(--ease-out-expo) both;
 }
-.taskboard-drawer > *:nth-child(2) { animation-delay: 70ms; }
-.taskboard-drawer > *:nth-child(3) { animation-delay: 120ms; }
-.taskboard-drawer > *:nth-child(4) { animation-delay: 160ms; }
+.taskboard-drawer:not(.monsoon-taskboard) > *:nth-child(2) { animation-delay: 70ms; }
+.taskboard-drawer:not(.monsoon-taskboard) > *:nth-child(3) { animation-delay: 120ms; }
+.taskboard-drawer:not(.monsoon-taskboard) > *:nth-child(4) { animation-delay: 160ms; }
 
 /* Execution surface motion stays in the shared motion vocabulary. The panel
    fades without transforms so the Electron native surface keeps matching its
@@ -1480,14 +1425,14 @@
 }
 
 .execution-surface-tab,
-.taskboard-execution-row {
+.taskboard-execution-row:not(.work-control) {
   animation: mo-fade-in-up var(--motion-enter-duration) var(--motion-enter-ease) both;
 }
 
-.execution-surface-tab__select,
-.execution-surface-tab__close,
-.execution-surface-action,
-.taskboard-execution-row {
+.execution-surface-tab__select:not(.work-control),
+.execution-surface-tab__close:not(.work-control),
+.execution-surface-action:not(.work-control),
+.taskboard-execution-row:not(.work-control) {
   transition:
     background var(--duration-fast) var(--ease-out-expo),
     border-color var(--duration-fast) var(--ease-out-expo),
@@ -1501,9 +1446,9 @@
   transform: translateY(-1px);
 }
 
-.execution-surface-action:focus-visible,
-.execution-surface-tab__select:focus-visible,
-.execution-surface-tab__close:focus-visible {
+.execution-surface-action:not(.work-control):focus-visible,
+.execution-surface-tab__select:not(.work-control):focus-visible,
+.execution-surface-tab__close:not(.work-control):focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -1513,7 +1458,7 @@
   opacity: 0.6;
 }
 
-.execution-surface-shortcut {
+.execution-surface-shortcut:not(.work-control) {
   transition:
     background var(--duration-fast) var(--ease-out-expo),
     border-color var(--duration-fast) var(--ease-out-expo),
@@ -1584,14 +1529,6 @@
 .reasoning-block__header:hover { color: var(--color-text-secondary); }
 .reasoning-block__arrow { font-size: 0.7em; }
 .reasoning-block__label { font-style: italic; }
-.reasoning-block__spinner {
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid var(--color-border);
-  border-top-color: var(--color-accent);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-}
 .reasoning-block__body {
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);

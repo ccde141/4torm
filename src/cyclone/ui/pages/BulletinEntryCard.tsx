@@ -33,7 +33,7 @@ export function BulletinEntryCard({ text, author, updatedAt, isNew, onChange, on
     return () => observer.disconnect();
   }, [editing, text]);
 
-  return <article className="cy-bulletin-card">
+  return <article className="cy-bulletin-card glass-panel-backing">
     <header className="cy-bulletin-card__header">
       <div className="cy-bulletin-card__meta">
         <span className="cy-bulletin-card__author" title={t('cyclone.bulletin.lastAuthor', { author: displayedAuthor })}>

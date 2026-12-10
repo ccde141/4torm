@@ -4,11 +4,15 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildMemoryToolDefs, execMemoryTool } from './agent-memory.js';
-import { registerCompactWork } from './memory-recall/work-records.js';
+import { bindWorkRecallSource } from './memory-recall/catalog.js';
+import { listWorkRecords, readWorkRecord, registerCompactWork } from './memory-recall/work-records.js';
 
 test('three memory tools preserve browsing, revisions, archive recovery and owner boundaries', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'memory-tools-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(bindWorkRecallSource(root, { sync: async () => {},
+    list: agentId => listWorkRecords(root, agentId),
+    read: (agentId, id) => readWorkRecord(root, agentId, id) }));
   assert.deepEqual(buildMemoryToolDefs().map(tool => tool.name), ['recall_search', 'recall_read', 'memory_manage']);
   const call = (tool: string, args: Record<string, string>) => execMemoryTool(root, 'a', 'test', tool, args);
   await call('memory_manage', { action: 'create', summary: '结构规范', detail: '遵循功能岛边界', category: 'fact' });

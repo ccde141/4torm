@@ -4,6 +4,7 @@ import { useLocale } from '../../i18n/LocaleContext';
 import { toolActivitySummary } from './tool-activity-summary';
 import { worklogRunStart, worklogWindow } from './worklog-window';
 import WorklogPager from './WorklogPager';
+import { StreamGlyph } from '../common/StreamGlyph';
 
 export interface ToolActivityItem extends ToolActivityLike {
   status?: string;
@@ -38,9 +39,13 @@ function Group<T extends ToolActivityItem>({ items, renderItem, stopped }: {
       <summary className="tool-activity-group__summary">
         <span className="tool-activity-group__arrow">▶</span>
         <span>{t('chat.tool.operationCount', { count: items.length })}</span>
-        <span className="tool-activity-group__state">{state}</span>
+        {(!running || stopped || failed > 0) && <span className="tool-activity-group__state">{state}</span>}
+        {running && !stopped && <span className="stream-feedback__main" title={t('chat.tool.running', { tool: running.tool })}>
+          <span className="thinking-card__tool-spinner"><StreamGlyph kind="tool" tool={running.tool} /></span>
+          <code className="stream-feedback__tool">{running.tool}</code>
+          <span className="tool-activity-group__state">{t('chat.tool.runningShort')}</span>
+        </span>}
         {target && <span className="tool-activity-group__target" title={target}>{target}</span>}
-        {running && !stopped && <span className="thinking-card__tool-spinner" />}
       </summary>
       {open && <div className="tool-activity-group__body">{items.map(renderItem)}</div>}
     </details>

@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WorkflowNode } from '../../types';
-import { completionFeedbackRemaining, runtimeNodeAction, runtimeNodeClasses } from './runtime-node-presentation';
+import { completionFeedbackRemaining, runtimeNodeAction, runtimeNodeAttention, runtimeNodeClasses, runtimeNodeSummary } from './runtime-node-presentation';
 
 const identity = { workflowId: 'workflow-a', executionId: 'run-a' };
 const idle = { busy: false, envelopePending: false };
 const node = (type: string): WorkflowNode => ({ id: 'shared-node', type, label: 'Worker', position: { x: 0, y: 0 }, config: {} });
+
+test('agent canvas cards omit status text while other nodes retain attention labels', () => {
+  const busy = { ...idle, busy: true, envelopePending: true, activity: { kind: 'tool' as const, tool: 'run_command' } };
+  for (const status of [idle, busy, { ...idle, envelopePending: true }, { ...idle, terminalOutcome: 'completed' as const },
+    { ...idle, paused: true }, { ...idle, terminalOutcome: 'error' as const }]) {
+    assert.equal(runtimeNodeAttention('agent', status, true, true), undefined);
+  }
+  const review = { ...idle, humanGate: { waiting: true as const, envelopeContent: '', arrivedAt: 1 } };
+  assert.equal(runtimeNodeAttention('human-gate', review, true, true)?.label, '待放行');
+  assert.equal(runtimeNodeAttention('human-gate', review, false, true), undefined);
+  assert.equal(runtimeNodeAttention('meeting', { ...idle, terminalOutcome: 'error' }, true, true)?.label, '执行失败');
+});
+
+test('node details describe waiting and receiving a tool reply without claiming completion', () => {
+  const working = { ...idle, busy: true };
+  assert.deepEqual(runtimeNodeSummary(node('agent'), { ...working, activity: { kind: 'tool', tool: 'run_command' } }, true, true, true),
+    { label: '等待命令返回', tone: 'busy' });
+  assert.deepEqual(runtimeNodeSummary(node('agent'), { ...working, activity: { kind: 'tool-returned', tool: 'run_command' } }, true, true, true),
+    { label: '已收到工具回执', tone: 'busy' });
+});
 
 test('conversation shortcuts retain the run identity and stay available after completion', () => {
   for (const live of [true, false]) {
@@ -35,10 +55,11 @@ test('idle or busy polling snapshots never manufacture successful completion', (
   assert.doesNotMatch(runtimeNodeClasses('agent', false, { ...idle, busy: true, terminalOutcome: 'completed' }, true), /just-done/);
 });
 
-test('runtime presentation preserves envelope, working and explicit terminal colors', () => {
+test('runtime agent cards retain the working, envelope and terminal lights', () => {
   const working = runtimeNodeClasses('agent', true, { busy: true, envelopePending: true }, false);
   assert.match(working, /tw-node--busy/);
   assert.match(working, /tw-node--envelope/);
+  assert.match(runtimeNodeClasses('agent', false, { ...idle, envelopePending: true }, false), /tw-node--envelope/);
   assert.match(working, /tw-node--selected/);
   assert.match(runtimeNodeClasses('agent', false, { ...idle, terminalOutcome: 'completed' }, true), /tw-node--just-done/);
   assert.doesNotMatch(runtimeNodeClasses('agent', false, { ...idle, terminalOutcome: 'completed' }, false), /tw-node--just-done/);

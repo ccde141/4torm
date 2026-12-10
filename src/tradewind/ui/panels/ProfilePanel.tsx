@@ -8,12 +8,15 @@
  * UI 只提供 relative 节拍设置。
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { CloseIcon } from '../CloseIcon';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import type { WorkflowMode } from '../../types';
 import { deleteProfile, listProfiles, saveProfiles } from '../profile-client';
-import type { AutoProfile } from '../profile-client';
+import type { AutoProfile, ProfileCatalog } from '../profile-client';
+import { ClientFrameworkError } from '../../../api/error-contract';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { useConfirm } from '../../../components/common/ConfirmDialog';
+import { ProfileCarryPicker } from './ProfileCarryPicker';
 import './profile-panel.css';
 
 interface ProfilePanelProps {
@@ -39,81 +42,120 @@ function blankProfile(name = '新档案'): AutoProfile {
 export function ProfilePanel({ visible, workflowId, workflowName, onClose, onRun }: ProfilePanelProps) {
   const { t } = useLocale();
   const confirm = useConfirm();
-  const [profiles, setProfiles] = useState<AutoProfile[]>([]);
+  const [catalog, setCatalog] = useState<ProfileCatalog | null>(null);
   const [editing, setEditing] = useState<AutoProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const deletionPending = useRef(false);
+  const [writing, setWriting] = useState(false);
+  const [conflicted, setConflicted] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const writePending = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
-  const refresh = useCallback(async () => {
-    if (!workflowId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      setProfiles(await listProfiles(workflowId, t('tradewind.profile.loadFailed')));
-    } catch (cause) {
-      setError((cause as Error).message || t('tradewind.profile.loadFailed'));
-    } finally {
-      setLoading(false);
+  useLayoutEffect(() => {
+    if (!visible) {
+      opener.current = null;
+      return;
     }
-  }, [workflowId, t]);
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== closeButton.current) {
+      opener.current = focused;
+    }
+    closeButton.current?.focus({ preventScroll: true });
+  }, [visible]);
+
+  const close = () => {
+    onClose();
+    opener.current?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
-    if (visible) { refresh(); setEditing(null); }
-  }, [visible, refresh]);
+    if (!visible || !workflowId) return;
+    const controller = new AbortController();
+    setCatalog(null);
+    setEditing(null);
+    setConflicted(false);
+    setLoading(true);
+    setError(null);
+    const fallback = t('tradewind.profile.loadFailed');
+    void listProfiles(workflowId, fallback, controller.signal).then(value => {
+      if (!controller.signal.aborted) setCatalog(value);
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : fallback);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [visible, refreshKey, workflowId, t]);
 
-  // 整存：把当前 profiles 数组覆盖写回后端
-  const persist = useCallback(async (next: AutoProfile[]) => {
-    await saveProfiles(workflowId, next, t('tradewind.profile.saveFailed'));
-    setProfiles(next);
-  }, [workflowId, t]);
-
-  const saveEdited = useCallback(async (p: AutoProfile) => {
-    const idx = profiles.findIndex(x => x.id === p.id);
-    const next = idx >= 0
-      ? profiles.map(x => x.id === p.id ? p : x)
-      : [...profiles, p];
+  const reportWriteFailure = (cause: unknown, fallback: string) => {
+    const conflict = cause instanceof ClientFrameworkError && cause.code === 'TRADEWIND_PROFILES_CONFLICT';
+    setConflicted(conflict);
+    setError(conflict ? t('tradewind.profile.changed') : cause instanceof Error ? cause.message : fallback);
+  };
+  const disabled = !catalog || loading || writing || conflicted;
+  const saveEdited = async (profile: AutoProfile) => {
+    if (!catalog || disabled || writePending.current) return;
+    const { profiles, revision } = catalog;
+    const next = profiles.some(item => item.id === profile.id)
+      ? profiles.map(item => item.id === profile.id ? profile : item)
+      : [...profiles, profile];
+    writePending.current = true;
+    setWriting(true);
+    const fallback = t('tradewind.profile.saveFailed');
     try {
-      await persist(next);
+      const result = await saveProfiles(workflowId, next, revision, fallback);
+      setCatalog(current => current === catalog ? { ...catalog, profiles: next, revision: result.revision } : current);
       setError(null);
       setEditing(null);
     } catch (cause) {
-      setError((cause as Error).message || t('tradewind.profile.saveFailed'));
+      reportWriteFailure(cause, fallback);
+    } finally {
+      writePending.current = false;
+      setWriting(false);
     }
-  }, [profiles, persist, t]);
+  };
 
-  const remove = useCallback(async (profile: AutoProfile) => {
-    if (deletionPending.current) return;
-    deletionPending.current = true;
-    setDeleting(true);
+  const remove = async (profile: AutoProfile) => {
+    if (!catalog || disabled || writePending.current) return;
+    writePending.current = true;
+    setWriting(true);
+    const fallback = t('tradewind.profile.deleteFailed');
     try {
       if (!await confirm({ title: t('tradewind.profile.deleteTitle', { name: profile.name }),
         message: t('tradewind.profile.deleteMessage'), confirmText: t('common.delete'), danger: true })) return;
-      await deleteProfile(workflowId, profile.id, t('tradewind.profile.deleteFailed'));
-      setProfiles(prev => prev.filter(p => p.id !== profile.id));
+      const result = await deleteProfile(workflowId, profile.id, catalog.revision, fallback);
+      setCatalog(current => current === catalog ? { ...catalog,
+        profiles: catalog.profiles.filter(p => p.id !== profile.id), revision: result.revision } : current);
       setError(null);
     } catch (cause) {
-      setError((cause as Error).message || t('tradewind.profile.deleteFailed'));
-    } finally { deletionPending.current = false; setDeleting(false); }
-  }, [workflowId, t, confirm]);
-
-  if (!visible) return null;
+      reportWriteFailure(cause, fallback);
+    } finally {
+      writePending.current = false;
+      setWriting(false);
+    }
+  };
 
   return (
-    <aside className="tw-profile mo-slide-in-right" aria-label={t('tradewind.profile.title')}>
+    <aside id="tw-profile-panel" className="tw-profile glass-panel-backing" data-open={visible}
+      inert={!visible} aria-label={t('tradewind.profile.title')}>
       <div className="tw-profile__header">
         <div className="tw-profile__scope"><span className="tw-profile__title">{t('tradewind.profile.title')}</span>
           {workflowName && <strong title={workflowName}>{workflowName}</strong>}</div>
-        <button className="tw-profile__close" onClick={onClose} aria-label={t('tradewind.profile.close')}>×</button>
+        <button ref={closeButton} type="button" className="tw-close-control tw-profile__close work-control" onClick={close}
+          aria-label={t('tradewind.profile.close')}><CloseIcon /></button>
       </div>
       <div className="tw-profile__body">
-        {error && <div className="tw-profile__hint">{error}</div>}
+        {error && <div className="tw-profile__hint" role="status">{error}</div>}
+        {(conflicted || (error && !catalog)) && <button type="button" className="tw-profile__new work-control"
+          onClick={() => setRefreshKey(key => key + 1)}>{t('tradewind.profile.refresh')}</button>}
         {editing
-          ? <ProfileForm draft={editing} onChange={setEditing} onSave={saveEdited} onCancel={() => setEditing(null)} />
+          ? <ProfileForm visible={visible} draft={editing} saveDisabled={disabled}
+              onChange={setEditing} onSave={saveEdited} onCancel={() => setEditing(null)} />
           : <ProfileList
-              profiles={profiles} loading={loading} deleting={deleting}
-              onRun={onRun} onClose={onClose}
+              profiles={catalog?.profiles ?? []} loading={loading} disabled={disabled} writing={writing}
+              onRun={onRun} onClose={close}
               onNew={() => setEditing(blankProfile(t('tradewind.profile.newName')))}
               onEdit={setEditing} onDelete={remove}
             />}
@@ -125,7 +167,8 @@ export function ProfilePanel({ visible, workflowId, workflowName, onClose, onRun
 interface ProfileListProps {
   profiles: AutoProfile[];
   loading: boolean;
-  deleting: boolean;
+  disabled: boolean;
+  writing: boolean;
   onRun: (mode: WorkflowMode, profileId?: string) => void;
   onClose: () => void;
   onNew: () => void;
@@ -133,19 +176,19 @@ interface ProfileListProps {
   onDelete: (profile: AutoProfile) => Promise<void>;
 }
 
-function ProfileList({ profiles, loading, deleting, onRun, onClose, onNew, onEdit, onDelete }: ProfileListProps) {
+function ProfileList({ profiles, loading, disabled, writing, onRun, onClose, onNew, onEdit, onDelete }: ProfileListProps) {
   const { t } = useLocale();
   return (
     <>
       <p className="tw-profile__hint">{t('tradewind.profile.runHint')}</p>
       <button
-        className="tw-profile__single"
-        disabled={deleting}
+        type="button" className="tw-profile__single work-control"
+        disabled={writing}
         onClick={() => { onRun('auto', undefined); onClose(); }}
         title={t('tradewind.profile.singleTitle')}
       >{t('tradewind.profile.singleRun')}</button>
 
-      <button className="tw-profile__new" disabled={deleting} onClick={onNew}>{t('tradewind.profile.new')}</button>
+      <button type="button" className="tw-profile__new work-control" disabled={disabled} onClick={onNew}>{t('tradewind.profile.new')}</button>
 
       {loading && <div className="tw-profile__hint">{t('common.loading')}</div>}
       {!loading && profiles.length === 0 && (
@@ -162,13 +205,13 @@ function ProfileList({ profiles, loading, deleting, onRun, onClose, onNew, onEdi
           </div>
           <div className="tw-profile__item-actions">
             <button
-              className="tw-profile__item-run"
-              disabled={deleting}
+              type="button" className="tw-profile__item-run work-control"
+              disabled={disabled}
               onClick={() => { onRun('auto', p.id); onClose(); }}
               title={t('tradewind.profile.runTitle')}
             >{t('tradewind.profile.run')}</button>
-            <button className="tw-profile__item-edit" disabled={deleting} onClick={() => onEdit(p)} title={t('common.edit')}>✎</button>
-            <button className="tw-profile__item-del" disabled={deleting} onClick={() => void onDelete(p)} title={t('common.delete')}>✕</button>
+            <button type="button" className="tw-profile__item-edit work-control" disabled={disabled} onClick={() => onEdit(p)} title={t('common.edit')}>✎</button>
+            <button type="button" className="tw-profile__item-del work-control" disabled={disabled} onClick={() => void onDelete(p)} title={t('common.delete')}>✕</button>
           </div>
         </div>
       ))}
@@ -178,12 +221,14 @@ function ProfileList({ profiles, loading, deleting, onRun, onClose, onNew, onEdi
 
 interface ProfileFormProps {
   draft: AutoProfile;
+  visible: boolean;
+  saveDisabled: boolean;
   onChange: (p: AutoProfile) => void;
   onSave: (p: AutoProfile) => void;
   onCancel: () => void;
 }
 
-function ProfileForm({ draft, onChange, onSave, onCancel }: ProfileFormProps) {
+function ProfileForm({ draft, visible, saveDisabled, onChange, onSave, onCancel }: ProfileFormProps) {
   const { t } = useLocale();
   const perpetual = draft.lapBound === null;
   return (
@@ -221,20 +266,8 @@ function ProfileForm({ draft, onChange, onSave, onCancel }: ProfileFormProps) {
         </label>
       )}
 
-      <label className="tw-profile__field">
-        <span>{t('tradewind.profile.carryOver')}</span>
-        <select
-          value={draft.carryOver}
-          onChange={(e) => onChange({ ...draft, carryOver: e.target.value as 'accumulate' | 'reset' | 'summary' })}
-        >
-          <option value="accumulate">{t('tradewind.profile.accumulate')}</option>
-          <option value="reset">{t('tradewind.profile.reset')}</option>
-          <option value="summary">{t('tradewind.profile.summary')}</option>
-        </select>
-        <small className="tw-profile__hint">
-          {t('tradewind.profile.carryHint')}
-        </small>
-      </label>
+      <ProfileCarryPicker value={draft.carryOver} visible={visible}
+        onChange={carryOver => onChange({ ...draft, carryOver })} />
 
       {draft.carryOver === 'summary' && (
         <label className="tw-profile__field">
@@ -256,8 +289,9 @@ function ProfileForm({ draft, onChange, onSave, onCancel }: ProfileFormProps) {
       </label>
 
       <div className="tw-profile__form-actions">
-        <button className="tw-profile__save" onClick={() => onSave(draft)} disabled={!draft.name.trim()}>{t('common.save')}</button>
-        <button className="tw-profile__cancel" onClick={onCancel}>{t('common.cancel')}</button>
+        <button type="button" className="tw-profile__save work-control" onClick={() => onSave(draft)}
+          disabled={saveDisabled || !draft.name.trim()}>{t('common.save')}</button>
+        <button type="button" className="tw-profile__cancel work-control" onClick={onCancel}>{t('common.cancel')}</button>
       </div>
     </div>
   );

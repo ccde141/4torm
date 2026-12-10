@@ -38,16 +38,21 @@ export class EnvelopeRouter {
    * @param sourcePort 可选源出口编号；不传则投到 source 的所有 handoff 出线（默认行为）
    *                   传入时只投到 sourcePort 匹配的出线（用于 Human Gate 区分 approve/rework）
    */
-  routeHandoff(envBase: Omit<Envelope, 'portIndex'>, sourcePort?: number): void {
+  routeHandoff(envBase: Omit<Envelope, 'portIndex'>, sourcePort?: number): boolean {
     const edges = this.outgoingHandoff.get(envBase.source) ?? [];
     const filtered = sourcePort != null
       ? edges.filter(e => e.sourcePort === sourcePort)
       : edges;
+    let routed = false;
     for (const edge of filtered) {
       const env: Envelope = { ...envBase, portIndex: edge.targetPort };
       const buffer = this.inputBuffers.get(edge.target);
-      if (buffer) buffer.push(env);
+      if (buffer) {
+        buffer.push(env);
+        routed = true;
+      }
     }
+    return routed;
   }
 }
 

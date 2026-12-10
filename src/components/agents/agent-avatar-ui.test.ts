@@ -16,10 +16,10 @@ test('控制台、季风与对流共享 AgentAvatar，其他功能区不扩散',
 
 test('季风完成态主渲染路径把当前 Agent 传给统一头像', () => {
   const item = read('src/components/chat/MessageItem.tsx');
-  const structured = read('src/components/chat/StructuredMessage.tsx');
-  assert.match(item, /<StructuredMessage[\s\S]*?agent=\{agent\}/);
-  assert.match(structured, /<AgentAvatar agent=\{agent\}/);
-  assert.doesNotMatch(structured, /<div className="chat__avatar">AI<\/div>/);
+  const sequence = read('src/components/chat/MonsoonActivitySequence.tsx');
+  assert.match(item, /<MonsoonActivitySequence[\s\S]*?agent=\{agent\}/);
+  assert.match(sequence, /<AgentAvatar agent=\{agent\}/);
+  assert.doesNotMatch(sequence, /<div className="chat__avatar">AI<\/div>/);
 });
 
 test('Agent 头像文件保持在 Git 忽略的运行数据目录', () => {

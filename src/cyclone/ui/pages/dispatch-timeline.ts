@@ -1,6 +1,6 @@
 export type DispatchStatus = 'queued' | 'running' | 'awaiting_human' | 'completed' | 'failed';
 export type DispatchDecisionState = 'pending' | 'included' | 'dismissed' | 'expired' | 'not_applicable';
-export type DispatchActivityPhase = 'waiting-agent' | 'llm-waiting' | 'model-output' | 'tool-preparing' | 'tool-exec';
+export type DispatchActivityPhase = 'waiting-agent' | 'llm-waiting' | 'reasoning' | 'model-output' | 'tool-preparing' | 'tool-exec';
 
 export interface DispatchActivity {
   phase: DispatchActivityPhase;

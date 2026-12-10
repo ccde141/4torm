@@ -56,7 +56,7 @@ function ToolGroup({ id, title, description, tools, renderTool }: {
   id: string; title: string; description?: string; tools: ToolDef[]; renderTool: Props['renderTool'];
 }) {
   const { t } = useLocale();
-  return <details className="capability-panel tools-catalog__group" data-tool-group={id}>
+  return <details className="capability-panel tools-catalog__group glass-panel-backing" data-tool-group={id}>
     <summary className="tools-catalog__group-summary">
       <span className="tools-catalog__group-chevron" aria-hidden="true">›</span>
       <span className="tools-catalog__group-copy"><strong>{title}</strong>

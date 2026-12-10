@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatSession } from '../../store/chat';
 import { hydratePendingRuns } from './pending-runs.js';
+import { buildConversationHistory } from './conversation-history.js';
+import { executionSegments } from './execution-segments.js';
 
 function session(): ChatSession {
   return {
@@ -15,6 +17,36 @@ function session(): ChatSession {
     }],
   };
 }
+
+test('explicitly deleted error replies cannot return through a stale recovery snapshot or enter model context', () => {
+  const value = { ...session(), deletedMessageIds: ['run-a'] };
+  const restored = hydratePendingRuns(value, [{ runId: 'run-a', truncated: false,
+    events: [{ type: 'token', content: 'partial answer' },
+      { type: 'error', message: 'ECONNREFUSED' }] }]);
+  assert.deepEqual(restored.messages, []);
+  assert.deepEqual(buildConversationHistory(restored.messages), []);
+  assert.equal(value.messages.length, 1);
+});
+
+test('replaying a deleted input leaves the first reply and its tools in a separate segment', () => {
+  const value = { ...session(), deletedMessageIds: ['input-a'] };
+  const [restored] = hydratePendingRuns(value, [{ runId: 'run-a', truncated: false, events: [
+    { type: 'tool-call', tool: 'read_file', args: {} },
+    { type: 'tool-result', tool: 'read_file', result: 'done' },
+    { type: 'token', content: 'first result' },
+    { type: 'input-received', receipt: { id: 'input-a', runId: 'run-a', sequence: 1,
+      content: 'change direction', receivedAt: '2026-01-01T00:00:03.000Z' } },
+    { type: 'input-skipped', inputId: 'input-a', tool: 'run_command', reason: 'skipped' },
+    { type: 'token', content: 'continued result' },
+  ] }]).messages;
+  assert.deepEqual(restored.humanInputs, []);
+  assert.deepEqual(restored.inputSkipped, []);
+  const { segments, answer } = executionSegments(restored);
+  assert.equal(segments[0].answer, 'first result');
+  assert.deepEqual(segments[0].work, [{ kind: 'tool', index: 0 }]);
+  assert.equal(segments[1].toolOffset, 1);
+  assert.equal(answer, 'continued result');
+});
 
 function waitingSession(): ChatSession {
   const value = session();
@@ -36,6 +68,33 @@ test('pending backend events restore a reply that the browser did not save', () 
   }]);
   assert.equal(restored.messages[0]?.content, 'hello');
   assert.equal(restored.messages[0]?.streamingPhase, undefined);
+});
+
+test('image omissions replay as one display fact and stay out of the model history', () => {
+  const original = session();
+  const attachments = Array.from({ length: 5 }, (_, index) => ({ id: `image-${index}`,
+    name: `${index}.png`, mimeType: 'image/png', size: 10 }));
+  original.messages.unshift({ id: 'message-image', role: 'user', content: '看看', timestamp: 'now', images: attachments });
+  const omitted = { type: 'image-omission', sourceMessageId: 'message-image', included: 2, omitted: 3 };
+  const history = hydratePendingRuns(original, [{ runId: 'run-a', truncated: false, events: [
+    omitted, omitted, { type: 'answer', content: '答复', rawContent: '答复' }, { type: 'done' },
+  ] }]).messages;
+  assert.equal(history.length, 2);
+  assert.deepEqual(history[0].images, attachments);
+  assert.deepEqual(history[1].imageOmission, { sourceMessageId: 'message-image', included: 2, omitted: 3 });
+  assert.deepEqual(buildConversationHistory(history).at(-1), { role: 'assistant', content: '答复' });
+});
+
+test('blocked full-image grouping restores the single unsent notice without a model answer', () => {
+  const restored = hydratePendingRuns(session(), [{ runId: 'run-a', truncated: false, events: [
+    { type: 'image-omission', included: 0, omitted: 16 },
+    { type: 'error', code: 'MODEL_REQUIRED_IMAGES_NOT_SENT', message: 'required images could not be sent' },
+  ] }]);
+  assert.equal(restored.messages.length, 1);
+  assert.equal(restored.messages[0]?.content, '');
+  assert.equal(restored.messages[0]?.contextOmitted, true);
+  assert.deepEqual(restored.messages[0]?.imageOmission, { included: 0, omitted: 16 });
+  assert.deepEqual(buildConversationHistory(restored.messages), []);
 });
 
 test('pending journals cannot override the repository usage measurement or its unknown state', () => {

@@ -156,6 +156,8 @@ test('disconnect before done queries the run record without resending the reply'
       replyCalls++;
       return sse(accepted, { type: 'token', content: '部分' });
     }
+    if (url === '/api/conversation/sessions/agent-a/session-a') return new Response('', { status: 404 });
+    assert.equal(url, '/api/collaboration/invoke');
     probeCalls++;
     return new Response(JSON.stringify({
       operationId: session.id, runId: 'generated-1', title: session.title, status: 'completed',
@@ -170,6 +172,40 @@ test('disconnect before done queries the run record without resending the reply'
   assert.match(h.current().at(-1)?.content ?? '', /执行已完成，但回复未完整送达/);
   assert.equal(h.saved.at(-1)?.messages.find(message => message.inputRunId === 'generated-1')?.runCommitted,
     false);
+  assert.equal(h.finalized(), false);
+});
+
+test('a lost reply stream can recover durable acceptance and output from the same run', async () => {
+  const paths: string[] = [];
+  const h = harness(async (input, init) => {
+    const url = String(input);
+    paths.push(url);
+    if (url === '/api/conversation/reply') return sse();
+    if (url === '/api/collaboration/invoke') {
+      const { method, input } = JSON.parse(String(init?.body));
+      assert.equal(method, 'getRun');
+      return Response.json({ operationId: input.sessionId, runId: input.runId, status: 'completed' });
+    }
+    assert.equal(url, '/api/conversation/sessions/agent-a/session-a');
+    return Response.json({ ...session, revision: 4, pendingRuns: [{ runId: 'generated-1', truncated: false,
+      events: [accepted, { type: 'answer', content: '收回的完整回复' }, { type: 'done', status: 'completed' }] }] });
+  });
+  await resumeMonsoonTurn({ sessionId: session.id, agent, model: agent.model,
+    askMessageId: ask.id, waitingRunId: 'run-before-ask', answer: '继续' }, h.ports);
+  assert.deepEqual(paths, ['/api/conversation/reply', '/api/collaboration/invoke', '/api/conversation/sessions/agent-a/session-a']);
+  assert.equal(h.current()[0]?.ask?.answered, true);
+  assert.equal(h.current().at(-1)?.content, '收回的完整回复');
+  assert.equal(h.saved.length, 0);
+  assert.equal(h.finalized(), true);
+});
+
+test('an accepted reply stopped by the server retains its prior partial text and marks the turn stopped', async () => {
+  const h = harness(async () => sse(accepted, { type: 'token', content: '可见部分' }, { type: 'done', status: 'aborted' }));
+  await resumeMonsoonTurn({ sessionId: session.id, agent, model: agent.model,
+    askMessageId: ask.id, waitingRunId: 'run-before-ask', answer: '继续' }, h.ports);
+  assert.equal(h.current().at(-1)?.content, '可见部分');
+  assert.equal(h.current().at(-1)?.streamStopped, true);
+  assert.equal(h.saved.at(-1)?.messages.at(-1)?.runCommitted, false);
   assert.equal(h.finalized(), false);
 });
 

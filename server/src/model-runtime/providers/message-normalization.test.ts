@@ -23,14 +23,14 @@ test('assistant reasoning is preserved beside native tool calls', () => {
   }]);
 });
 
-test('generic OpenAI-compatible providers omit private reasoning history fields', () => {
+test('generic compatibility replays saved thinking even when an old message has no recorded wire field', () => {
   const messages = mapProviderMessages([{
     role: 'assistant', content: 'answer', reasoningContent: 'private reasoning',
   }], new Map(), {
     baseUrl: 'https://example.test/v1', model: 'custom-model',
   });
 
-  assert.deepEqual(messages, [{ role: 'assistant', content: 'answer' }]);
+  assert.deepEqual(messages, [{ role: 'assistant', content: 'answer', reasoning_content: 'private reasoning' }]);
 });
 
 test('vLLM replays canonical reasoning with its current field name', () => {
@@ -85,13 +85,17 @@ test('structured reasoning blocks survive storage and provider replay unchanged'
   });
 });
 
-test('generic providers do not receive structured reasoning from another protocol', () => {
+test('generic compatibility only replays opaque reasoning in the original model chain', () => {
+  const original = { providerId: 'p', model: 'custom-model', revision: 'r', chainId: 'c' };
+  const details = [{ type: 'reasoning.encrypted', data: 'same-target-state' }];
+  const history = [createAssistantContextMessage('answer', undefined, undefined, { field: 'reasoning_details', value: details }, original)];
+  const identity = { baseUrl: 'https://example.test/v1', model: 'custom-model' };
+  const same = mapProviderMessages(history, new Map(), { ...identity, modelHistoryState: original });
+  assert.deepEqual(same[0].reasoning_details, details);
   const messages = mapProviderMessages([{
     role: 'assistant', content: 'answer',
     reasoningEnvelope: { field: 'reasoning_details', value: [{ type: 'opaque' }] },
-  }], new Map(), {
-    baseUrl: 'https://example.test/v1', model: 'custom-model',
-  });
+  }], new Map(), identity);
 
   assert.equal('reasoning_details' in messages[0], false);
 });
@@ -124,6 +128,7 @@ test('OpenAI-compatible user images become image_url content blocks', () => {
     role: 'user',
     content: [
       { type: 'text', text: '描述图片' },
+      { type: 'text', text: '图片身份 {"name":"screen.png","image_id":"image-1"}。此标识对应紧随其后的图片。向用户描述图片时，请原样使用 name（含扩展名）。image_id 用于工具参数和结构化引用。' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
     ],
   }]);

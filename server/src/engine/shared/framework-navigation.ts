@@ -23,7 +23,9 @@ function renderReference(reference: FrameworkReference): string {
 export function buildFrameworkNavigationSection(): string {
   return `## 4torm 框架导航
 
-以下路径相对项目根目录。需要理解框架行为或扩展能力时，先选择对应入口，只读取与当前问题有关的文档；仍需实现细节时，再沿文档进入源码。
+在季风主会话中，回答 4torm 自身用法、界面入口或功能区行为时，优先使用 framework_guide 按关键词检索或按小节读取随版本发布的公开手册（传 query 或 doc/section），不要用文件工具遍历 docs/ 或直接翻源码。问用法直接答，要求代办再核对获准权限，问现状查真实运行记录。
+
+仅在扩展开发、排错或确需实现细节时，再按以下路径读取文件。路径相对项目根目录。
 
 ${FRAMEWORK_REFERENCES.map(renderReference).join('\n')}
 

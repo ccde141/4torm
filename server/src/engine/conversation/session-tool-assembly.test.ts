@@ -5,7 +5,7 @@ import { assembleSessionToolSets } from './session-tool-assembly.js';
 test('运行时只暴露超级工具而能力指南保留获准 action Schema', () => {
   const base = {
     loaded: [], interactive: true, mainAgent: true,
-    allowAsk: false, allowDelegate: false,
+    allowAsk: false,
   };
   const compact = [{
     name: 'framework_capability_tradewind', description: '信风统一入口', parameters: {},
@@ -26,7 +26,7 @@ test('运行时只暴露超级工具而能力指南保留获准 action Schema', 
 test('没有会话定位的入口不提供会话任务板', () => {
   const unattended = assembleSessionToolSets({
     loaded: [], interactive: false, mainAgent: false,
-    allowAsk: false, allowDelegate: false,
+    allowAsk: false,
   });
   assert.equal(unattended.runtime.some(tool => tool.name === 'task_board'), false);
   const interactive = assembleSessionToolSets({
@@ -35,6 +35,19 @@ test('没有会话定位的入口不提供会话任务板', () => {
   assert.equal(interactive.runtime.some(tool => tool.name === 'task_board'), true);
 });
 
+test('角色共创在主会话运行与指南目录中统一过滤旧定义，独立子入口保持既有工具', () => {
+  const review = { name: 'review_changes', description: '旧定义', parameters: {} };
+  const register = { name: 'register_tool', description: '扩展定义', parameters: {} };
+  const input = { loaded: [review], interactive: true, promptProfile: 'creative' as const,
+    extensionTools: [register], guideExtensionTools: [register] };
+  const main = assembleSessionToolSets({ ...input, mainAgent: true });
+  const branch = assembleSessionToolSets({ ...input, mainAgent: false });
+  for (const tools of [main.runtime, main.guide]) {
+    assert.ok(tools.every(tool => tool.name !== review.name && tool.name !== register.name));
+  }
+  assert.ok(branch.runtime.some(tool => tool.name === review.name));
+  assert.ok(branch.runtime.some(tool => tool.name === register.name));
+});
 
 test('memory has exactly three public entries even when recall extensions are attached', () => {
   const tools = assembleSessionToolSets({ loaded: [], interactive: true, mainAgent: true,

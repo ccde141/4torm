@@ -4,7 +4,7 @@ import type { CollaborationRouter } from '../../../engine/collaboration/router.j
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { ToolDef } from '../../../engine/shared/tool-defs-loader.js';
 import type { ToolCallOutcome } from '../../../engine/shared/react/native-loop.js';
-import { loadSupervisor } from '../../../engine/cyclone/supervisor-store.js';
+import { loadSupervisor, type SupervisorGoalOrigin } from '../../../engine/cyclone/supervisor-store.js';
 import type { SupervisorToolPort } from '../../../engine/cyclone/supervisor-tools.js';
 import { createSupervisorDispatchRecord } from '../../../engine/cyclone/seat-dispatch.js';
 import { kickDispatchQueue } from '../../../engine/cyclone/dispatch-queue.js';
@@ -16,10 +16,11 @@ import { supervisorCommunicationTools, supervisorManagementTools, type Superviso
 
 const MAX_RESULT_CHARS = 24_000;
 
-function scopedMethods(module: FeatureModule): SupervisorMethodTool[] {
-  const derived = module.manifest.methods.flatMap(method => {
-    if (!method.agentTool) return [];
-    if (['configureCollaborationSupervisor', 'startCollaborationSupervisorChat'].includes(method.id)) return [];
+function scopedMethods(module: FeatureModule, allowAdminister: boolean): Map<string, SupervisorMethodTool> {
+  const methods = module.manifest.methods.filter(method => allowAdminister || method.permission !== 'administer');
+  const derived = methods.flatMap(method => {
+    if (!method.agentTool || !method.audiences.includes('internal')) return [];
+    if (['configureCollaborationSupervisor', 'startCollaborationSupervisorChat', 'deleteWorkshop'].includes(method.id)) return [];
     const parameters = structuredClone(method.inputSchema) as NonNullable<ToolDef['parameters']>;
     const local = Object.hasOwn(parameters.properties ?? {}, 'workshopId');
     if (!local && method.agentTool.name !== 'list_collaboration_agents') return [];
@@ -27,28 +28,43 @@ function scopedMethods(module: FeatureModule): SupervisorMethodTool[] {
     parameters.required = parameters.required?.filter(name => name !== 'workshopId');
     return [{ method: method.id, definition: { ...method.agentTool, parameters } }];
   });
-  const available = new Set(module.manifest.methods.filter(method => method.audiences.includes('internal'))
+  const available = new Set(methods.filter(method => method.audiences.includes('internal'))
     .map(method => method.id));
-  return [...derived, ...supervisorManagementTools().filter(tool => available.has(tool.method))];
+  const management = supervisorManagementTools(allowAdminister).filter(tool => available.has(tool.method));
+  return new Map([...derived, ...management].map(binding => [binding.definition.name, binding]));
+}
+
+function canAdminister(origin: SupervisorGoalOrigin | undefined): boolean {
+  return origin?.kind !== 'agent' || origin.allowAdminister === true;
 }
 
 /** The local port changes only identity binding; business state remains owned by the module. */
 export function createSupervisorToolAdapter(dataDir: string, module: FeatureModule,
   report: SupervisorToolPort['report']): { port: SupervisorToolPort; connect(router: CollaborationRouter): void } {
   if (module.manifest.id !== 'cyclone') throw new Error('主管工具只能绑定气旋模块');
-  const bindings = new Map(scopedMethods(module).map(binding => [binding.definition.name, binding]));
+  const allBindings = scopedMethods(module, true);
+  const restrictedBindings = scopedMethods(module, false);
   const communication = supervisorCommunicationTools();
-  const definitions = [...bindings.values()].map(binding => binding.definition).concat(communication);
+  const definitions = [...allBindings.values()].map(binding => binding.definition).concat(communication);
+  const restrictedDefinitions = [...restrictedBindings.values()].map(binding => binding.definition).concat(communication);
   let router: CollaborationRouter | undefined;
   const port: SupervisorToolPort = { definitions, report,
+    definitionsFor: origin => canAdminister(origin) ? definitions : restrictedDefinitions,
     async call(workshopId, name, args, signal) {
       try {
         signal?.throwIfAborted();
-        const definition = definitions.find(tool => tool.name === name);
-        if (!definition) throw invalid('主管无法调用此工具');
-        const input = decodeArguments(definition, args);
         const supervisor = await loadSupervisor(dataDir, workshopId);
         if (!supervisor.agentId) throw invalid('请先为工作室主管绑定 Agent');
+        // Read the persisted goal so tool calls cannot bypass the scope of a suspended or resumed turn.
+        const allowAdminister = canAdminister(supervisor.goalOrigin);
+        const binding = (allowAdminister ? allBindings : restrictedBindings).get(name);
+        const definition = binding?.definition ?? communication.find(tool => tool.name === name);
+        if (!definition) throw invalid('当前主管目标未获准调用此工具');
+        const input = decodeArguments(definition, args);
+        if (!allowAdminister && name === 'update_collaboration_bulletin' && Array.isArray(input.operations)
+          && input.operations.some(operation => operation?.op === 'remove' || operation?.op === 'restore')) {
+          throw invalid('移除或恢复公告需要本次委托的管理授权');
+        }
         if (name === 'contact_read') return readContactCommunicationOutcome({ dataDir, workshopId,
           fromSeatId: 'supervisor', sourceKind: 'supervisor' }, input as Record<string, string>);
         if (name === 'contact') return await contact(dataDir, workshopId, input, signal);
@@ -62,13 +78,14 @@ export function createSupervisorToolAdapter(dataDir: string, module: FeatureModu
             admissionDeadlineAt: item.admissionDeadlineAt,
             message: '任务已登记；接入与完成由后续派发回执报告，请继续当前工作。' }) };
         }
-        const binding = bindings.get(name)!;
+        if (!binding) throw invalid('主管无法调用此工具');
         if (!router) throw new Error('主管工具尚未连接中心路由');
         const value = await router.invoke({ feature: 'cyclone', method: binding.method,
           input: { ...input, ...binding.fixed,
             ...(name === 'list_collaboration_agents' ? {} : { workshopId }) } }, {
           actor: { type: 'agent', id: supervisor.agentId, actingAs: 'human' }, audience: 'internal',
-          enabledFeatures: new Set(['cyclone']), permissions: new Set(COLLABORATION_PERMISSIONS),
+          enabledFeatures: new Set(['cyclone']),
+          permissions: new Set(COLLABORATION_PERMISSIONS.filter(permission => allowAdminister || permission !== 'administer')),
           requestId: `supervisor:${workshopId}:${randomUUID()}`, signal,
         });
         return readableResult(value, binding, module);

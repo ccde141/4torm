@@ -11,6 +11,7 @@ export interface TurnLaunchInput {
   agent: Agent;
   model: string;
   firstRunId?: string;
+  requireAllImages?: true;
 }
 
 export interface TurnLauncherPorts {
@@ -66,6 +67,7 @@ function createStreamContext(
     session: input.session, allMessages: input.messages,
     chatMessages: buildConversationHistory(history),
     agent: input.agent, selectedModel: input.model,
+    requireAllImages: input.requireAllImages,
     setMessages: messages => ports.emit(input.session.id, messages),
     saveSessionFn: ports.saveSession,
     refreshSessions: ports.refreshSessions,

@@ -12,6 +12,7 @@ import type { CycloneSeatService } from '../application/seat-service.js';
 import type { CycloneExecutionPort } from '../domain/operation-snapshot.js';
 import type { CycloneChangeFeed } from '../application/change-feed.js';
 import type { CycloneInputIdentity } from '../../../engine/cyclone/types.js';
+import { pendingInputFingerprint, requireCurrentAsk } from '../domain/pending-input.js';
 
 type SeatExecutor = (
   dataDir: string, workshopId: string, seatId: string, text: string,
@@ -45,11 +46,20 @@ export function createCycloneSeatChatPort(
 ): CycloneSeatChatPort {
   return { prepare: async input => {
     const seat = await seats.require(input.workshopId, input.seatId);
+    if (input.delegatedAnswer) requireCurrentAsk(seat, input.delegatedAnswer.expectedPendingRevision);
     const execution = await commands.begin({
       workshopId: input.workshopId, targetKind: 'seat', targetId: input.seatId,
       phase: input.mode === 'chat' ? 'seat-chat' : 'seat-resume',
       agentId: seat.agentId,
-    });
+    }, input.mode === 'resume' ? pendingInputFingerprint(seat) : undefined);
+    if (input.delegatedAnswer) {
+      try {
+        requireCurrentAsk(await seats.require(input.workshopId, input.seatId), input.delegatedAnswer.expectedPendingRevision);
+      } catch (error) {
+        await commands.finish({ ...execution, status: 'failed', error: errorMessage(error) });
+        throw error;
+      }
+    }
     changes?.publish(input.workshopId, 'activity', input.seatId);
     return prepareCycloneExecution(execution, commands, onEvent => runSeatChat(
       dataDir, input, execution, seats, commands, executions, runtime, onEvent, changes,
@@ -71,6 +81,7 @@ async function runSeatChat(
   const signal = executions.signal(execution.operationId, execution.runId);
   let failure: unknown;
   let termination: ReActTermination | undefined;
+  let pendingInput: string | undefined;
   let done = false;
   try {
     const execute = input.mode === 'chat' ? runtime.chat : runtime.resume;
@@ -86,13 +97,17 @@ async function runSeatChat(
         // 终态先提交执行事实，再通知读取方，避免刷新仍读到 running 或将失败当完成。
         if (type === 'error') return;
         onEvent?.(event);
-      }, signal, input.mode === 'chat' ? { inputMessageId: execution.runId } : undefined,
+      }, signal, input.mode === 'chat' || input.delegatedAnswer ? {
+        inputMessageId: execution.runId,
+        ...(input.delegatedAnswer ? { delegatedAnswer: input.delegatedAnswer.source } : {}),
+      } : undefined,
     );
     termination = result.termination;
     if (input.mode === 'resume' && result.executionIds?.length) {
       await runtime.retainAwaitingExecutions?.(dataDir, input.workshopId, input.seatId, result.executionIds);
     }
     throwForReActFailure(termination);
+    if (termination.status === 'waiting') pendingInput = pendingInputFingerprint(await seats.require(input.workshopId, input.seatId));
     if (input.mode === 'resume' && termination.status === 'succeeded'
       && !(await seats.require(input.workshopId, input.seatId)).pending) {
       await runtime.completeAwaiting(dataDir, input.workshopId, input.seatId, result.content,
@@ -102,6 +117,7 @@ async function runSeatChat(
   const status = signal.aborted || termination?.status === 'aborted' ? 'aborted' : failure ? 'failed' : 'completed';
   try {
     await commands.finish({ operationId: execution.operationId, runId: execution.runId, status,
+      ...(status === 'completed' && pendingInput ? { pendingInput } : {}),
       ...(failure ? { error: errorMessage(failure) } : {}) });
     changes?.publish(input.workshopId, 'activity', input.seatId);
   } finally { runtime.kick(dataDir, input.workshopId, input.seatId); }

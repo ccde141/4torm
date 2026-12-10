@@ -20,6 +20,7 @@ export interface ToolDefinition {
   executionMode?: ToolExecutionMode;
   /** Framework-owned routing metadata; omitted from provider tool schemas. */
   frameworkCapability?: FrameworkCapabilityDescriptor;
+  managedBy?: 'delegation';
 }
 
 export interface ToolCatalogEntry extends ToolDefinition {

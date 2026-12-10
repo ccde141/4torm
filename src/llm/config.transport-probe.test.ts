@@ -8,7 +8,7 @@ for (const capability of ['tools', 'vision'] as const) {
     t.after(() => { globalThis.fetch = previous; invalidateCache(); });
     const result = capability === 'tools'
       ? { reachable: true, native: true, status: 'native-confirmed' }
-      : { status: 'supported' };
+      : { status: 'accepted' };
     const calls: string[] = [];
     globalThis.fetch = async (input, init) => {
       calls.push(String(input));

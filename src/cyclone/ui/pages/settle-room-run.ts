@@ -1,4 +1,4 @@
-/** Reconcile persisted history before consuming the next queued room input. */
+/** Reconcile persisted history before consuming the next queued input. */
 export async function settleRoomRun<T>(expected: T, options: {
   reload(): Promise<boolean>; current(): T | undefined; finish(): void;
 }): Promise<'settled' | 'replaced' | 'retry'> {

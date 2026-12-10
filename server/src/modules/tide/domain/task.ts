@@ -21,8 +21,12 @@ export interface TideTask {
   enabled: boolean;
   createdAt: string;
   lastRun?: string;
+  lastSettledRunId?: string;
   nextRun?: string;
+  pendingSessionDeletion?: string;
 }
+
+export type StoredTideTask = TideTask & { deleting?: true };
 
 export function parseTideTask(value: unknown, index?: number): TideTask {
   if (!isRecord(value)) throw invalidTask(index, '任务必须是对象');
@@ -47,13 +51,22 @@ export function parseTideTask(value: unknown, index?: number): TideTask {
   return task;
 }
 
-export function parseTideTaskList(value: unknown): TideTask[] {
+export function parseTideTaskList(value: unknown): StoredTideTask[] {
   if (!Array.isArray(value)) throw invalidTask(undefined, '任务文件必须是数组');
-  return value.map((item, index) => parseTideTask(item, index));
+  return value.map((item: unknown, index) => {
+    const task: StoredTideTask = parseTideTask(item, index);
+    if (isRecord(item) && optionalBoolean(item.deleting, false, 'deleting', index)) {
+      task.deleting = true;
+      task.enabled = false;
+      delete task.nextRun;
+    }
+    return task;
+  });
 }
 
 function copyOptionalStrings(task: TideTask, value: Record<string, unknown>, index?: number): void {
-  for (const key of ['targetSessionId', 'originalPrompt', 'lastRun', 'nextRun'] as const) {
+  for (const key of ['targetSessionId', 'originalPrompt', 'lastRun', 'lastSettledRunId',
+    'nextRun', 'pendingSessionDeletion'] as const) {
     const candidate = value[key];
     if (candidate !== undefined) task[key] = requiredString(candidate, key, index);
   }

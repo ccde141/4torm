@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { readRecoveryRecord, type RunRecoveryIssue } from '../../../engine/shared/run-recovery.js';
 import { cycloneRuntimeDir } from '../../../services/data-paths.js';
 import { OperationNotifier } from '../../../engine/collaboration/operation-notifier.js';
 import type {
@@ -14,9 +15,11 @@ import type {
 export class CycloneRunRepository {
   private readonly latestByOperation = new Map<string, CycloneRunSnapshot>();
   private readonly recordsByRun = new Map<string, CycloneRunSnapshot>();
+  private readonly continuations = new Map<string, string>();
   private readonly notifier = new OperationNotifier();
   private initializing: Promise<number> | null = null;
   private initialized = false;
+  private recoveredIssues: readonly RunRecoveryIssue[] = [];
 
   constructor(private readonly dataDir: string) {}
 
@@ -30,15 +33,24 @@ export class CycloneRunRepository {
     }
   }
 
-  async start(input: CycloneExecutionSnapshot): Promise<CycloneRunSnapshot> {
+  recoveryIssues(): readonly RunRecoveryIssue[] { return this.recoveredIssues; }
+
+  async start(input: CycloneExecutionSnapshot, respondingToPendingInput?: string): Promise<CycloneRunSnapshot> {
     await this.initialize();
+    const previous = this.latestByOperation.get(input.operationId);
+    const continuesRunId = previous && respondingToPendingInput && isResume(input.phase)
+      && previous.workshopId === input.workshopId && previous.targetId === input.targetId
+      && previous.targetKind === input.targetKind && this.matchesPendingInput(previous, respondingToPendingInput)
+      ? previous.runId : undefined;
     const record: CycloneRunSnapshot = {
       ...parseExecution(input), status: 'running', updatedAt: input.startedAt,
+      ...(continuesRunId ? { continuesRunId } : {}),
     };
     await this.persist(record);
     this.latestByOperation.set(record.operationId, record);
     this.recordsByRun.set(runKey(record), record);
-    this.notifier.publish(record);
+    this.indexContinuation(record);
+    this.publish(record);
     return structuredClone(record);
   }
 
@@ -48,6 +60,7 @@ export class CycloneRunRepository {
     status: Exclude<CycloneRunStatus, 'running'>,
     error?: string,
     agentIds?: string[],
+    pendingInput?: string,
   ): Promise<CycloneRunSnapshot> {
     await this.initialize();
     const current = this.latestByOperation.get(identifier(operationId));
@@ -56,11 +69,12 @@ export class CycloneRunRepository {
       ...current, status, updatedAt: new Date().toISOString(),
       ...(error ? { error: error.slice(0, 2_000) } : {}),
       ...(agentIds ? { agentIds: [...new Set(agentIds.map(identifier))] } : {}),
+      ...(status === 'completed' && pendingInput ? { pendingInput } : {}),
     };
     await this.persist(record);
     this.latestByOperation.set(operationId, record);
     this.recordsByRun.set(runKey(record), record);
-    this.notifier.publish(record);
+    this.publish(record);
     return structuredClone(record);
   }
 
@@ -108,7 +122,55 @@ export class CycloneRunRepository {
     return this.notifier.subscribe({ operationId, runId }, listener);
   }
 
+  /** Returns the exact turn and its durable human-response successors, in that order. */
+  async continuation(operationId: string, runId: string): Promise<CycloneRunSnapshot[]> {
+    await this.initialize();
+    const records: CycloneRunSnapshot[] = [];
+    const seen = new Set<string>();
+    let current: string | undefined = runId;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const key = runKey({ operationId, runId: current });
+      const record = this.recordsByRun.get(key);
+      if (!record) break;
+      records.push(structuredClone(record));
+      current = this.continuations.get(key);
+    }
+    return records;
+  }
+
+  private matchesPendingInput(record: CycloneRunSnapshot, fingerprint: string): boolean {
+    for (const ancestor of this.ancestors(record)) {
+      if (ancestor.pendingInput) return ancestor.pendingInput === fingerprint;
+      if (ancestor.status === 'completed') return false;
+    }
+    return false;
+  }
+
+  private indexContinuation(record: CycloneRunSnapshot) {
+    if (!record.continuesRunId) return;
+    this.continuations.set(runKey({ operationId: record.operationId, runId: record.continuesRunId }), record.runId);
+  }
+
+  private publish(record: CycloneRunSnapshot) {
+    for (const ancestor of this.ancestors(record)) this.notifier.publish(ancestor);
+  }
+
+  private *ancestors(first: CycloneRunSnapshot) {
+    const seen = new Set<string>();
+    let current: CycloneRunSnapshot | undefined = first;
+    while (current && !seen.has(current.runId)) {
+      seen.add(current.runId);
+      yield current;
+      current = current.continuesRunId
+        ? this.recordsByRun.get(runKey({ operationId: current.operationId, runId: current.continuesRunId })) : undefined;
+    }
+  }
+
   private async load(): Promise<number> {
+    this.latestByOperation.clear();
+    this.recordsByRun.clear();
+    this.continuations.clear();
     let entries: string[];
     try {
       entries = await fs.readdir(cycloneRuntimeDir(this.dataDir));
@@ -120,9 +182,19 @@ export class CycloneRunRepository {
       throw storageError('CYCLONE_RUNS_READ_FAILED', '气旋运行记录读取失败', error);
     }
     let crashed = 0;
-    for (const entry of entries.filter(name => name.endsWith('.json'))) {
+    const issues: RunRecoveryIssue[] = [];
+    for (const entry of entries.filter(name => name.endsWith('.json')).sort()) {
       const file = path.join(cycloneRuntimeDir(this.dataDir), entry);
-      const record = await this.read(file);
+      const record = await readRecoveryRecord(entry, 'CYCLONE_RUN_CORRUPT', issues, async () => {
+        const record = await this.readOptional(file);
+        if (!record) throw storageError('CYCLONE_RUNS_READ_FAILED', '气旋运行记录在读取前丢失');
+        if (file !== runFile(this.dataDir, record.operationId, record.runId)
+          && file !== legacyRunFile(this.dataDir, record.operationId)) {
+          throw storageError('CYCLONE_RUN_CORRUPT', '气旋运行记录身份不匹配');
+        }
+        return record;
+      });
+      if (!record) continue;
       if (record.status === 'running') {
         record.status = 'crashed';
         record.updatedAt = new Date().toISOString();
@@ -137,31 +209,35 @@ export class CycloneRunRepository {
       const priorRun = this.recordsByRun.get(runKey(record));
       if (!priorRun || record.updatedAt >= priorRun.updatedAt) {
         this.recordsByRun.set(runKey(record), record);
+        this.indexContinuation(record);
       }
     }
+    this.recoveredIssues = issues;
     this.initialized = true;
     return crashed;
   }
 
-  private async read(file: string): Promise<CycloneRunSnapshot> {
-    try {
-      return parseRecord(JSON.parse(await fs.readFile(file, 'utf8')));
-    } catch (error) {
-      throw storageError('CYCLONE_RUN_CORRUPT', '气旋运行记录无效', error);
-    }
-  }
-
   private async readOptional(file: string): Promise<CycloneRunSnapshot | null> {
+    let raw: string;
     try {
-      return parseRecord(JSON.parse(await fs.readFile(file, 'utf8')));
+      raw = await fs.readFile(file, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw storageError('CYCLONE_RUNS_READ_FAILED', '气旋运行记录读取失败', error);
+    }
+    try { return parseRecord(JSON.parse(raw)); }
+    catch (error) {
       throw storageError('CYCLONE_RUN_CORRUPT', '气旋运行记录无效', error);
     }
   }
 
   private async persist(record: CycloneRunSnapshot): Promise<void> {
-    await this.persistAt(runFile(this.dataDir, record.operationId, record.runId), record);
+    const file = runFile(this.dataDir, record.operationId, record.runId);
+    const current = await this.readOptional(file);
+    if (current && (current.operationId !== record.operationId || current.runId !== record.runId)) {
+      throw storageError('CYCLONE_RUN_CORRUPT', '气旋运行记录身份不匹配');
+    }
+    await this.persistAt(file, record);
   }
 
   private async persistAt(file: string, record: CycloneRunSnapshot): Promise<void> {
@@ -174,7 +250,7 @@ export class CycloneRunRepository {
   }
 }
 
-function runKey(record: CycloneRunSnapshot): string {
+function runKey(record: Pick<CycloneRunSnapshot, 'operationId' | 'runId'>): string {
   return `${record.operationId}\0${record.runId}`;
 }
 
@@ -210,10 +286,17 @@ function parseRecord(value: unknown): CycloneRunSnapshot {
     || !record.phase || !phases.includes(record.phase)
     || !record.status || !statuses.includes(record.status)
     || !timestamp(record.startedAt) || !timestamp(record.updatedAt)
+    || (record.pendingInput !== undefined && (record.status !== 'completed' || !/^[a-f0-9]{64}$/.test(record.pendingInput)))
+    || (record.continuesRunId !== undefined && (!identifier(record.continuesRunId)
+      || record.continuesRunId === record.runId || !isResume(record.phase)))
     || (record.error !== undefined && typeof record.error !== 'string')
     || (record.agentIds !== undefined && (!Array.isArray(record.agentIds)
       || record.agentIds.some(id => !identifier(id))))) throw new Error('fields');
   return record as CycloneRunSnapshot;
+}
+
+function isResume(phase: CycloneRunSnapshot['phase']): boolean {
+  return phase === 'seat-resume' || phase === 'supervisor-resume';
 }
 
 function identifier(value: unknown): string {

@@ -32,7 +32,7 @@ with sync_playwright() as p:
             expect(page.locator('output')).to_contain_text('chats=1')
         else:
             expect(page.locator('output')).to_contain_text('streaming=false')
-            expect(page.locator('.chat__human-input-status')).to_have_text('已纳入上下文')
+            expect(page.locator('.chat__human-input-status')).to_have_count(0)
             expect(page.get_by_role('button', name='核对接收状态并继续')).to_have_count(0)
         expect(page.locator('output')).to_contain_text('posts=1')
         assert not errors, errors
@@ -54,7 +54,7 @@ with sync_playwright() as p:
         expect(page.locator('.chat__message--steering')).to_have_count(1)
         expect(page.locator('output')).to_contain_text('chats=0 | posts=1')
     page.get_by_role('button', name='Finish', exact=True).click()
-    expect(page.locator('.chat__human-input-status')).to_have_text('已纳入上下文')
+    expect(page.locator('.chat__human-input-status')).to_have_count(0)
     assert not errors, errors
     context.close()
     print('PASS: wait hints follow model, tools, team and compaction without restarting work')
@@ -97,4 +97,28 @@ with sync_playwright() as p:
     assert not errors, errors
     context.close()
     print('PASS: background handoff does not overwrite the active conversation')
+    for remove_reply in [False, True]:
+        context, page, errors = open_case(browser, 'timeline')
+        page.get_by_role('button', name='Send', exact=True).click()
+        expect(page.get_by_text('first correction', exact=True)).to_be_visible()
+        expect(page.locator('.chat__message--steering .chat__human-input-skipped-names')).to_have_text('run_command')
+        page.get_by_role('button', name='Finish', exact=True).click()
+        expect(page.get_by_text('continued answer', exact=True)).to_be_visible()
+        assert page.locator('.chat__message .md-bubble p, .monsoon-turn__answer p').all_text_contents().count('continued answer') == 1
+        transcript = page.locator('main').inner_text()
+        assert transcript.index('final old answer') < transcript.index('first correction') < transcript.index('continued answer')
+        target = page.locator('.chat__message--assistant').filter(has_text='continued answer') if remove_reply else page.locator('.chat__message--steering')
+        target.get_by_role('button', name='删除消息', exact=True).click(force=True)
+        if remove_reply:
+            expect(page.get_by_text('continued answer', exact=True)).to_have_count(0)
+            expect(page.get_by_text('first correction', exact=True)).to_have_count(1)
+        else:
+            expect(page.get_by_text('first correction', exact=True)).to_have_count(0)
+            expect(page.locator('.monsoon-turn__answer')).to_have_text(['final old answer', 'continued answer'])
+        expect(page.locator('.chat__human-input-skipped')).to_have_count(0)
+        expect(page.locator('.chat__message--steering')).to_have_count(0)
+        expect(page.locator('.chat__human-input-status')).to_have_count(0)
+        assert not errors, errors
+        context.close()
+    print('PASS: chronological bubbles and independent deletion')
     browser.close()

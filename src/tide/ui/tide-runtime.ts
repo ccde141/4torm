@@ -65,7 +65,7 @@ export async function waitForTideRun(
     if (item.operationId !== taskId || item.runId !== runId) {
       throw new Error('潮汐运行身份不匹配');
     }
-    if (item.status === 'completed') return item;
+    if (item.status === 'completed' || item.status === 'aborted') return item;
     if (FAILURE_STATUSES.has(item.status)) {
       throw new Error(item.errorMessage || `潮汐运行 ${item.status}`);
     }

@@ -7,9 +7,78 @@ import { AgentCollaborationGateway } from '../../../engine/collaboration/agent-g
 import { CollaborationRouter } from '../../../engine/collaboration/router.js';
 import { agentRegistryFile, skillDir } from '../../../services/data-paths.js';
 import { loadSeat, saveSeat } from '../../../engine/cyclone/seat-store.js';
+import { tryAcquireRoomLock } from '../../../engine/cyclone/room-store.js';
 import { createCycloneFeature } from './factory.js';
 
-test('Agent 经中心入口完成气旋建工位、建房、公告与派发查询，维护操作不暴露', async t => {
+test('统筹可空建工作室并编排工位、群聊，忙碌期间拒绝移除', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cyclone-agent-design-'));
+  const registry = agentRegistryFile(dataDir);
+  await fs.mkdir(path.dirname(registry), { recursive: true });
+  await fs.writeFile(registry, JSON.stringify({ 'agent-a': { name: '甲' }, 'agent-b': { name: '乙' } }));
+  const feature = createCycloneFeature({ dataDir });
+  t.after(async () => { await feature.shutdown(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const router = new CollaborationRouter([feature.module]);
+  const gateway = new AgentCollaborationGateway(router,
+    async () => ({ toolMode: 'selected', tools: ['framework_capability_cyclone'] }));
+  const call = (name: string, args: Record<string, unknown>) => gateway.invokeTool(name, args, { agentId: 'agent-a' });
+  const created = await call('create_collaboration_group', { title: '新工作室' }) as { workshopId: string };
+  const workshopId = created.workshopId;
+  const initial = await feature.workshops.require(workshopId);
+  assert.deepEqual(initial.seatIds, []);
+  assert.deepEqual(initial.roomIds, []);
+  await call('rename_collaboration_workshop', { workshopId, title: '复核工作室' });
+  await call('set_collaboration_workshop_chair', { workshopId, chairAgentId: 'agent-b' });
+  const updated = await feature.workshops.require(workshopId);
+  assert.equal(updated.title, '复核工作室');
+  assert.equal(updated.chairAgentId, 'agent-b');
+
+  const seat = await feature.workshops.addSeat({ workshopId, title: '工位一', agentId: 'agent-a' });
+  const nextSeat = await feature.workshops.addSeat({ workshopId, title: '工位二', agentId: 'agent-b' });
+  await saveSeat(dataDir, workshopId, { ...seat, messages: [{ role: 'user', content: 'private-marker' }] });
+  const seatUpdate = await call('update_collaboration_seat', { workshopId, seatId: seat.id, title: '核对工位',
+    rolePrompt: '复核最终版本', duty: '核查清单', agentId: 'agent-b', overrideAgentRole: true });
+  assert.doesNotMatch(JSON.stringify(seatUpdate), /private-marker/);
+  await call('set_collaboration_permissions', { workshopId, seatId: seat.id, contact: true, dispatch: false, bulletin: true });
+  const persisted = await feature.seats.require(workshopId, seat.id);
+  assert.equal(persisted.agentId, 'agent-b');
+  assert.equal(persisted.messages[0].content, 'private-marker');
+  assert.deepEqual(persisted.collaboration, { contact: true, dispatch: false, bulletin: true });
+
+  const room = await feature.rooms.create({ workshopId, participantSeatIds: [seat.id, nextSeat.id] });
+  const scope = { workshopId, roomId: room.id };
+  await call('rename_collaboration_room', { ...scope, title: '复核会议' });
+  await call('set_collaboration_room_topic', { ...scope, topic: '发布核查' });
+  await call('set_collaboration_room_mode', { ...scope, mode: 'plan' });
+  await call('set_collaboration_room_members', { ...scope, seatIds: [nextSeat.id, seat.id] });
+  assert.deepEqual((await feature.rooms.require(workshopId, room.id)).participantSeatIds, [nextSeat.id, seat.id]);
+  await assert.rejects(() => call('start_collaboration_room_introduction', {
+    ...scope, intros: [{ seatId: 'seat-outside', behavior: 'intro' }],
+  }), /当前群聊成员/);
+  const started = await call('start_collaboration_room_introduction', {
+    ...scope, intros: [{ seatId: seat.id, behavior: 'none' }],
+  }) as { operationId: string; runId: string };
+  const settled = await router.waitOperation('cyclone', started, {
+    actor: { type: 'human', id: 'tester', actingAs: 'human' }, audience: 'human',
+    enabledFeatures: new Set(['cyclone']), permissions: new Set(['observe']), requestId: 'invite',
+  }, 1_000);
+  assert.equal(settled.fact.status, 'completed');
+  const unlock = tryAcquireRoomLock(workshopId, room.id)!;
+  try {
+    await assert.rejects(() => call('set_collaboration_room_members', { ...scope, seatIds: [seat.id] }), /正在处理/);
+    await assert.rejects(() => call('retire_collaboration_seat', { workshopId, seatId: seat.id }), /正在处理/);
+    await assert.rejects(() => call('delete_collaboration_room', scope), /正在处理/);
+    await assert.rejects(() => call('delete_collaboration_workshop', { workshopId }), /正在处理/);
+  } finally {
+    unlock();
+  }
+  await call('retire_collaboration_seat', { workshopId, seatId: seat.id });
+  assert.deepEqual((await feature.rooms.require(workshopId, room.id)).participantSeatIds, [nextSeat.id]);
+  await call('delete_collaboration_room', scope);
+  await call('delete_collaboration_workshop', { workshopId });
+  assert.deepEqual(await feature.workshops.list(), []);
+});
+
+test('Agent 经中心入口完成气旋日常编排，消息编辑与本地目录仍不暴露', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cyclone-agent-gateway-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const registry = agentRegistryFile(dataDir);
@@ -25,7 +94,10 @@ test('Agent 经中心入口完成气旋建工位、建房、公告与派发查�
   assert.ok(names.includes('add_collaboration_seat'));
   assert.ok(names.includes('post_collaboration_bulletin'));
   assert.ok(names.includes('list_collaboration_dispatches'));
-  assert.ok(!names.some(name => /delete|reset|compact|dismiss|reorder/.test(name)));
+  for (const method of ['editSeatMessage', 'deleteSeatMessage', 'editRoomMessage', 'deleteRoomMessage', 'openWorkshopWorkspace']) {
+    await assert.rejects(gateway.invoke({ feature: 'cyclone', method, input: { workshopId: workshop.id } }, identity),
+      error => (error as { data?: { code?: string } }).data?.code === 'FEATURE_AGENT_METHOD_UNAVAILABLE');
+  }
 
   const seat = await gateway.invokeTool('add_collaboration_seat', {
     workshopId: workshop.id, agentId: 'agent-b', title: '验收',
@@ -148,13 +220,12 @@ test('统筹 Agent 以记忆版本分页定位并分段续读，更新后旧索�
   }, identity), /记忆条目不存在/);
 });
 
-test('新只读能力受中心实时门控与严格参数约束，不能借人类接口维护工位', async t => {
+test('只读工位能力受中心实时门控与严格参数约束，私有端口无法绕过', async t => {
   const { feature, gateway, workshop, seat, identity, setEnabled } = await observationFixture(t);
   const names = (await gateway.tools(identity)).map(tool => tool.name);
   assert.ok(names.includes('read_collaboration_console'));
   assert.ok(names.includes('read_collaboration_seat_memory'));
-  for (const method of ['readWorkshopConsole', 'readSeatMemory', 'saveSeatMemory',
-    'updateSeatCollaboration', 'updateSeatRole', 'resetSeatContext', 'compactSeatContext', 'deleteSeat']) {
+  for (const method of ['readWorkshopConsole', 'readSeatMemory', 'saveSeatMemory', 'editSeatMessage', 'deleteSeatMessage']) {
     await assert.rejects(gateway.invoke({ feature: 'cyclone', method,
       input: { workshopId: workshop.id, seatId: seat.id } }, identity), error =>
       (error as { data?: { code?: string } }).data?.code === 'FEATURE_AGENT_METHOD_UNAVAILABLE');

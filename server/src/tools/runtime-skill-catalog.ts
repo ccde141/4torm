@@ -1,4 +1,4 @@
-import browserTool from './browser/tool.json';
+import browserTool from './browser/tool.json' with { type: 'json' };
 import type { ToolDefinition } from './tool-definition.js';
 
 export const BROWSER_TOOL: ToolDefinition = browserTool;

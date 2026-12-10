@@ -44,8 +44,10 @@ export class TideSessionCompaction {
     private readonly summaryPorts: Pick<CompactionOptions, 'summarize' | 'resolveSummaryBudget'> = {},
     private readonly buildContext?: TideCompactionContextBuilder) {}
 
-  async compact(agentId: string, sessionId: string, signal?: AbortSignal): Promise<TideCompactionResult> {
-    signal?.throwIfAborted();
+  async compact(agentId: string, sessionId: string, requestSignal?: AbortSignal): Promise<TideCompactionResult> {
+    const shutdown = this.scheduler.shutdownSignal;
+    const signal = requestSignal ? AbortSignal.any([requestSignal, shutdown]) : shutdown;
+    signal.throwIfAborted();
     const owners = (await this.tasks.read()).tasks.filter(item =>
       item.agentId === agentId && item.targetSessionId === sessionId);
     if (owners.length > 1 && owners.some(item => item.pushMode !== 'designated')) {
@@ -54,7 +56,7 @@ export class TideSessionCompaction {
     const task = owners[0];
     if (!task) throw compactionError('TIDE_TARGET_SESSION_NOT_FOUND', 'not_found', '找不到绑定的潮汐会话');
     const result = await this.scheduler.exclusive(task.id, async () => {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       const key = compactionKey(this.dataDir, agentId, sessionId);
       activeCompactions.add(key);
       try {

@@ -3,7 +3,7 @@
  *
  * 替代前端 streamLoop.ts 的全部职责：
  * - 接收人类消息 → 构建上下文 → 调 LLM → 解析输出
- * - 工具调用（串行）+ delegate（并行）
+ * - 工具调用 + 会话内异步派工扩展
  * - 续写（finishReason=length）
  * - 通过 SSE 事件流推送给前端
  *
@@ -20,6 +20,7 @@ import { readInputJournal } from './input-journal.js';
 import { inputError } from './input-inbox.js';
 import { executeSessionLoop } from './session-loop.js';
 import { ConversationContextObservation } from './context-observation.js';
+import { PublishedRequestHistory } from '../shared/model-request/published-history.js';
 import type { ConversationEvent, SessionRunnerOpts } from './session-runner-contracts.js';
 
 export type { ConversationEvent, SessionRunnerOpts } from './session-runner-contracts.js';
@@ -149,9 +150,11 @@ export class SessionRunner {
     onEvent: (ev: ConversationEvent) => void,
   ): Promise<{ content: string; rawContent: string }> {
     const signal = this.abortController!.signal;
+    const requestHistory = new PublishedRequestHistory();
     this.contextObservation = this.opts.mainAgent && this.opts.sessionId
       ? new ConversationContextObservation(this.opts.dataDir, this.opts.model,
-        this.inputRuntime?.owner.runId ?? 'session', estimate => onEvent({ type: 'current-input', estimate })) : undefined;
+        this.inputRuntime?.owner.runId ?? 'session', estimate => onEvent({ type: 'current-input', estimate }),
+        requestHistory, this.opts.imageInput) : undefined;
     const externalAbort = () => this.abort();
     this.opts.signal?.addEventListener('abort', externalAbort, { once: true });
     if (this.opts.signal?.aborted) externalAbort();
@@ -163,6 +166,7 @@ export class SessionRunner {
         inputRuntime: this.inputRuntime,
         signal,
         observeContext: this.contextObservation,
+        requestHistory,
         emit: onEvent,
         setPendingRegistration: proposal => { this.pendingToolRegistration = proposal; },
         suspend: state => {

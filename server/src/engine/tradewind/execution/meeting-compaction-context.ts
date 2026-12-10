@@ -1,15 +1,29 @@
 import type { ContextMessage } from '../../shared/types.js';
 import type { MeetingMessage } from './meeting-session.js';
 
+export function meetingSpeakerLabel(message: MeetingMessage): string {
+  switch (message.actor?.type) {
+    case 'human': return '人类';
+    case 'agent': return `代办方 ${message.actor.id}`;
+    case 'system': return '系统信息';
+    default: return message.speaker === '系统' || message.speaker === '[系统信息]'
+      ? '系统信息' : message.speaker;
+  }
+}
+
 /** One public entry maps to one model entry; split offsets remain reversible. */
 export function meetingContextMessages(messages: readonly MeetingMessage[]): ContextMessage[] {
-  return messages.map(message => ({
-    role: message.speaker === '人类' ? 'user' : 'assistant',
-    origin: message.speaker === '人类' ? 'human' : 'framework',
-    content: `[${message.speaker}] ${typeof message.modelContent === 'string' ? message.modelContent : message.content}${typeof message.modelContent !== 'string' && message.toolCalls?.length
-      ? `\n[工具执行记录]\n${JSON.stringify(message.toolCalls)}` : ''}`
-      + (message.executionStatus ? `\n[执行${message.executionStatus === 'stopped' ? '已停止' : '失败'}，未完成交付]` : ''),
-  }));
+  return messages.map(message => {
+    const human = message.actor ? message.actor.type === 'human' : message.speaker === '人类';
+    const speaker = meetingSpeakerLabel(message);
+    return {
+      role: human || message.actor ? 'user' : 'assistant',
+      origin: human ? 'human' : 'framework',
+      content: `[${speaker}] ${typeof message.modelContent === 'string' ? message.modelContent : message.content}${typeof message.modelContent !== 'string' && message.toolCalls?.length
+        ? `\n[工具执行记录]\n${JSON.stringify(message.toolCalls)}` : ''}`
+        + (message.executionStatus ? `\n[执行${message.executionStatus === 'stopped' ? '已停止' : '失败'}，未完成交付]` : ''),
+    };
+  });
 }
 
 /** Offset zero is the model's static system prompt, never part of a meeting archive. */

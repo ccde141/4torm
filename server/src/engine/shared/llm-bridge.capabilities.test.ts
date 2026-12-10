@@ -17,6 +17,7 @@ test('only explicitly controlled length responses may return an empty nonstream 
   })));
   const params = { dataDir, fullModelKey: 'p:demo', messages: [{ role: 'user' as const, content: '压缩' }] };
   await assert.rejects(callLLM(params), /缺少.*content/);
+  await assert.rejects(callLLM({ ...params, tools: [] }), /缺少.*content/);
   const result = await callLLM({ ...params, outputControl: { allowEmptyAtLimit: true } });
   assert.equal(result.content, '');
   assert.equal(result.reasoningContent, '未完成的思考');

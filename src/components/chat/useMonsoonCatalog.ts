@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getAllModels } from '../../llm';
+import { getAllModels, getProviders, type ModelOption } from '../../llm';
 import { getAgents } from '../../store/agent';
 import { AGENTS_CHANGED_EVENT } from '../../store/agent-events';
 import type { Agent } from '../../types';
@@ -7,7 +7,7 @@ import type { Agent } from '../../types';
 export function useMonsoonCatalog(active: boolean, selectedAgent: Agent | null,
   setSelectedAgent: (agent: Agent | null) => void) {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [models, setModels] = useState<{ key: string; label: string }[]>([]);
+  const [catalog, setCatalog] = useState<{ models: ModelOption[]; providerIds: ReadonlySet<string> }>();
   const [selectedModel, setSelectedModel] = useState('');
 
   const refreshAgents = useCallback(async () => {
@@ -15,13 +15,10 @@ export function useMonsoonCatalog(active: boolean, selectedAgent: Agent | null,
     setAgents(list);
   }, []);
   const refreshModels = useCallback(async () => {
-    const list = await getAllModels();
-    setModels(list);
-    setSelectedModel(previous => list.length && !list.some(model => model.key === previous)
-      ? list[0]!.key : previous);
+    const [models, providers] = await Promise.all([getAllModels(), getProviders()]);
+    setCatalog({ models, providerIds: new Set(providers.map(provider => provider.id)) });
   }, []);
 
-  useEffect(() => { void refreshModels(); }, [refreshModels]);
   useEffect(() => { if (active) void refreshModels(); }, [active, refreshModels]);
   useEffect(() => {
     if (!active) return;
@@ -35,10 +32,10 @@ export function useMonsoonCatalog(active: boolean, selectedAgent: Agent | null,
     if (!selectedAgent) return;
     const fresh = agents.find(agent => agent.id === selectedAgent.id);
     if (fresh?.model !== selectedAgent.model && fresh?.model
-      && models.some(model => model.key === fresh.model)) {
-      setSelectedAgent(fresh); setSelectedModel(fresh.model);
+      && catalog?.models.some(model => model.key === fresh.model)) {
+      setSelectedAgent(fresh);
     }
-  }, [agents, selectedAgent, models, setSelectedAgent]);
+  }, [agents, selectedAgent, catalog, setSelectedAgent]);
 
-  return { agents, models, selectedModel, setSelectedModel, refreshAgents };
+  return { agents, models: catalog?.models ?? [], providerIds: catalog?.providerIds, selectedModel, setSelectedModel, refreshAgents };
 }

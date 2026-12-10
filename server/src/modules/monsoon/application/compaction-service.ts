@@ -12,6 +12,7 @@ import type { CompactionRequestContext } from '../../../engine/shared/compaction
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import type { LoadedAgent } from '../../../engine/shared/agent-loader.js';
 import type { MonsoonSession } from '../domain/session.js';
+import { verifyLatestManualCompaction } from '../infrastructure/verified-compaction.js';
 
 export type MonsoonCompactionSummarizer = (input: {
   dataDir: string; model: string; dialogText: string; signal: AbortSignal;
@@ -58,9 +59,10 @@ export class MonsoonCompactionService {
 
   private async prepareReserved(input: { agentId: string; sessionId: string; model?: string },
     release: () => void): Promise<PreparedMonsoonCompaction> {
-    const session = await this.sessions.get(input.agentId, input.sessionId);
-    if (!session) throw frameworkError({ code: 'MONSOON_SESSION_NOT_FOUND', kind: 'not_found',
+    const stored = await this.sessions.get(input.agentId, input.sessionId);
+    if (!stored) throw frameworkError({ code: 'MONSOON_SESSION_NOT_FOUND', kind: 'not_found',
       message: '会话不存在', source: 'monsoon.compaction', retryable: false });
+    const session = await verifyLatestManualCompaction(this.dataDir, stored);
     let prepared;
     try { prepared = prepareCompaction(session); }
     catch (error) {

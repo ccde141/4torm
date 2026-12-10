@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { FrameworkError } from '../../../engine/shared/framework-error.js';
 import { FileMonsoonTurnJournal } from './turn-journal.js';
 import type { MonsoonMessage } from '../domain/session.js';
 
@@ -27,6 +28,49 @@ test('turn journal survives a placeholder and is removed only after the run is c
   assert.deepEqual(await journal.pending('agent-a', 'session-a', committed), []);
   await assert.rejects(fs.stat(writer.file), { code: 'ENOENT' });
 });
+
+test('duplicate run id preserves the existing journal and its recoverable answer', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-turn-journal-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const journal = new FileMonsoonTurnJournal(dataDir);
+  const original = await journal.begin('agent-a', 'session-a', 'run-a', 3);
+  await original.append({ type: 'answer', content: 'original answer' });
+  await original.append({ type: 'done' });
+  const before = await fs.readFile(original.file, 'utf8');
+
+  await assert.rejects(journal.begin('agent-a', 'session-a', 'run-a', 3), isRunIdConflict);
+
+  assert.equal(await fs.readFile(original.file, 'utf8'), before);
+  const [pending] = await journal.pending('agent-a', 'session-a', []);
+  assert.deepEqual(pending?.events, [{ type: 'answer', content: 'original answer' }, { type: 'done' }]);
+  assert.deepEqual(await fs.readdir(path.dirname(original.file)), ['run-a.ndjson']);
+});
+
+test('independent journal instances can publish only one complete header for a run id', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-turn-journal-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const journals = [new FileMonsoonTurnJournal(dataDir), new FileMonsoonTurnJournal(dataDir)];
+  const outcomes = await Promise.allSettled(journals.map((journal, index) =>
+    journal.begin('agent-a', 'session-a', 'run-a', index + 1)));
+  const winner = outcomes.findIndex(outcome => outcome.status === 'fulfilled');
+  const writer = outcomes[winner];
+  const rejected = outcomes[1 - winner];
+
+  assert.equal(writer?.status, 'fulfilled');
+  assert.equal(rejected?.status, 'rejected');
+  assert.ok(isRunIdConflict(rejected.reason));
+  const header = JSON.parse(await fs.readFile(writer.value.file, 'utf8'));
+  assert.equal(header.baseMessageRevision, winner + 1);
+  await writer.value.append({ type: 'done' });
+  const [pending] = await journals[1 - winner]!.pending('agent-a', 'session-a', []);
+  assert.equal(pending?.truncated, false);
+  assert.deepEqual(pending?.events, [{ type: 'done' }]);
+});
+
+function isRunIdConflict(error: unknown): boolean {
+  return error instanceof FrameworkError && error.data.code === 'MONSOON_RUN_ID_CONFLICT'
+    && error.data.kind === 'conflict' && error.data.retryable === false;
+}
 
 test('legacy completed assistant is absorbed, but an empty placeholder is not', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-turn-journal-'));

@@ -14,11 +14,13 @@ import { useCycloneContextOperation } from './useCycloneContextOperation';
  * 复用季风渲染原子：ToolCallMessage（工具卡片）+ renderTextWithCode（markdown）+ chat__/conv__ 全局 CSS。
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useConfirm } from '../../../components/common/ConfirmDialog';
 import type { RoomStreamRunners } from './useRoomStreamRunners';
 import type { FeedMsg } from './room-stream-events';
+import { useCycloneComposerDraft, type CycloneComposerDrafts, type CycloneDraftSubmission } from './cyclone-composer-drafts';
 import { useDroppedPathInput } from '../../../lib/useDroppedPathInput';
+import { CycloneReadingViewport } from './CycloneReadingViewport';
 import DispatchIndex from './DispatchIndex';
 import CycloneConversationHeader from './CycloneConversationHeader';
 import RoomTimeline from './RoomTimeline';
@@ -33,6 +35,7 @@ import { findRoomMessageIndex, snapshotRoomMessage,
   type ExpectedRoomMessage } from './room-message-identity';
 import '../../../styles/components/convection.css';
 import { useSmartChatScroll } from './useSmartChatScroll';
+import { useCycloneMessageEntrance } from './useCycloneMessageEntrance';
 import { useLocale } from '../../../i18n/LocaleContext';
 import type { ExternalRoomView } from './useRoomExternalActivity';
 import { abortCycloneExecution } from './cyclone-execution-client';
@@ -49,9 +52,9 @@ import {
 
 interface SeatLite { id: string; title: string; }
 
-export default function RoomPanel({ workshopId, roomId, seats, runners, dispatches,
+export default function RoomPanel({ workshopId, roomId, seats, runners, drafts, dispatches,
   externalRoom, onDispatchAction, onChanged, onOpenSeat, settingsLocked = false, active = true }: {
-  workshopId: string; roomId: string; seats: SeatLite[]; runners: RoomStreamRunners;
+  workshopId: string; roomId: string; seats: SeatLite[]; runners: RoomStreamRunners; drafts: CycloneComposerDrafts;
   dispatches: CycloneDispatch[];
   externalRoom: ExternalRoomView;
   onDispatchAction: (roomId: string, dispatchId: string, action: DispatchAction) => Promise<CycloneDispatch>;
@@ -59,27 +62,27 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
 }) {
   const { t, locale } = useLocale();
   const confirm = useConfirm();
-  // 草稿初值取自注册表：切走/重挂回来未发文本还在（内存级）
-  const [input, setInputRaw] = useState(() => runners.getDraft(roomId));
+  const draftTarget = `room:${roomId}` as const;
+  const { draft, input, setInput } = useCycloneComposerDraft(drafts, workshopId, draftTarget);
   const [editingMessage, setEditingMessage] = useState<ExpectedRoomMessage | null>(null);
   const [editMessageContent, setEditMessageContent] = useState('');
   /** 订阅 tick：runner 每次 notify 自增，触发本组件重渲染读取最新 roundFeed 缓冲 */
   const [, forceTick] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const settlingRunId = useRef('');
-  const dispatchTextRef = useRef<(text: string) => Promise<void>>(async () => {});
-  // 写穿草稿：每次改动同步进注册表，组件卸载/重挂不丢
-  const setInput = useCallback((v: string | ((p: string) => string)) => {
-    setInputRaw(prev => {
-      const next = typeof v === 'function' ? v(prev) : v;
-      runners.setDraft(roomId, next);
-      return next;
-    });
-  }, [runners, roomId]);
+  const dispatchTextRef = useRef<(text: string, submission: CycloneDraftSubmission) => Promise<void>>(async () => {});
+  const sendNext = useCallback(() => {
+    if (runners.getRunner(roomId)) return;
+    const text = runners.dequeue(roomId);
+    if (text === null) return;
+    void dispatchTextRef.current(text, drafts.submitQueued(workshopId, draftTarget, text,
+      () => runners.takeAllQueued(roomId)));
+  }, [drafts, draftTarget, roomId, runners, workshopId]);
   // 桌面端：拖入文件 → 路径进群聊主对话框（仅工作室页可见时）
   useDroppedPathInput(setInput, inputRef, active);
 
   const runner = runners.getRunner(roomId);
+  const submittingDraft = !!draft && runner?.pendingDraft?.draft === draft;
   const externalActivity = externalRoom.activity?.operationId === `room:${workshopId}:${roomId}`
     ? externalRoom.activity : null;
   const clearExternalRoom = externalRoom.clearIfSettled;
@@ -110,6 +113,7 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
   const queue = runners.getQueue(roomId);
   // 即使 done 也继续显示 roundFeed，直到 reload 完成 + clearIfDone 删除 runner，避免终答闪空
   const roundFeed = runner?.roundFeed ?? externalActivity?.roundFeed ?? null;
+  const latestRoundTurn = roundFeed?.at(-1);
   const roomLiveSignal = roundFeed?.map(message => (
     `${message.key}:${message.content.length}:${message.reasoning?.length ?? 0}:${message.phase ?? ''}`
   )).join('|') ?? '';
@@ -119,6 +123,7 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
     content: history,
     liveContent: roomLiveSignal,
   });
+  useCycloneMessageEntrance(scrollRef, active && loadedScope === `${workshopId}:${roomId}` ? loadedScope : null);
   const { roomDispatches, notice: dispatchNotice, setNotice: setDispatchNotice,
     highlightedId: highlightedDispatchId, focus: focusDispatch } = useRoomDispatchFeedback({
     roomId, dispatches, onDispatchAction, scrollRef,
@@ -143,11 +148,8 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
           runners.clearIfDone(doneRoomId);
           if (doneRunner.userStopped) {
             const items = runners.takeAllQueued(doneRoomId);
-            if (items.length) setInput([...items, runners.getDraft(doneRoomId)].filter(s => s.trim()).join('\n'));
-          } else {
-            const next = runners.dequeue(doneRoomId);
-            if (next != null) void dispatchTextRef.current(next);
-          }
+            if (items.length) setInput(current => [...items, current].filter(text => text.trim()).join('\n'));
+          } else sendNext();
           forceTick(t => t + 1);
         },
       });
@@ -155,7 +157,7 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
     };
     void settle();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [doneRunner, doneRoomId, reload, runners, setInput]);
+  }, [doneRunner, doneRoomId, reload, runners, sendNext, setInput]);
 
   useEffect(() => {
     if (!active || !externalActivity || externalActivity.running
@@ -165,11 +167,9 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
     void reload(true).then(loaded => {
       if (!loaded) return;
       clearExternalRoom(runId);
-      if (runners.getRunner(roomId)) return;
-      const next = runners.dequeue(roomId);
-      if (next != null) void dispatchTextRef.current(next);
+      sendNext();
     }).finally(() => { if (settlingRunId.current === runId) settlingRunId.current = ''; });
-  }, [active, externalActivity, clearExternalRoom, reload, roomId, runners]);
+  }, [active, externalActivity, clearExternalRoom, reload, sendNext]);
 
   // ── 房间写操作 ──
   async function runAction(action: () => Promise<unknown>, fallback: string): Promise<boolean> {
@@ -217,50 +217,56 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
     }
   }
 
-  async function resetRoomContext(mode: 'clear' | 'summary', scope: 'public' | 'both' = 'public') {
-    if (streaming) return;
+  async function resetRoomContext(mode: 'clear' | 'summary', scope: 'public' | 'both' = 'public', submission?: CycloneDraftSubmission) {
+    if (streaming) { submission?.reject?.(); return; }
     const label = t(scope === 'both' ? 'cyclone.roomPanel.scopeBoth' : 'cyclone.roomPanel.scopePublic');
     const action = t(mode === 'summary' ? 'cyclone.roomPanel.resetSummary' : 'cyclone.roomPanel.resetClear');
     if (mode === 'clear' && !(await confirm({
       title: t('cyclone.roomPanel.resetTitle', { action, scope: label }),
       message: t('cyclone.roomPanel.resetMessage'),
       confirmText: t('cyclone.roomPanel.confirmClear'), danger: true,
-    }))) return;
+    }))) { submission?.reject?.(); return; }
     const result = await contextOperation.run(mode === 'summary' ? 'compact' : 'reset', signal => mode === 'summary'
       ? compactCycloneRoomContext(workshopId, roomId, scope, signal)
-      : resetRoomContextThroughCenter(workshopId, roomId, mode, scope, signal));
+      : resetRoomContextThroughCenter(workshopId, roomId, mode, scope, signal), submission?.accept);
     if (result === 'completed') {
-      const next = runners.dequeue(roomId);
-      if (next != null) void dispatchText(next);
-    } else if (result === 'stopped') {
-      const items = runners.takeAllQueued(roomId);
-      if (items.length) setInput([...items, runners.getDraft(roomId)].filter(item => item.trim()).join('\n'));
+      sendNext();
+    } else {
+      submission?.reject?.();
+      if (result === 'stopped') {
+        const items = runners.takeAllQueued(roomId);
+        if (items.length) setInput(current => [...items, current].filter(item => item.trim()).join('\n'));
+      }
     }
   }
 
   /** 实际派发一轮：slash 指令优先，否则发起群聊轮。出队续发与即时发送共用。 */
-  async function dispatchText(text: string) {
-    if (text === '/reset' || text === '/reset clear') { await resetRoomContext('clear', 'public'); return; }
-    if (text === '/compact' || text === '/reset summary') { await resetRoomContext('summary', 'public'); return; }
-    if (text === '/reset all' || text === '/reset all clear') { await resetRoomContext('clear', 'both'); return; }
-    if (text === '/reset all summary') { await resetRoomContext('summary', 'both'); return; }
-    if (!room || room.participantSeatIds.length === 0) { alert(t('cyclone.roomPanel.noSeats')); return; }
+  async function dispatchText(text: string, submission?: CycloneDraftSubmission) {
+    if (text === '/reset' || text === '/reset clear') { await resetRoomContext('clear', 'public', submission); return; }
+    if (text === '/compact' || text === '/reset summary') { await resetRoomContext('summary', 'public', submission); return; }
+    if (text === '/reset all' || text === '/reset all clear') { await resetRoomContext('clear', 'both', submission); return; }
+    if (text === '/reset all summary') { await resetRoomContext('summary', 'both', submission); return; }
+    if (!room || room.participantSeatIds.length === 0) {
+      submission?.reject?.();
+      alert(t('cyclone.roomPanel.noSeats'));
+      return;
+    }
     // 流式运行态托管给注册表：切走房间不掐流、后台续跑、切回读 roundFeed 恢复
-    runners.startRound(workshopId, roomId, text);
+    runners.startRound(workshopId, roomId, text, submission);
   }
   dispatchTextRef.current = dispatchText;
 
   function speak() {
-    if (contextBusy) return;
+    if (contextBusy || !draft || runners.getRunner(roomId)?.pendingDraft?.draft === draft) return;
     contextOperation.clear();
     const text = input.trim();
     if (!text) return;
+    const submission = drafts.submit(workshopId, draftTarget, draft, () => runners.takeAllQueued(roomId));
     if (streaming) {                       // 运行期：入队，不打断当前轮
-      if (runners.enqueue(roomId, text)) setInput('');
+      if (runners.enqueue(roomId, text)) submission.accept();
       return;
     }
-    setInput('');
-    dispatchText(text);
+    dispatchText(text, submission);
   }
 
   function stop() {
@@ -291,7 +297,7 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
       {/* Header */}
       <CycloneConversationHeader title={`# ${room.title}`} topic={room.topic} token={token}>
         <DispatchIndex dispatches={roomDispatches} onSelect={focusDispatch} />
-        <RoomSettingsPanel room={room} seats={seats}
+        <RoomSettingsPanel room={room} seats={seats} active={active}
           workshopId={workshopId} roomId={roomId}
           roomUrl={`/api/cyclone/workshop/${workshopId}/room/${roomId}`}
           locked={streaming || settingsLocked || contextBusy} onChanged={async () => { await reload(true); }} />
@@ -314,8 +320,8 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
       )}
 
       {/* Messages：已落库 history + 本轮 roundFeed（流式中 history 不含本轮；done 后 reload 带回、clearIfDone 清 roundFeed，无重影） */}
-      <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
-        <div ref={scrollRef} className="chat__messages conv__messages" style={{ flex: 1, overflowY: 'auto' }}>
+      <CycloneReadingViewport style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
+        <div ref={scrollRef} className="chat__messages conv__messages cyclone-transcript" style={{ flex: 1, overflowY: 'auto' }}>
           <CompactionNotice message={visibleCompactionFeedback(
             runner ? runner.compactionNotice : externalActivity?.compactionNotice, room.compactionNotice,
           )} />
@@ -330,7 +336,7 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
           <button className="chat__jump-bottom" onClick={() => scrollToBottom('smooth')}
             aria-label={t('cyclone.roomPanel.jumpBottom')} title={t('cyclone.roomPanel.jumpLatest')}>↓</button>
         )}
-      </div>
+      </CycloneReadingViewport>
 
       {dispatchNotice && (
         <button type="button" className="cyclone-dispatch-toast" role="status"
@@ -342,8 +348,9 @@ export default function RoomPanel({ workshopId, roomId, seats, runners, dispatch
 
       <CompactionStatus activity={compaction} />
       <RoomComposer inputRef={inputRef} input={input} streaming={streaming || contextOperation.busy}
-        disabled={contextBusy} phase={compaction?.phase === 'running' ? undefined : externalRoom.error || roundFeed?.[roundFeed.length - 1]?.phase} queue={queue}
-        onInput={setInput} onSend={speak} onStop={stop}
+        disabled={contextBusy || submittingDraft} phase={compaction?.phase === 'running' || latestRoundTurn?.streamFeedback
+          ? undefined : externalRoom.error || latestRoundTurn?.phase} queue={queue}
+        onInput={setInput} onSend={speak} onCommand={dispatchText} onStop={stop}
         onRemoveQueued={index => runners.removeQueued(roomId, index)} />
     </div>
     </ContactActivityScope>

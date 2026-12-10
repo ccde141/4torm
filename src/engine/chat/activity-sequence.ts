@@ -13,6 +13,18 @@ export function appendActivityTool(message: ChatMessage, index: number): ChatMes
   return { ...message, activitySequence: [...(message.activitySequence ?? []), { kind: 'tool', index }] };
 }
 
+/** An explicit answer can arrive without a final text chunk, even when the same words appeared before a tool. */
+export function retainFinalActivityText(message: ChatMessage, content: string, mayIncludeWorkNotes: boolean): ChatMessage {
+  const sequence = message.activitySequence;
+  const answer = content.trim();
+  if (!answer || !sequence?.length || sequence.at(-1)?.kind === 'text') return message;
+  if (!mayIncludeWorkNotes) return appendActivityText(message, answer);
+  const prior = sequence.flatMap(item => item.kind === 'text' && item.content.trim() ? [item.content.trim()] : [])
+    .join('\n\n');
+  const tail = prior && answer.startsWith(prior + '\n\n') ? answer.slice(prior.length).trimStart() : answer;
+  return appendActivityText(message, tail);
+}
+
 export function appendTeamActivity(message: ChatMessage, event: TeamActivity): ChatMessage {
   const sequence = message.activitySequence ?? [];
   const key = teamActivityKey(event);
@@ -79,6 +91,10 @@ export function activitySequence(message: ChatMessage): ChatActivity[] {
 
 /** Only trailing prose is the answer; earlier notes remain beside the work that followed them. */
 export function projectActivityTurn(message: ChatMessage): { work: ChatActivity[]; answer: string } {
+  if (!message.activitySequence?.length) return {
+    work: (message.toolSteps ?? []).map((_, index) => ({ kind: 'tool', index })),
+    answer: message.content.trim(),
+  };
   const sequence = activitySequence(message).filter(item => item.kind !== 'text' || !!item.content.trim());
   const last = sequence.at(-1);
   return last?.kind === 'text'

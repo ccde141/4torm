@@ -1,4 +1,5 @@
 import type { ToolDef } from './prompt.js';
+import { softClipText } from '../../utils/soft-clip.js';
 
 const MAX_TOOL_DESCRIPTION_CHARS = 500;
 const MAX_PARAMETER_DESCRIPTION_CHARS = 160;
@@ -6,7 +7,7 @@ const MAX_PARAMETER_DESCRIPTION_CHARS = 160;
 function compactSchema(schema: Record<string, unknown>): string {
   return JSON.stringify(schema, (key, value: unknown) => (
     key === 'description' && typeof value === 'string'
-      ? value.slice(0, MAX_PARAMETER_DESCRIPTION_CHARS) : value
+      ? softClipText(value, MAX_PARAMETER_DESCRIPTION_CHARS) : value
   ));
 }
 
@@ -27,7 +28,7 @@ function needsFullSchema(schema: Record<string, unknown>): boolean {
 
 function renderTool(tool: ToolDef): string {
   const schema = tool.parameters ?? {};
-  const header = `### ${tool.name}\n  描述: ${tool.description.slice(0, MAX_TOOL_DESCRIPTION_CHARS)}`;
+  const header = `### ${tool.name}\n  描述: ${softClipText(tool.description, MAX_TOOL_DESCRIPTION_CHARS)}`;
   if (needsFullSchema(schema)) return `${header}\n  参数 JSON Schema: ${compactSchema(schema)}`;
   const required = new Set(
     Array.isArray((schema as { required?: unknown }).required)
@@ -43,7 +44,7 @@ function renderTool(tool: ToolDef): string {
     const mark = required.has(name) ? ' [必填]' : ' [可选]';
     const type = typeof property.type === 'string' ? property.type : 'string';
     const description = typeof property.description === 'string'
-      ? property.description.slice(0, MAX_PARAMETER_DESCRIPTION_CHARS) : '';
+      ? softClipText(property.description, MAX_PARAMETER_DESCRIPTION_CHARS) : '';
     return `    ${name}: ${type}${mark} — ${description}`;
   }).join('\n') || '    无参数';
 

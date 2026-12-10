@@ -11,8 +11,10 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFile } from '../../shared/atomic-io.js';
 import { FrameworkError } from '../../shared/framework-error.js';
+import { loadHandoffRecovery } from './handoff-checkpoint.js';
 
 export interface ExecutionMeta {
   executionId: string;
@@ -20,10 +22,13 @@ export interface ExecutionMeta {
   startTime: string;
   endTime?: string;
   status: 'running' | 'done' | 'error' | 'stopped' | 'crashed';
+  mode?: 'manual' | 'auto';
   trigger?: { source: 'user' | 'conversation'; sessionId?: string; agentId?: string };
   errorCode?: string;
   errorMessage?: string;
 }
+
+type ArchiveIssueSink = (issue: { file: string; code: string }) => void;
 
 export class ArchiveManager {
   private readonly runDir: string;
@@ -34,7 +39,8 @@ export class ArchiveManager {
   private started = false;
   private endCommit: Promise<void> | null = null;
 
-  constructor(runDir: string, executionId: string, workflowId: string, trigger?: ExecutionMeta['trigger']) {
+  constructor(runDir: string, executionId: string, workflowId: string, trigger?: ExecutionMeta['trigger'],
+    mode?: ExecutionMeta['mode']) {
     this.runDir = runDir;
     this.metaPath = path.join(runDir, 'meta.json');
     this.meta = {
@@ -42,6 +48,7 @@ export class ArchiveManager {
       workflowId,
       startTime: new Date().toISOString(),
       status: 'running',
+      ...(mode ? { mode } : {}),
       ...(trigger ? { trigger } : {}),
     };
   }
@@ -52,11 +59,30 @@ export class ArchiveManager {
   async writeStart(): Promise<void> {
     try {
       await fs.mkdir(this.runDir, { recursive: true });
-      await atomicWriteFile(this.metaPath, JSON.stringify(this.meta, null, 2));
-      this.started = true;
+      await this.commitStart(this.meta);
     } catch (err) {
       throw this.writeError('start', err);
     }
+  }
+
+  async writeResume(crashed: ExecutionMeta): Promise<void> {
+    if (this.started || crashed.status !== 'crashed' || crashed.executionId !== this.meta.executionId
+      || crashed.workflowId !== this.meta.workflowId) {
+      throw new FrameworkError({ code: 'TRADEWIND_RECOVERY_NOT_CRASHED', kind: 'conflict',
+        message: '信风运行归档当前不允许接管', source: 'tradewind.archive', retryable: false });
+    }
+    const next: ExecutionMeta = { ...crashed, status: 'running' };
+    delete next.endTime;
+    delete next.errorCode;
+    delete next.errorMessage;
+    try { await this.commitStart(next); }
+    catch (error) { throw this.writeError('start', error); }
+  }
+
+  private async commitStart(meta: ExecutionMeta): Promise<void> {
+    await atomicWriteFile(this.metaPath, JSON.stringify(meta, null, 2));
+    this.meta = meta;
+    this.started = true;
   }
 
   /** 标记执行结束。'stopped' = 被外部 stop() 中止（未跑到 output 终点）。 */
@@ -100,36 +126,89 @@ export class ArchiveManager {
     }, { cause });
   }
 
-  /** 启动自愈：扫描 runsRoot 下所有 meta.json，把 status='running' 标记为 'crashed' */
-  static async healCrashed(runsRoot: string): Promise<number> {
-    let healed = 0;
-    try {
-      const wfDirs = await fs.readdir(runsRoot).catch(() => [] as string[]);
-      for (const wfDir of wfDirs) {
-        const wfPath = path.join(runsRoot, wfDir);
-        const stat = await fs.stat(wfPath).catch(() => null);
-        if (!stat?.isDirectory()) continue;
+  static async readMeta(runDir: string, identity: Pick<ExecutionMeta, 'workflowId' | 'executionId'>): Promise<ExecutionMeta> {
+    const file = path.join(runDir, 'meta.json');
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 64 * 1024) throw invalidMeta();
+    const meta = JSON.parse(await fs.readFile(file, 'utf8')) as ExecutionMeta | null;
+    if (!meta || meta.workflowId !== identity.workflowId || meta.executionId !== identity.executionId
+      || typeof meta.startTime !== 'string' || !Number.isFinite(Date.parse(meta.startTime))
+      || !['running', 'crashed', 'done', 'error', 'stopped'].includes(meta.status)) throw invalidMeta();
+    return meta;
+  }
 
-        const execDirs = await fs.readdir(wfPath).catch(() => [] as string[]);
-        for (const execDir of execDirs) {
-          const metaPath = path.join(wfPath, execDir, 'meta.json');
-          try {
-            const raw = await fs.readFile(metaPath, 'utf-8');
-            const meta: ExecutionMeta = JSON.parse(raw);
-            if (meta.status === 'running') {
-              meta.status = 'crashed';
-              meta.endTime = new Date().toISOString();
-              await atomicWriteFile(metaPath, JSON.stringify(meta, null, 2));
-              healed++;
-            }
-          } catch {
-            // meta.json 不存在或损坏，跳过
-          }
+  /** 启动时补齐已交付归档，剩余遗留运行标为 crashed，保留原运行身份。 */
+  static async healCrashed(runsRoot: string, onIssue?: ArchiveIssueSink): Promise<number> {
+    let healed = 0;
+    const root = await fs.lstat(runsRoot).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!root) return 0;
+    if (!root.isDirectory() || !(await fs.lstat(path.dirname(runsRoot))).isDirectory()) throw invalidMeta();
+    const workflows = await fs.readdir(runsRoot, { withFileTypes: true });
+    for (const workflow of workflows) {
+      if (!workflow.isDirectory()) continue;
+      const workflowDir = path.join(runsRoot, workflow.name);
+      const executions = await fs.readdir(workflowDir, { withFileTypes: true }).catch(error => {
+        reportIssue(onIssue, workflow.name, 'TRADEWIND_RECOVERY_ARCHIVE_INVALID', error);
+        return [];
+      });
+      for (const execution of executions) {
+        if (!execution.isDirectory()) continue;
+        const folder = path.join(workflow.name, execution.name);
+        const runDir = path.join(runsRoot, folder);
+        try {
+          const identity = { workflowId: workflow.name, executionId: execution.name };
+          const meta = await ArchiveManager.readMeta(runDir, identity);
+          if (meta.status !== 'running' && meta.status !== 'crashed') continue;
+          const issue: ArchiveIssueSink = issue => onIssue?.({ ...issue, file: path.join(folder, issue.file) });
+          if (await reconcileCompletedHandoff(runDir, meta, issue)) continue;
+          if (meta.status !== 'running') continue;
+          const crashed = { ...meta, status: 'crashed', endTime: new Date().toISOString() };
+          await atomicWriteFile(path.join(runDir, 'meta.json'), JSON.stringify(crashed, null, 2));
+          healed++;
+        } catch (error) {
+          reportIssue(onIssue, path.join(folder, 'meta.json'), 'TRADEWIND_RECOVERY_ARCHIVE_INVALID', error);
         }
       }
-    } catch (err) {
-      console.warn('[archive] healCrashed failed:', (err as Error).message);
     }
     return healed;
   }
+}
+
+function invalidMeta(): FrameworkError {
+  return new FrameworkError({ code: 'TRADEWIND_RECOVERY_ARCHIVE_INVALID', kind: 'io',
+    message: '信风运行归档身份或状态无效', source: 'tradewind.archive', retryable: false });
+}
+
+function reportIssue(onIssue: ArchiveIssueSink | undefined, file: string, code: string, error?: unknown): void {
+  onIssue?.({ file, code: error instanceof FrameworkError ? error.data.code : code });
+}
+
+async function reconcileCompletedHandoff(runDir: string, meta: ExecutionMeta, onIssue: ArchiveIssueSink): Promise<boolean> {
+  const { checkpoint } = await loadHandoffRecovery(runDir, meta).catch(error => {
+    reportIssue(onIssue, 'handoff-checkpoint.json', 'TRADEWIND_HANDOFF_CHECKPOINT_CORRUPT', error);
+    return undefined;
+  }) ?? {};
+  if (checkpoint?.phase !== 'completed') return false;
+  const file = path.join(runDir, 'output.json');
+  const expected = [checkpoint.output];
+  try {
+    const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!stat) await atomicWriteFile(file, JSON.stringify(expected, null, 2));
+    else if (!stat.isFile() || !isDeepStrictEqual(JSON.parse(await fs.readFile(file, 'utf8')), expected)) {
+      reportIssue(onIssue, 'output.json', 'TRADEWIND_RECOVERY_OUTPUT_CONFLICT');
+      return false;
+    }
+  } catch (error) {
+    reportIssue(onIssue, 'output.json', 'TRADEWIND_RECOVERY_OUTPUT_INVALID', error);
+    return false;
+  }
+  await atomicWriteFile(path.join(runDir, 'meta.json'), JSON.stringify({
+    ...meta, status: 'done', endTime: checkpoint.output.timestamp,
+  }, null, 2));
+  return true;
 }

@@ -1,0 +1,210 @@
+/* React Flow measures this shell. The face can move independently of the ports. */
+.tw-node {
+  --tw-node-type: #a8b9c7;
+  --tw-node-port: var(--tw-node-type);
+  --tw-node-reflection: .045;
+  --tw-node-elevation: inset 0 1px 0 rgb(235 246 250 / .2), inset 1px 0 0 rgb(235 246 250 / .06),
+    inset 0 -1px 0 rgb(3 12 19 / .15), 0 2px 4px rgb(3 12 19 / .12), 0 7px 18px rgb(3 12 19 / .18);
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 120px;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  cursor: grab;
+}
+.tw-node__face {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: inherit;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: -2px;
+  border: 2px solid color-mix(in srgb, var(--tw-node-type) 72%, transparent);
+  border-radius: inherit;
+  background:
+    radial-gradient(ellipse at 28% 0%, rgb(235 246 250 / var(--tw-node-reflection)), transparent 78%),
+    rgb(16 19 24 / .27);
+  color: var(--color-text-primary);
+  -webkit-backdrop-filter: var(--glass-panel-filter) opacity(.82);
+  backdrop-filter: var(--glass-panel-filter) opacity(.82);
+  box-shadow: var(--tw-node-elevation);
+  text-shadow: var(--glass-small-text-shadow, var(--text-halo));
+  transition: border-color 160ms var(--work-ease), box-shadow 160ms var(--work-ease);
+}
+.tw-node:hover {
+  --tw-node-reflection: .065;
+  --tw-node-elevation: inset 0 1px 0 rgb(235 246 250 / .28), inset 1px 0 0 rgb(235 246 250 / .09),
+    inset 0 -1px 0 rgb(3 12 19 / .18), 0 3px 6px rgb(3 12 19 / .14), 0 11px 24px rgb(3 12 19 / .23);
+}
+.tw-node:hover > .tw-node__face { border-color: color-mix(in srgb, var(--tw-node-type) 92%, transparent); }
+.tw-node--entry { --tw-node-type: #83b6e8; border-radius: 18px; }
+.tw-node--agent { --tw-node-type: #dab881; }
+.tw-node--meeting { --tw-node-type: #bdabe0; }
+.tw-node--gate { --tw-node-type: #d5c78d; }
+.tw-node--note { --tw-node-type: #d0bc8e; border-radius: 8px; }
+.tw-node--output { --tw-node-type: #89c4a3; border-radius: 18px; }
+.tw-node__face::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 1px solid var(--tw-node-type);
+  border-radius: inherit;
+  opacity: .55;
+  mask-image: linear-gradient(135deg, #000, transparent 29%, transparent 71%, #000);
+  pointer-events: none;
+  transition: opacity 160ms;
+}
+.tw-node:hover > .tw-node__face::before { opacity: .9; }
+.tw-node::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) left top / 10px 1px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) left top / 1px 10px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) right top / 10px 1px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) right top / 1px 10px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) right bottom / 10px 1px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) right bottom / 1px 10px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) left bottom / 10px 1px no-repeat,
+    linear-gradient(var(--tw-graph-selected), var(--tw-graph-selected)) left bottom / 1px 10px no-repeat;
+  transition: opacity 160ms;
+}
+.tw-node--selected::after { opacity: .9; }
+.tw-node__heading { display: flex; align-items: center; gap: 8px; padding: 12px 13px 10px; min-inline-size: 0; }
+.tw-node__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 27px;
+  block-size: 27px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--tw-node-type) 27%, transparent);
+  background: color-mix(in srgb, var(--tw-node-type) 13%, transparent);
+  color: var(--tw-node-type);
+  box-shadow: inset 0 1px 0 rgb(235 246 250 / .13), inset 0 -1px 2px rgb(3 12 19 / .22),
+    0 2px 3px rgb(3 12 19 / .14);
+  transition: translate 160ms var(--work-ease);
+}
+.tw-node__icon svg { inline-size: 15px; block-size: 15px; }
+.tw-node:hover .tw-node__icon { translate: 0 -1px; }
+.tw-node__identity { min-inline-size: 0; }
+:is(.tw-node--agent, .tw-node--meeting, .tw-node--gate) .tw-node__heading { flex-shrink: 0; }
+:is(.tw-node--agent, .tw-node--meeting, .tw-node--gate) .tw-node__label {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tw-node__kind { display: block; color: var(--tw-node-type); font-size: 11px; letter-spacing: .04em; }
+.tw-node__label { color: var(--color-text-primary); font-size: var(--text-sm); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.tw-node__sub, .tw-node__memo {
+  min-inline-size: 0;
+  padding: 0 13px 10px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--glass-text-secondary, var(--color-text-secondary));
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  white-space: pre-wrap;
+}
+.tw-node--note .tw-node__heading { padding: 10px 12px 3px; }
+.tw-node--note .tw-node__kind { display: none; }
+.tw-node--note .tw-node__icon { flex-basis: 19px; block-size: 19px; background: transparent; border: 0; box-shadow: none; }
+.tw-node--note .tw-node__label { font-size: 12px; font-weight: 500; }
+.tw-node--note :is(.tw-node__sub, .tw-node__memo) { padding-inline: 13px; text-align: center; }
+:is(.tw-node--note, .tw-node--entry, .tw-node--output) { justify-content: center; }
+:is(.tw-node--note, .tw-node--entry, .tw-node--output) .tw-node__heading { justify-content: center; }
+:is(.tw-node--note, .tw-node--entry, .tw-node--output) :is(.tw-node__label, .tw-node__memo) { text-align: center; }
+.tw-node--output .tw-node__state-line { justify-content: center; text-align: center; }
+:is(.tw-node--entry, .tw-node--output) .tw-node__heading { justify-content: center; padding: 14px 10px; }
+:is(.tw-node--entry, .tw-node--output) .tw-node__kind { display: none; }
+:is(.tw-node--entry, .tw-node--output) .tw-node__icon { background: transparent; border: 0; box-shadow: none; flex-basis: 17px; block-size: 20px; }
+.tw-node__chat-btn, .tw-node__gate-action {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 31px;
+  margin-block-start: auto;
+  padding: 7px 13px;
+  border: 0;
+  border-block-start: 1px solid color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+  border-radius: 0 0 11px 11px;
+  background: linear-gradient(rgb(4 12 18 / .02), rgb(4 12 18 / .07));
+  box-shadow: inset 0 1px 0 rgb(235 246 250 / .035);
+  color: var(--glass-text-secondary, var(--color-text-secondary));
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms, color 160ms;
+}
+.tw-node__chat-btn > span:first-child, .tw-node__gate-action > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw-node__chat-btn:disabled { color: var(--color-text-tertiary); opacity: .65; cursor: default; }
+:is(.tw-node__chat-btn, .tw-node__gate-action):not(:disabled):hover {
+  background: linear-gradient(rgb(220 234 243 / .08), rgb(220 234 243 / .02));
+  box-shadow: inset 0 1px 0 rgb(235 246 250 / .1), 0 -2px 6px rgb(3 12 19 / .1);
+  color: var(--color-text-primary);
+}
+.tw-node__action-arrow { opacity: .6; transition: translate 160ms var(--work-ease), opacity 160ms; }
+:is(.tw-node__chat-btn, .tw-node__gate-action):not(:disabled):hover .tw-node__action-arrow { translate: 2px -2px; opacity: 1; }
+:is(.tw-node__chat-btn, .tw-node__gate-action):focus-visible { outline: 2px solid var(--tw-graph-selected); outline-offset: -3px; }
+.tw-node__state-line { display: flex; align-items: center; gap: 6px; padding: 0 13px 10px; font-size: 10px; color: var(--color-text-tertiary); }
+.tw-node__state-dot { inline-size: 5px; block-size: 5px; flex: 0 0 auto; border-radius: 50%; background: currentColor; }
+.tw-node__state-line--waiting { color: var(--color-warning); }
+.tw-node__state-line--complete { color: var(--color-success); }
+.tw-node__state-line--missed { color: var(--color-error); }
+.tw-node .tw-runtime-state { min-block-size: 0; justify-content: flex-start; padding: 0 13px 10px; font-size: 11px; }
+.tw-node .tw-handle {
+  z-index: 1;
+  inline-size: 9px !important;
+  block-size: 9px !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.tw-handle::before { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
+.tw-handle::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: 50%;
+  /* A 4.2px core inside the existing 9px port, with a softly antialiased rim. */
+  background: radial-gradient(circle, var(--color-bg-secondary) 1.9px, var(--tw-node-port) 2.3px);
+  pointer-events: none;
+  transition: scale 160ms var(--work-ease), box-shadow 160ms;
+}
+.tw-handle:hover::after {
+  scale: 1.5;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--tw-node-port) 13%, transparent),
+    0 0 12px color-mix(in srgb, var(--tw-node-port) 30%, transparent);
+}
+.tw-node--busy { --tw-node-port: var(--color-info); }
+.tw-node--envelope { --tw-node-port: var(--color-warning); }
+.tw-node--failed, .tw-node--stopped { --tw-node-port: var(--color-error); }
+@media (prefers-reduced-motion: reduce) {
+  .tw-node__face, .tw-node__face::before, .tw-node::after, .tw-node__icon, .tw-node__action-arrow, .tw-handle::after { transition: none; }
+}
+
+.tw-palette__icon svg, .tw-ctxmenu__icon svg { inline-size: 16px; block-size: 16px; }

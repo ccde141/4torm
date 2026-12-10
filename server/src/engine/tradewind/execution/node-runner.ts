@@ -1,16 +1,12 @@
 /**
  * 信风 Node Runner —— Agent 节点的持续对话引擎
  *
- * 从普通会话 SessionRunner 复制解耦，独立演进。
- *
- * 核心差异：
+ * 核心特性：
  * - 持续循环：节点启动后不退出，持续监听消息队列
  * - 双来源：信封（系统投入）+ 人类对话，统一队列串行处理
  * - 信封处理完后自动投递下游（通过回调）
- * - 无危险工具确认（工作流内工具全自动）
- * - 无 session 持久化（生命周期绑定 execution）
- *
- * 信风独立副本，可自主演进。
+ * - 工作流内工具全自动执行（无危险工具确认弹窗）
+ * - 生命周期绑定当次 execution（无独立 session 持久化）
  */
 
 import type { ContextMessage } from '../../shared/types';
@@ -30,13 +26,15 @@ import { buildVirtualToolDefs, buildEnvelopeToolDefs } from './virtual-tools';
 import { EnvelopeDraft, execEnvelopeToolOutcome, ENVELOPE_TOOL_NAMES, COMPLETE_TASK_TOOL, isEnvelopeRound, classifyRoundInterrupt } from './envelope-draft';
 import { compactNodeManually, nodeCompactionCaller } from './node-context-compaction.js';
 import { execDelegate, execContact } from './node-runner-tools';
-import { execMemoryTool, MEMORY_TOOL_NAMES, buildMemoryToolDefs } from '../../shared/agent-memory';
+import { executeRecallTool } from '../../shared/memory-recall/read-tools.js';
+import { nodeRecallSearchArgs, nodeRecallToolDefs } from './node-recall.js';
+import { createRecallCatalog } from '../../shared/memory-recall/catalog.js';
 import { NodeEventEmitter } from '../streaming/node-event-emitter';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveTradewindTermination } from './tradewind-outcome.js';
-import type { FrameworkErrorKind } from '../../shared/framework-error.js';
+import { frameworkError, type FrameworkErrorKind } from '../../shared/framework-error.js';
 import { frameworkTransportErrorFromUnknown } from '../../shared/framework-error-transport.js';
 import { TokenUsageRecorder, captureTokenUsage, type TokenUsageProgress } from './token-usage.js';
 import type { HandoffSelection, HandoffRoute } from '../foundation/handoff-target.js';
@@ -45,10 +43,13 @@ import type { CompactionProgress } from '../../shared/compaction/index.js';
 import { projectNodeHistory, type NodeHistoryMessage } from './node-history-view.js';
 import { estimateNodeCurrentInput } from './current-input.js';
 import { NodeDisplayHistory } from './node-display-history.js';
+import { executeBackgroundExecutionToolOutcome, isBackgroundExecutionTool } from '../../shared/background-execution-tools.js';
+import { tradewindExecutionOwner, withTradewindBackgroundTools } from './background-tools.js';
 
 // ── 类型 ──────────────────────────────────────────────────────────
 
 export type MessageSource = 'human' | 'envelope' | 'contact';
+export type NodeEnvelopePhase = 'awaiting-first' | 'handling' | 'paused' | 'pending-delivery' | 'awaiting-next';
 
 export interface NodeRoundIdentity {
   runId: string;
@@ -63,16 +64,14 @@ export interface QueuedMessage {
   activationId?: string;
   source: MessageSource;
   content: string;
-  /**
-   * 信封处理完成后的回调（只有 envelope/contact 来源有）。
-   * info.autoOutcome：自动模式终结门结果（'completed'/'anomaly'），手动/普通为 undefined。
-   */
-  onComplete?: (output: string, info?: { autoOutcome?: 'completed' | 'anomaly'; target?: HandoffSelection }) => void;
+  /** 信封或联络的原文，用于按本轮输入查记忆。 */
+  recallInput?: string;
+  /** 上游信封封口或联络回复就绪后的回调。 */
+  onComplete?: (output: string, info?: { target?: HandoffSelection }) => void;
   /** 信封/contact 轮真实失败时拒绝等待方，不把错误文本当交付。 */
   onFailure?: (error: Error) => void;
   /**
-   * 内部标记：续跑（resume）重投的消息。为 true 时 handle 跳过"追加 user message"
-   * （原消息已在上下文里）——便宜版续跑 = 在既有上下文上重跑本轮 react。外部勿设。
+   * 续跑在已有历史上重做本轮。运行器为模型重申原任务，界面仍只显示首发消息。
    */
   _resume?: boolean;
   /**
@@ -90,6 +89,8 @@ export type NodeRunnerEvent = (
   | { type: 'reasoning'; content: string }
   | { type: 'usage'; usage: TokenUsage | null }
   | { type: 'tool-call'; tool: string; args: Record<string, unknown> }
+  | ({ type: 'tool-progress' } & import('../../shared/tool-progress.js').ToolPreparationProgress)
+  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec'; elapsed: number }
   | { type: 'tool-result'; tool: string; result: string; ok: boolean; meta?: unknown;
       toolImages?: import('../../shared/types.js').ToolImageRef[] }
   | { type: 'delegate-start'; task: string; delegateId: string }
@@ -111,6 +112,8 @@ export type NodeRunnerEvent = (
 ) & {
   /** 进程级单调序号（emit 时注入），前端按此对账去重 */
   seq?: number;
+  /** Observation time retained in an in-progress round replay. */
+  observedAt?: number;
 };
 
 /** Agent 节点快照（REST /snapshot 返回，订阅时对账用） */
@@ -147,6 +150,11 @@ export interface NodeRuntimeState {
   pausedRunId?: string;
 }
 
+export interface NodeOutgoingDraft {
+  entries: Array<{ id: string; text: string; truncated?: true }>;
+  totalEntries: number;
+}
+
 export interface NodeRunnerOpts {
   orchestration?: 'strict' | 'handoff';
   handoffRoutes?: readonly HandoffRoute[];
@@ -167,7 +175,9 @@ export interface NodeRunnerOpts {
   /** 沙箱级别（用于 sub-agent 继承） */
   sandboxLevel: SandboxLevel;
   systemPrompt: string;
-  buildSystemPrompt?: (source: MessageSource) => string;
+  buildSystemPrompt?: (source: MessageSource, phase: NodeEnvelopePhase | undefined,
+    actor: QueuedMessage['actor'], toolDefs: ToolDef[]) => string;
+  readEnvelopePhase?: () => NodeEnvelopePhase;
   compactionPrompt?: string;
   signal: AbortSignal;
   /** 持久化路径（每轮对话后写入 messages.json） */
@@ -180,11 +190,6 @@ export interface NodeRunnerOpts {
   contactTargets?: string[];
   /** 是否走原生 tool calls（启动时 resolve 一次，运行期固定） */
   native?: boolean;
-  /**
-   * 自动模式：注入信封工具（增/删/扫 + complete_task）+ 启用显式终结门。
-   * 自动模式必为 native（校验器已保证），故只在 native 路径生效。
-   */
-  autoMode?: boolean;
 }
 
 // ── NodeRunner ───────────────────────────────────────────────────
@@ -201,6 +206,7 @@ export class NodeRunner {
   private roundAbort: AbortController | null = null;
   private currentRoundSource: MessageSource | null = null;
   private roundIdentity: NodeRoundIdentity | null = null;
+  private outgoingDraft: EnvelopeDraft | null = null;
   /** 暂停中：pause() 置位，让 handle 的 catch 把本轮 abort 识别为"暂停"而非"停止/错误"。 */
   private pausing = false;
   /** 暂停时扣住的信封消息（连同 onComplete），续跑时重投。null=未暂停。 */
@@ -239,6 +245,18 @@ export class NodeRunner {
   getCurrentInput() { return estimateNodeCurrentInput(this.opts, this.messages, this.currentRoundSource); }
   getRoundIdentity(): NodeRoundIdentity | null {
     return this.roundIdentity ? { ...this.roundIdentity } : null;
+  }
+
+  /** Return bounded delivery entries owned by this round. */
+  getOutgoingDraft(): NodeOutgoingDraft | undefined {
+    if (!this.outgoingDraft) return;
+    const entries = this.outgoingDraft.list();
+    return {
+      totalEntries: entries.length,
+      entries: entries.slice(0, 12).map(({ id, text }) => text.length <= 512 ? { id, text } : {
+        id, text: text.slice(0, 512).replace(/[\uD800-\uDBFF]$/, ''), truncated: true,
+      }),
+    };
   }
   /** 本轮正在服务的 contact 源节点 ID（非 contact 轮为 null）——反向联络死锁提示分流用。 */
   getCurrentContactFrom(): string | null { return this.currentContactFrom; }
@@ -358,6 +376,30 @@ export class NodeRunner {
     this.drain();
   }
 
+  /** Claim the normal round slot and complete only after the node context has been written. */
+  async compact(requestSignal?: AbortSignal) {
+    requestSignal?.throwIfAborted();
+    this.opts.signal.throwIfAborted();
+    if (this.busy || this.processing || this.pausedMsg || this.queue.length) throw frameworkError({
+      code: 'TRADEWIND_NODE_BUSY', kind: 'conflict', message: '节点正在处理或续接消息，当前不能压缩',
+      source: 'tradewind.node', retryable: false,
+    });
+    if (!this.opts.persistDir) throw frameworkError({
+      code: 'TRADEWIND_NODE_CONTEXT_NOT_PERSISTED', kind: 'conflict', message: '当前节点没有可写入的上下文归档',
+      source: 'tradewind.node', retryable: false,
+    });
+    // Hold the same queue flag so newly arriving messages wait behind the durable commit.
+    this.processing = true;
+    try {
+      const receipt = await this.handle({ source: 'human', content: '/compact' }, { requestSignal });
+      if (!receipt) throw new Error('节点压缩没有产生完成回执');
+      return receipt;
+    } finally {
+      this.processing = false;
+      if (this.queue.length) void this.drain();
+    }
+  }
+
   /** 串行消费队列 */
   private async drain(): Promise<void> {
     if (this.processing) return;
@@ -374,7 +416,7 @@ export class NodeRunner {
   }
 
   /** 处理单条消息 */
-  private async handle(msg: QueuedMessage): Promise<void> {
+  private async handle(msg: QueuedMessage, compact?: { requestSignal?: AbortSignal }) {
     this.roundDisplayBase = this.display.messages(this.messages);
     this.busy = true;
     this.currentRoundSource = msg.source;
@@ -382,6 +424,8 @@ export class NodeRunner {
     this.compaction = undefined;
     this.events.beginRound();
     this.roundAbort = new AbortController();
+    const manualCompaction = compact !== undefined
+      || (msg.source === 'human' && (!msg.actor || msg.actor.type === 'human') && msg.content.trim() === '/compact');
     const roundIdentity: NodeRoundIdentity = {
       runId: `tradewind-node-round-${randomUUID()}`,
       source: msg.source,
@@ -400,14 +444,14 @@ export class NodeRunner {
       }
       if (ev.type === 'reasoning') reasoningContent += ev.content;
       if (ev.type === 'compact-done') reasoningContent = '';
-      this.events.emit(ev);
+      this.events.emit({ ...ev, observedAt: Date.now() });
     };
     emit({ type: 'round-start', ...roundIdentity });
 
     // 追加 user message 到上下文（续跑重投的消息除外——原消息已在上下文里）
-    if (!msg._resume && !(msg.source === 'human' && msg.content.trim() === '/compact')) {
+    if (!msg._resume && !manualCompaction) {
       const message: ContextMessage = { role: 'user', content: msg.content,
-        origin: msg.source === 'human' ? 'human' : 'framework' };
+        origin: msg.source === 'human' && (!msg.actor || msg.actor.type === 'human') ? 'human' : 'framework' };
       this.messages.push(message);
       if (msg.messageId) {
         this.messageIds.set(message, msg.messageId);
@@ -422,17 +466,23 @@ export class NodeRunner {
       await this.opts.recordEvent?.('agent-round-started', { ...roundIdentity, activationId: msg.activationId ?? roundIdentity.runId,
         envelopeId: msg.envelopeId, source: msg.source, actor: msg.actor, messageId: msg.messageId,
         sourceNodeId: msg.contactFrom, target: this.opts.nodeId });
-      if (msg.source === 'human' && msg.content.trim() === '/compact') {
-        try { await compactNodeManually(this.compactionOptions(emit)); }
-        finally { await this.usage.flush(); }
+      if (manualCompaction) {
+        const receipt = await compactNodeManually(this.compactionOptions(emit, compact?.requestSignal))
+          .finally(() => this.usage.flush());
         emit({ type: 'done', outcome: 'completed' });
-        return;
+        return { ...receipt, runId: roundIdentity.runId };
       }
-      const result = await this.runReAct(emit, msg.source);
-      resolveTradewindTermination(result.termination, result.autoOutcome);
+      if (msg._resume) {
+        const task = msg.source === 'envelope' ? '原信封轮。重新核对本轮工作，先前的信封草稿未保留。' : '原协作者联络轮。';
+        const notice: ContextMessage & { nodeRoundNotice: true } = { role: 'user', origin: 'framework', nodeRoundNotice: true,
+          content: `[系统信息：恢复${task}]\n\n${msg.content}` };
+        this.messages.push(notice);
+      }
+      const result = await this.runReAct(emit, msg);
+      resolveTradewindTermination(result.termination);
       // The loop already committed its exact assistant/tool history. A sealed envelope is a
       // separate delivery projection rather than a replacement for that evidence.
-      if (result.autoOutcome) this.messages.push({ role: 'assistant', content: result.content });
+      if (result.autoOutcome === 'completed') this.messages.push({ role: 'assistant', content: result.content });
       const lastAssistant = [...this.messages].reverse().find(message => message.role === 'assistant');
       if (lastAssistant && reasoningContent && !lastAssistant.reasoningContent) lastAssistant.reasoningContent = reasoningContent;
       if (this.opts.orchestration === 'handoff') await this.persist();
@@ -446,10 +496,9 @@ export class NodeRunner {
       // 但保留 roundLog 到下一轮 beginRound 才清——确保 done 后、下次 push 前
       // 新订阅者仍能从快照回放完整一轮（messages 提供历史，roundLog 提供本轮细节渲染）。
 
-      // 信封/contact 来源：回调通知系统拿走输出（含自动模式终结门结果）
+      // 信封/contact 来源：回调通知系统拿走交付或答复。
       if ((msg.source === 'envelope' || msg.source === 'contact') && msg.onComplete) {
-        const autoOutcome = (result as { autoOutcome?: 'completed' | 'anomaly' }).autoOutcome;
-        msg.onComplete(result.content, { autoOutcome, target: result.target });
+        msg.onComplete(result.content, { target: result.target });
       }
 
       // 实时持久化
@@ -488,8 +537,10 @@ export class NodeRunner {
         msg.onComplete!('[工作流已停止]');
       }
       emit({ type: 'done', outcome: isAbort ? 'stopped' : 'error' });
+      if (compact) throw e;
     } finally {
       this.busy = false;
+      this.outgoingDraft = null;
       this.roundDisplayBase = undefined;
       this.currentRoundSource = null;
       this.roundAbort = null;
@@ -520,8 +571,11 @@ export class NodeRunner {
     return current;
   }
 
-  private compactionOptions(emit: (ev: NodeRunnerEvent) => void) {
-    const signal = this.roundAbort ? AbortSignal.any([this.opts.signal, this.roundAbort.signal]) : this.opts.signal;
+  private compactionOptions(emit: (ev: NodeRunnerEvent) => void, requestSignal?: AbortSignal) {
+    const signals = [this.opts.signal];
+    if (this.roundAbort) signals.push(this.roundAbort.signal);
+    if (requestSignal) signals.push(requestSignal);
+    const signal = AbortSignal.any(signals);
     return { dataDir: this.opts.dataDir, model: this.opts.model,
       scopeKey: `tradewind:${this.opts.executionId}:${this.opts.nodeId}`,
       archiveDir: this.opts.compactArchiveDir ?? path.join(this.opts.persistDir
@@ -547,27 +601,35 @@ export class NodeRunner {
 
   /**
    * 跑 ReAct 循环。
-   * @param source 当前轮来源。信封四件套 + 终结门 + 封口投递仅在信封轮生效
-   *               （isEnvelopeRound）；human/contact 轮跑纯 react，答完即止、不投递。
+   * 信封轮启用封口；其他对话轮使用普通结束条件。
    */
-  private async runReAct(emit: (ev: NodeRunnerEvent) => void, source: MessageSource) {
+  private async runReAct(emit: (ev: NodeRunnerEvent) => void, msg: QueuedMessage) {
     const { dataDir, model, temperature, signal } = this.opts;
     const toolDefs = await loadAgentToolDefs(dataDir, this.opts.toolNames, this.opts.skillIds, this.opts.toolMode);
 
     // 是否信封轮：决定挂不挂信封工具 + 终结门（见 isEnvelopeRound 的双平面分离说明）
     const handoff = this.opts.orchestration === 'handoff';
-    const envelopeRound = isEnvelopeRound(source, this.opts.native, handoff);
+    const envelopeRound = isEnvelopeRound(msg.source);
 
     // 组合信号：orchestrator 全局 abort 或本轮 abort 均可中断
     const roundSignal = this.roundAbort!.signal;
     const effectiveSignal = AbortSignal.any([signal, roundSignal]);
     const roundOpts = { ...this.opts, signal: effectiveSignal };
-    if (this.opts.buildSystemPrompt) this.messages[0].content = this.opts.buildSystemPrompt(source);
+    if (this.opts.buildSystemPrompt) {
+      const phase = this.pausedMsg?.source === 'envelope' ? 'paused' : this.opts.readEnvelopePhase?.();
+      this.messages[0].content = this.opts.buildSystemPrompt(msg.source, phase, msg.actor, toolDefs);
+    }
     const workingContext = [...this.messages];
 
     // 信封轮：本轮信封草稿（每次 runReAct 一份，随 complete_task 封口交付）。
     // 非信封轮（human/contact）为 null——不攒信封、不投递。
     const draft = envelopeRound ? new EnvelopeDraft(handoff ? this.opts.handoffRoutes ?? [] : undefined) : null;
+    this.outgoingDraft = draft;
+    const roundTools = [...withTradewindBackgroundTools(toolDefs),
+      ...buildVirtualToolDefs({ allowDelegate: this.opts.allowDelegate ?? true, contactTargets: this.opts.contactTargets ?? [] }),
+      ...nodeRecallToolDefs(),
+      ...(envelopeRound ? buildEnvelopeToolDefs(handoff ? this.opts.handoffRoutes ?? [] : undefined) : []),
+    ];
 
     // 构建 toolCaller（文本/native 共用同一个执行器）
     const toolCaller: ToolCaller = {
@@ -587,11 +649,19 @@ export class NodeRunner {
         if (tool === 'contact') {
           return execContact(roundOpts, args, emit, this.currentContactFrom);
         }
-        // 长期记忆工具（每轮可用）：引擎侧内联执行，补 source+时间戳
-        if ((MEMORY_TOOL_NAMES as readonly string[]).includes(tool)) {
+        if (isBackgroundExecutionTool(tool)) {
           emit({ type: 'tool-call', tool, args });
+          const outcome = await executeBackgroundExecutionToolOutcome({ tool, args,
+            ...tradewindExecutionOwner(this.opts), signal: effectiveSignal });
+          emit({ type: 'tool-result', tool, ...outcome });
+          return outcome;
+        }
+        if (tool === 'recall_search' || tool === 'recall_read') {
+          emit({ type: 'tool-call', tool, args: rawArgs });
           try {
-            const result = await execMemoryTool(this.opts.dataDir, this.opts.agentId, 'tradewind', tool, args);
+            const recallArgs = tool === 'recall_search' ? nodeRecallSearchArgs(rawArgs, msg.recallInput ?? msg.content) : rawArgs;
+            const result = await executeRecallTool(dataDir, this.opts.agentId, createRecallCatalog(dataDir),
+              tool, recallArgs, { signal: effectiveSignal });
             emit({ type: 'tool-result', tool, result, ok: true });
             return result;
           } catch (e) {
@@ -617,26 +687,14 @@ export class NodeRunner {
     try {
       // native 决策由启动时注入（opts.native），不每轮 resolve
       if (this.opts.native) {
-        // 原生路径：虚拟工具注册为 function definition
-        const virtualDefs = buildVirtualToolDefs({
-          allowDelegate: this.opts.allowDelegate ?? true,
-          contactTargets: this.opts.contactTargets ?? [],
-        });
-        // 记忆工具每轮可用（不限信封轮）——agent 任意阶段都可能想起要记/查经验。
-        const memoryDefs = buildMemoryToolDefs();
-        // 信封轮：叠加信封四件套 + 启用显式终结门（complete_task）。
-        // human/contact 轮：仅基础工具 + 虚拟工具，纯对话、无终结门。
-        const nativeToolDefs = envelopeRound
-          ? [...toolDefs, ...virtualDefs, ...memoryDefs, ...buildEnvelopeToolDefs(handoff ? this.opts.handoffRoutes ?? [] : undefined)]
-          : [...toolDefs, ...virtualDefs, ...memoryDefs];
-        this.lastRequestTools = nativeToolDefs;
+        this.lastRequestTools = roundTools;
 
         const result = await runTradewindReActNative({
           dataDir,
           model,
           temperature,
           messages: workingContext,
-          toolDefs: nativeToolDefs,
+          toolDefs: roundTools,
           toolCaller,
           retainFinalContext: true,
           onEvent: emit,
@@ -668,25 +726,17 @@ export class NodeRunner {
         messages: workingContext,
         llm,
         llmTransform: caller => nodeCompactionCaller(caller, this.compactionOptions(emit)),
-        // 即使 Agent 没配置普通工具，信风仍有记忆、contact 和信封工具。
         tools: toolCaller,
-        allowedTools: [
-          ...toolDefs,
-          ...buildVirtualToolDefs({
-            allowDelegate: this.opts.allowDelegate ?? true,
-            contactTargets: this.opts.contactTargets ?? [],
-          }),
-          ...buildMemoryToolDefs(),
-          ...(envelopeRound ? buildEnvelopeToolDefs(handoff ? this.opts.handoffRoutes ?? [] : undefined) : []),
-        ].map(tool => tool.name),
+        allowedTools: roundTools.map(tool => tool.name),
         onEvent: (ev) => {
           if (ev.type === 'token') emit({ type: 'token', content: ev.chunk });
           if (ev.type === 'reasoning') emit({ type: 'reasoning', content: ev.chunk });
           if (ev.type === 'usage') emit({ type: 'usage', usage: ev.usage });
           if (ev.type === 'model-request') emit(ev);
+          if (ev.type === 'heartbeat') emit(ev);
         },
         signal: effectiveSignal,
-        completion: handoff && envelopeRound ? { tool: COMPLETE_TASK_TOOL } : undefined,
+        completion: envelopeRound ? { tool: COMPLETE_TASK_TOOL } : undefined,
       });
       return resolveHandoffCompletion(result, draft, handoff && envelopeRound);
     } finally {
@@ -708,7 +758,7 @@ export class NodeRunner {
         nodeId: this.opts.nodeId, kind: 'node' } },
       agentId: this.opts.agentId,
       workspaceDir: this.opts.workspace,
-      observation: { scope: 'conversation', ownerId: `tradewind:${this.opts.workflowId}:${this.opts.executionId}:${this.opts.nodeId}` },
+      observation: tradewindExecutionOwner(this.opts),
       sandboxLevel: this.opts.sandboxLevel,
       signal,
       onMeta,

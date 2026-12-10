@@ -5,7 +5,7 @@
 .tools-catalog__section-icon { display: inline-flex; color: var(--color-accent); }
 .tools-catalog__ownership { color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .tools-catalog__groups { display: grid; gap: var(--space-3); }
-.tools-catalog__group { overflow: hidden; background: var(--glass-bg-soft); box-shadow: 0 6px 22px rgb(0 0 0 / 8%); }
+.tools-catalog__group { overflow: hidden; --panel-backing-surface: var(--glass-bg-soft); box-shadow: 0 6px 22px rgb(0 0 0 / 8%); }
 .tools-catalog__group-summary {
   display: flex;
   align-items: center;
@@ -50,6 +50,8 @@
   box-shadow: none;
   animation: none;
 }
+/* Expanded groups already have a glass backing across both gutters. */
+.tools-catalog__group-tools > .capability-record::before { content: none; }
 .tools-catalog__group-tools > .capability-record:last-child { border-bottom: 0; }
 .tools-catalog__tool-heading { min-width: 0; overflow-wrap: anywhere; }
 .tools-catalog__schema > summary { width: fit-content; padding: 4px 0; color: var(--color-text-tertiary); font-size: var(--text-xs); cursor: pointer; }

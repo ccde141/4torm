@@ -1,12 +1,13 @@
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { createHash } from 'node:crypto';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { softClipText } from '../../../utils/soft-clip.js';
 
 interface TeamQueryMember {
   id: string; name: string; mission: string; rolePrompt: string; taskContext: string;
   constraints: string; lifecycle: 'active' | 'dismissed'; context: ContextMessage[];
   recruitedAt?: string; dismissedAt?: string;
-  run?: { id: string; task: string; status: string };
+  run?: { id: string; task: string; status: string; phase?: string; tool?: string };
 }
 
 interface TeamQueryReport {
@@ -96,8 +97,14 @@ function projectMember(member: TeamQueryMember, text: TextBudget, name: string) 
     name, mission: text.take(member.mission),
     rolePrompt: text.take(member.rolePrompt), taskContext: text.take(member.taskContext),
     constraints: text.take(member.constraints),
-    ...(member.run ? { run: { id: member.run.id, status: member.run.status,
-      task: text.take(member.run.task) } } : {}) };
+    ...(member.run ? { run: projectRun(member.run, text) } : {}) };
+}
+
+function projectRun(run: NonNullable<TeamQueryMember['run']>, text: TextBudget) {
+  const task = text.take(run.task);
+  const phase = run.status === 'running' && run.phase ? text.take(run.phase, 40) : '';
+  const tool = phase && run.tool ? text.take(run.tool, 120) : '';
+  return { id: run.id, status: run.status, task, ...(phase ? { phase } : {}), ...(tool ? { tool } : {}) };
 }
 
 function projectReport(report: TeamQueryReport, text: TextBudget): TeamQueryReport {
@@ -110,21 +117,20 @@ class TextBudget {
   truncated = false;
   constructor(maximum: number) { this.remaining = maximum; }
   take(value: string, maximum = Number.MAX_SAFE_INTEGER): string {
-    if (value.length > maximum) { value = value.slice(0, maximum); this.truncated = true; }
-    if (value.length <= this.remaining) { this.remaining -= value.length; return value; }
-    const result = value.slice(0, Math.max(0, this.remaining));
-    this.remaining = 0; this.truncated = true;
+    const result = softClipText(value, Math.min(maximum, this.remaining));
+    this.remaining -= result.length;
+    this.truncated ||= result.length < value.length;
     return result;
   }
 }
 
 function identifier(value: string): void {
-  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(value)) throw new Error('TEAM_INVALID_OWNER');
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$/.test(value)) throw new Error('TEAM_INVALID_OWNER');
 }
 
 function changed() {
   return frameworkError({ code: 'TEAM_REVISION_CONFLICT', kind: 'conflict',
-    message: '工作队成员记录已变化，请刷新后重新读取', source: 'monsoon.team-query', retryable: false });
+    message: 'Agent 团队成员记录已变化，请刷新后重新读取', source: 'monsoon.team-query', retryable: false });
 }
 function cursorOffset(cursor: string, version: string): number {
   const match = /^([a-f0-9]{64}):(\d+)$/.exec(cursor);

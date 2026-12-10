@@ -83,6 +83,8 @@ export class ConversationInputInbox {
 
   hasPending(): boolean { return this.accepting && this.pending.length > 0; }
 
+  firstPendingId(): string | undefined { return this.pending[0]?.id; }
+
   /** Sole loop writer takes an ordered batch. Caller owns its context/checkpoint acknowledgement. */
   drain(): InputReceipt[] {
     if (!this.accepting) return [];

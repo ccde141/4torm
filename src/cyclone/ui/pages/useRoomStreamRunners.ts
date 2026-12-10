@@ -21,11 +21,13 @@ import type { Locale } from '../../../i18n/locale';
 import { abortCycloneExecution } from './cyclone-execution-client';
 import { applyRoomEvent, type FeedMsg } from './room-stream-events';
 import type { CycloneUsage } from './cyclone-token-usage';
+import type { CycloneDraftSubmission } from './cyclone-composer-drafts';
 
 /** 单个群聊一轮的运行态。归属 roomId，不归属当前界面。 */
 interface RoomRunner {
   /** 本轮新增消息（乐观人类 + 各工位流式），落库前先展示 */
   roundFeed: FeedMsg[];
+  pendingDraft?: CycloneDraftSubmission;
   /** 当前正在说话的工位标签；'' = 无（用于把 token/tool 定位到对应消息） */
   activeSpeaker: string;
   tokenUsage: CycloneUsage | null;
@@ -68,9 +70,8 @@ export function useRoomStreamRunners(
   localeRef.current = locale;
   const runners = useRef(new Map<string, RoomRunner>());
   const listeners = useRef(new Map<string, Set<() => void>>());
-  /** roomId → 待发消息队列 / 输入框草稿。独立于 runner，clearIfDone 后仍存活，跨重挂保留。 */
+  /** roomId → 待发消息队列。独立于 runner，clearIfDone 后仍存活，跨重挂保留。 */
   const queues = useRef(new Map<string, string[]>());
-  const drafts = useRef(new Map<string, string>());
 
   const notify = useCallback((roomId: string) => {
     listeners.current.get(roomId)?.forEach(cb => cb());
@@ -107,12 +108,6 @@ export function useRoomStreamRunners(
     if (q.length) notify(roomId);
     return q;
   }, [notify]);
-  // 输入框草稿（内存级，切走/重挂保留）
-  const getDraft = useCallback((roomId: string): string => drafts.current.get(roomId) ?? '', []);
-  const setDraft = useCallback((roomId: string, text: string) => {
-    if (text) drafts.current.set(roomId, text); else drafts.current.delete(roomId);
-  }, []);
-
   /** RoomPanel 挂载即订阅自身 roomId；listeners 独立于 runner 存活。 */
   const subscribe = useCallback((roomId: string, cb: () => void): (() => void) => {
     let set = listeners.current.get(roomId);
@@ -152,8 +147,7 @@ export function useRoomStreamRunners(
   /** 删群：标弃用 + 掐流 + 通知服务端 abort。 */
   const kill = useCallback((roomId: string) => {
     const r = runners.current.get(roomId);
-    queues.current.delete(roomId);   // 删群连带清掉其排队 / 草稿
-    drafts.current.delete(roomId);
+    queues.current.delete(roomId);
     if (!r) return;
     r.abandoned = true;
     abortRoom(roomId);
@@ -171,13 +165,15 @@ export function useRoomStreamRunners(
     path: string;
     body: Record<string, unknown>;
     initialFeed: FeedMsg[];
+    submission?: CycloneDraftSubmission;
   }) => {
-    const { roomId, path, body, initialFeed } = opts;
-    if (runners.current.get(roomId)?.streaming) return;
+    const { roomId, path, body, initialFeed, submission } = opts;
+    if (runners.current.get(roomId)?.streaming) { submission?.reject?.(); return; }
 
     const ctrl = new AbortController();
     const runner: RoomRunner = {
       roundFeed: initialFeed,
+      pendingDraft: submission,
       activeSpeaker: '',
       tokenUsage: null,
       streaming: true,
@@ -215,6 +211,10 @@ export function useRoomStreamRunners(
               runner.runId = ev.runId;
               if (runner.abortRequested) requestAbort(roomId, runner);
             }
+            if (ev.type === 'input-accepted') {
+              runner.pendingDraft?.accept();
+              runner.pendingDraft = undefined;
+            }
             applyRoomEvent(ev, runner, localeRef.current);
             if (ev.type === 'dispatch-created') onDispatchCreated(roomId);
             if (HIGH_FREQ.has(ev.type)) scheduleNotify(); else flushNotify();
@@ -228,8 +228,17 @@ export function useRoomStreamRunners(
         }
       } finally {
         if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+        for (const message of runner.roundFeed) {
+          if (!message.streaming) continue;
+          message.streaming = false;
+          message.phase = '';
+          message.streamFeedback = undefined;
+        }
         runner.streaming = false;
         runner.done = true;
+        const pending = runner.pendingDraft;
+        runner.pendingDraft = undefined;
+        if (!runner.abandoned) pending?.reject?.();
         notify(roomId);            // 当前挂载的 RoomPanel → reload /status 后 clearIfDone
         onRoomFinished(roomId);    // 刷新侧栏（即使 RoomPanel 未挂载也生效）
       }
@@ -237,13 +246,14 @@ export function useRoomStreamRunners(
   }, [notify, onDispatchCreated, onRoomFinished, requestAbort]);
 
   /** 发起一轮群聊（fire-and-forget，脱离组件生命周期）。 */
-  const startRound = useCallback((workshopId: string, roomId: string, text: string) => {
+  const startRound = useCallback((workshopId: string, roomId: string, text: string, submission?: CycloneDraftSubmission) => {
     startRequest({
       workshopId,
       roomId,
       path: `/api/cyclone/workshop/${workshopId}/room/${roomId}/speak`,
       body: { message: text },
-      initialFeed: [{ key: `human-${Date.now()}`, speaker: '人类', content: text, isHuman: true, tools: [] }],
+      submission,
+      initialFeed: [{ key: `human-${Date.now()}`, speaker: '人类', content: text, timestamp: Date.now(), isHuman: true, tools: [] }],
     });
   }, [startRequest]);
 
@@ -264,9 +274,9 @@ export function useRoomStreamRunners(
 
   return useMemo(() => ({
     subscribe, getRunner, startRound, startIntro, abortRoom, kill, clearIfDone,
-    getQueue, enqueue, dequeue, removeQueued, takeAllQueued, getDraft, setDraft,
+    getQueue, enqueue, dequeue, removeQueued, takeAllQueued,
   }), [subscribe, getRunner, startRound, startIntro, abortRoom, kill, clearIfDone,
-    getQueue, enqueue, dequeue, removeQueued, takeAllQueued, getDraft, setDraft]);
+    getQueue, enqueue, dequeue, removeQueued, takeAllQueued]);
 }
 
 export type RoomStreamRunners = ReturnType<typeof useRoomStreamRunners>;

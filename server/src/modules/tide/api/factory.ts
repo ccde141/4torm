@@ -34,7 +34,7 @@ export function createTideFeature(options: TideFeatureOptions): TideFeature {
   const changes = new TideChangeFeed();
   const tasks = new FileTideTaskRepository(options.dataDir, changes);
   const runs = new FileTideRunRepository(options.dataDir, changes);
-  const runStates = new FileTideRunStateRepository(options.dataDir, changes);
+  const runStates = new FileTideRunStateRepository(options.dataDir, changes, options.seasonSessions);
   const scheduler = new TideScheduler({ dataDir: options.dataDir, tasks, runs, runStates,
     execute: options.execute, changes, seasonSessions: options.seasonSessions });
   const taskService = new TideTaskService(options.dataDir, tasks, runs, runStates, scheduler, changes, options.seasonSessions);

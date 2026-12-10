@@ -1,28 +1,44 @@
-import type { WorkflowRunSummary } from './records-client';
+import type { WorkflowRunEvent, WorkflowRunSummary } from './records-client';
 
 export function recordWords(english: boolean) {
   return english ? {
     title: 'Workflow run records', refresh: 'Refresh', loading: 'Loading records…',
     noRuns: 'No saved execution records yet.', choose: 'Select an execution to view its events.',
-    events: 'Recorded events', noEvents: 'No events in this page.', run: 'Execution',
-    started: 'Started', ended: 'Ended', open: 'Open run graph', opening: 'Opening…',
-    before: 'Previous', after: 'Next', eventType: 'Event type', all: 'All event types',
+    noEvents: 'No events in this page.', run: 'Execution',
+    started: 'Started', ended: 'Ended', duration: 'Duration', executionId: 'Execution ID',
+    open: 'Open run graph', opening: 'Opening…',
+    before: 'Previous', after: 'Next', eventType: 'Event type',
     since: 'From', until: 'To', filter: 'Apply', invalidTime: 'The end must follow the start.',
-    payload: 'Event details', noPayload: 'No additional event details.',
+    noPayload: 'No additional event details.',
     fragment: 'Content segment', moreScan: 'More events remain; continue to the next page.',
     partial: 'The latest event is still being saved. Refresh to read it.',
-    fact: 'Times and events come from saved execution records.',
+    timeline: 'Run timeline', handoffs: 'Envelope handoffs', keyEvents: 'Key events',
+    showAllEvents: 'All events', allEventTypes: 'Any event type', eventFilters: 'Filters',
+    customEventType: 'Filter by event code', eventTypeCode: 'Event code',
+    rawEvent: 'View raw event', rawEventType: 'Event type', rawEventNode: 'Node ID',
+    readEnvelope: 'Read envelope', missingEnvelope: 'Envelope text was not saved.',
+    truncatedEnvelope: 'Preview of the saved envelope text.',
+    previewEmptyEnvelope: 'This envelope has no text.', handoffTracking: 'Sent at',
+    copyFragment: 'Copy this segment', copied: 'Copied', copyError: 'Could not copy this segment.',
   } : {
     title: '本工作流运行记录', refresh: '刷新', loading: '正在读取记录…',
     noRuns: '还没有已保存的运行记录。', choose: '选择一次运行，查看它的事件记录。',
-    events: '已记录的事件', noEvents: '本页没有符合条件的事件。', run: '执行',
-    started: '开始', ended: '结束', open: '打开运行图', opening: '正在打开…',
-    before: '上一页', after: '下一页', eventType: '事件类型', all: '全部事件',
+    noEvents: '本页没有符合条件的事件。', run: '执行',
+    started: '开始', ended: '结束', duration: '用时', executionId: '执行 ID',
+    open: '打开运行图', opening: '正在打开…',
+    before: '上一页', after: '下一页', eventType: '事件类型',
     since: '起始时间', until: '结束时间', filter: '筛选', invalidTime: '结束时间应晚于起始时间。',
-    payload: '事件详情', noPayload: '这条事件没有额外正文。',
+    noPayload: '这条事件没有额外正文。',
     fragment: '正文分段', moreScan: '还有事件未扫描，可继续查看下一页。',
     partial: '最新事件尚在保存，刷新后可继续查看。',
-    fact: '按次查看交付结果、节点上下文与信封交接。',
+    timeline: '运行时间线', handoffs: '信封交接', keyEvents: '关键事件',
+    showAllEvents: '全部事件', allEventTypes: '不限类型', eventFilters: '筛选条件',
+    customEventType: '按事件代码筛选', eventTypeCode: '事件代码',
+    rawEvent: '查看原始事件', rawEventType: '事件类型', rawEventNode: '节点 ID',
+    readEnvelope: '阅读信封', missingEnvelope: '这条记录未保存信封正文。',
+    truncatedEnvelope: '这里只显示已保存的信封正文片段。',
+    previewEmptyEnvelope: '信封正文为空。', handoffTracking: '发出时间',
+    copyFragment: '复制本段', copied: '已复制', copyError: '无法复制本段。',
   };
 }
 
@@ -32,41 +48,120 @@ export function statusLabel(status: WorkflowRunSummary['status'], english: boole
   return labels[status][english ? 1 : 0];
 }
 
-export function eventLabel(type: string, english: boolean) {
-  const labels: Record<string, string[]> = {
-    'node-activate': ['节点激活', 'Node activated'], 'work-done': ['工作完成', 'Work completed'],
-    handoff: ['信封交接', 'Handoff'], 'sub-agent-start': ['协作开始', 'Collaboration started'],
-    'sub-agent-done': ['协作完成', 'Collaboration completed'], 'node-error': ['执行错误', 'Execution error'],
-    'meeting-start': ['会议开始', 'Meeting started'], 'meeting-speak': ['会议发言', 'Meeting response'],
-    'meeting-end': ['会议结束', 'Meeting ended'], 'human-gate-arrive': ['等待人类', 'Waiting for human'],
-    'workflow-end': ['工作流结束', 'Workflow ended'], 'auto-anomaly': ['异常交接', 'Abnormal handoff'],
-    'delivery-delay': ['等待投递', 'Delivery delay'], 'lap-done': ['本轮完成', 'Lap completed'],
-    'loop-end': ['循环结束', 'Loop ended'],
-    'activation-started': ['开始处理信封', 'Envelope processing started'],
-    'activation-finished': ['本次处理结束', 'Activation finished'],
-    'handoff-sent': ['发送交接', 'Handoff sent'],
-    'handoff-received': ['收到信封', 'Envelope received'],
-    'envelope-completed': ['信封已交付', 'Envelope delivered'],
-    'agent-round-started': ['Agent 开始回复', 'Agent response started'],
-    'agent-round-finished': ['Agent 回复结束', 'Agent response finished'],
-  };
-  return labels[type]?.[english ? 1 : 0] ?? type;
+export function runDuration(run: Pick<WorkflowRunSummary, 'startTime' | 'endTime'>, english: boolean) {
+  if (!run.endTime) return undefined;
+  const elapsed = Date.parse(run.endTime) - Date.parse(run.startTime);
+  if (!Number.isFinite(elapsed) || elapsed < 0) return undefined;
+  const seconds = Math.floor(elapsed / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return [hours && `${hours}${english ? 'h' : ' 小时'}`,
+    minutes && `${minutes}${english ? 'm' : ' 分'}`,
+    `${seconds % 60}${english ? 's' : ' 秒'}`].filter(Boolean).join(' ');
 }
 
-export const EVENT_TYPES = ['activation-started', 'activation-finished', 'handoff-sent', 'handoff-received',
-  'envelope-completed', 'agent-round-started', 'agent-round-finished', 'node-activate', 'handoff', 'work-done', 'node-error',
-  'human-gate-arrive', 'workflow-end', 'sub-agent-start', 'sub-agent-done',
-  'meeting-start', 'meeting-speak', 'meeting-end', 'delivery-delay', 'auto-anomaly', 'lap-done', 'loop-end'];
+type EventTone = 'working' | 'attention' | 'success' | 'error' | 'idle';
+type EventDisplay = readonly [zh: string, en: string, tone: EventTone];
 
-export function previewLabel(preview: string, route?: { source?: string; target?: string }): string {
-  if (typeof route?.source === 'string' && typeof route.target === 'string') return `${route.source} → ${route.target}`;
-  if (!preview.startsWith('{') && !preview.startsWith('[')) return preview;
+const EVENT_DISPLAY: Readonly<Record<string, EventDisplay>> = {
+  'node-activate': ['节点启动', 'Node started', 'working'],
+  'work-done': ['节点工作完成', 'Node work completed', 'success'],
+  handoff: ['交接记录', 'Handoff recorded', 'idle'],
+  'handoff-sent': ['已发送', 'Sent', 'working'],
+  'handoff-received': ['已接收', 'Received', 'success'],
+  'envelope-completed': ['信封已交付', 'Envelope delivered', 'success'],
+  'activation-started': ['开始处理信封', 'Started processing the envelope', 'working'],
+  'activation-finished': ['本次处理结束', 'Finished this activation', 'idle'],
+  'human-gate-arrive': ['等待人工确认', 'Waiting for human confirmation', 'attention'],
+  'node-error': ['执行出错', 'Execution error', 'error'],
+  'workflow-end': ['工作流结束', 'Workflow ended', 'idle'],
+  'auto-anomaly': ['交接异常', 'Handoff exception', 'attention'],
+  'delivery-delay': ['等待投递', 'Waiting to deliver', 'attention'],
+  'lap-done': ['本轮完成', 'Iteration completed', 'success'],
+  'loop-end': ['循环结束', 'Repeat run ended', 'idle'],
+  'sub-agent-start': ['协作开始', 'Collaboration started', 'working'],
+  'sub-agent-done': ['协作结束', 'Collaboration ended', 'idle'],
+  'meeting-start': ['会议开始', 'Meeting started', 'working'],
+  'meeting-speak': ['会议发言', 'Meeting response', 'idle'],
+  'meeting-end': ['会议结束', 'Meeting ended', 'idle'],
+  'agent-round-started': ['Agent 开始回复', 'Agent response started', 'working'],
+  'agent-round-finished': ['Agent 回复结束', 'Agent response finished', 'idle'],
+};
+
+const OTHER_EVENT: EventDisplay = ['其他事件', 'Other event', 'idle'];
+
+function eventDisplay(type: string): EventDisplay {
+  return Object.hasOwn(EVENT_DISPLAY, type) ? EVENT_DISPLAY[type] : OTHER_EVENT;
+}
+
+export function eventLabel(type: string, english: boolean) {
+  return eventDisplay(type)[english ? 1 : 0];
+}
+
+export const EVENT_TYPES = Object.keys(EVENT_DISPLAY);
+
+export interface RunEventPresentation {
+  title: string;
+  tone: EventTone;
+  node?: string;
+  route?: string;
+  message?: string;
+}
+
+type ArchivedNodeLabel = { id: string; label: string };
+
+export function presentRunEvent(
+  event: WorkflowRunEvent, nodes: readonly ArchivedNodeLabel[], english: boolean,
+): RunEventPresentation {
+  const [zh, en, tone] = eventDisplay(event.eventTypeId);
+  const label = (id?: string) => nodes.find(node => node.id === id)?.label.trim() || undefined;
+  const preview = previewObject(event.preview);
+  const fromId = event.source ?? previewField(preview, 'source');
+  const toId = event.target ?? previewField(preview, 'target');
+  const from = label(fromId ?? (event.eventTypeId === 'handoff-sent' ? event.nodeId : undefined));
+  const to = label(toId ?? (event.eventTypeId === 'handoff-received' ? event.nodeId : undefined));
+  const route = from && to ? `${from} → ${to}` : undefined;
+  // The legacy strict-mode send event may only record an event type in its target field.
+  // Missing or unrecognized route data stays missing instead of being inferred from graph edges.
+  const node = label(event.nodeId);
+  const message = event.message ?? previewField(preview, 'message') ?? plainPreview(event.preview);
+  return { title: english ? en : zh, tone, node, route, message: message ? envelopeTextPreview(message) : undefined };
+}
+
+export function envelopeTextPreview(content: string): string | undefined {
+  let fence: string | undefined;
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.trim();
+    const marker = line.match(/^(`{3,}|~{3,})/)?.[0];
+    if (fence) {
+      if (marker?.startsWith(fence) && !line.slice(marker.length).trim()) fence = undefined;
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    if (!line || /^(?: {4}|\t)/.test(raw) || /^(?:[{}]|"[^"]*"\s*:|\[\s*(?:[[{"\d]|$)|\]$)/.test(line)) continue;
+    const readable = line.replace(/^(?:#{1,6}|>|[-+*]|\d+[.)])\s+/, '');
+    const characters = Array.from(readable);
+    return characters.length > 140 ? `${characters.slice(0, 139).join('')}…` : readable;
+  }
+}
+
+function previewObject(preview: string): Record<string, unknown> | undefined {
+  if (!preview.trimStart().startsWith('{')) return undefined;
   try {
     const value: unknown = JSON.parse(preview);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
-    const record = value as Record<string, unknown>;
-    if (typeof record.message === 'string') return record.message;
-    if (typeof record.source === 'string' && typeof record.target === 'string') return `${record.source} → ${record.target}`;
-  } catch { /* Partial previews remain available through the full event details. */ }
-  return '';
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* The stored preview may end partway through its JSON payload. */ }
+}
+
+function previewField(preview: Record<string, unknown> | undefined, field: string) {
+  const value = preview?.[field];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function plainPreview(preview: string) {
+  const line = preview.trim();
+  return line && !/^[[{"']/.test(line) ? line : undefined;
 }

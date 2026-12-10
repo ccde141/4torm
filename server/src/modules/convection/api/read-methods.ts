@@ -1,4 +1,5 @@
 import type { ModuleMethodHandler, ModuleMethodManifest } from '../../../engine/collaboration/contracts.js';
+import type { ConvectionRoundService } from '../application/round-service.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { ConvectionSessionService } from '../application/session-service.js';
 
@@ -9,11 +10,15 @@ export function convectionReadManifests(): ModuleMethodManifest[] {
   }));
 }
 
-export function convectionReadHandlers(sessions: ConvectionSessionService): Record<string, ModuleMethodHandler> {
+export function convectionReadHandlers(sessions: ConvectionSessionService, rounds?: ConvectionRoundService): Record<string, ModuleMethodHandler> {
   return {
     listSessions: { parse: parseEmpty, invoke: () => sessions.list() },
     readSession: { parse: parseSession,
-      invoke: (_context, input) => sessions.read((input as { sessionId: string }).sessionId) },
+      invoke: async (_context, input) => {
+        const session = await sessions.read((input as { sessionId: string }).sessionId);
+        if (rounds) session.runPlan = rounds.visiblePlan(session.id, session.runPlan);
+        return session;
+      } },
   };
 }
 

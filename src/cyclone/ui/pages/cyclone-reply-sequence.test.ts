@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { DisplayBlock, DisplayMessage } from './messageDisplay.js';
 import { applySeatEvent, emptyLive } from './seat-stream-events.js';
 import { contextToDisplay } from './messageDisplay.js';
+import { seatHistoryBeforeLive } from './seat-live-history.js';
 import {
   appendReplyBlock,
   appendReplyText,
@@ -118,6 +119,21 @@ test('Ask 已回答历史与 resume runner 重叠时仍只显示一张卡', () =
   assert.equal(visible.length, 1);
   assert.equal(visible[0].id, persisted.id);
   assert.deepEqual(visible[0].blocks, optimistic.blocks);
+});
+
+test('同样的问题再次出现时，旧回答仍对应旧卡，实时续传接管新检查点', () => {
+  const question = '继续吗？';
+  const first: DisplayMessage = { id: 'first', role: 'assistant', content: '第一部分',
+    blocks: [{ kind: 'ask', question, answered: true, reply: '继续' }] };
+  const second: DisplayMessage = { id: 'second', role: 'assistant', content: '第二部分',
+    blocks: [{ kind: 'ask', question, answered: false }] };
+  const optimistic: DisplayMessage = { id: 'local-answer', role: 'assistant', content: '',
+    replyToQuestionMessageId: first.id, blocks: first.blocks };
+  const visible = buildSeatDisplayHistory([first, second], optimistic);
+
+  assert.equal(visible[1], second);
+  assert.deepEqual(seatHistoryBeforeLive(visible, optimistic, true), [first]);
+  assert.deepEqual(seatHistoryBeforeLive(visible, optimistic, false), [first, second]);
 });
 
 test('工位外部输入落盘后接管同一运行的乐观消息，正文相同的其他输入保留', () => {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ObservationPage, ObservationQuery } from '../../../engine/collaboration/contracts.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import { projectProbes, type ProbeAudience, type ProbeItem } from '../../../shared/probes/public.js';
-import type { ConvectionRuntimeSource, ConvectionSessionSnapshot } from '../domain/session-snapshot.js';
+import type { ConvectionRunSnapshot, ConvectionRuntimeSource, ConvectionSessionSnapshot } from '../domain/session-snapshot.js';
 
 export class ConvectionSessionCatalog {
   constructor(private readonly source: ConvectionRuntimeSource) {}
@@ -29,16 +29,25 @@ export class ConvectionSessionCatalog {
 function toProbe(snapshot: ConvectionSessionSnapshot): ProbeItem {
   const active = snapshot.activeRound;
   const last = snapshot.lastRound;
-  if (!active && last) return {
-    operationId: snapshot.sessionId, title: snapshot.title, status: last.status,
-    updatedAt: last.updatedAt, runId: last.runId, phase: last.round,
-    ...(last.error ? { errorMessage: last.error } : {}),
-  };
+  if (!active && last) return convectionRunProbe(last, snapshot.title, snapshot.pausedRunId);
   return {
     operationId: snapshot.sessionId, title: snapshot.title,
     status: active ? 'running' : 'idle',
     updatedAt: active?.startedAt ?? snapshot.updatedAt,
     ...(active ? { runId: active.runId, phase: active.round } : {}),
+  };
+}
+
+export function convectionRunProbe(run: ConvectionRunSnapshot, title: string, pausedRunId?: string): ProbeItem {
+  const status = run.status === 'paused' ? run.runId === pausedRunId ? 'waiting' : 'aborted'
+    : run.status === 'partial' ? 'failed' : run.status;
+  return { operationId: run.sessionId, title, status, updatedAt: run.updatedAt,
+    runId: run.runId, phase: run.round,
+    ...(run.status === 'partial' ? { errorCode: 'CONVECTION_ROUND_PARTIAL' } : {}),
+    ...(status === 'waiting' ? { waitingReason: '会议席次已暂停，可继续剩余席次' } : {}),
+    ...(run.seatResults ? { completedUnits: run.seatResults.completed,
+      totalUnits: run.seatResults.total, unit: '席次' } : {}),
+    ...(run.error ? { errorMessage: run.error } : {}),
   };
 }
 

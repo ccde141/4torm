@@ -11,6 +11,7 @@
  */
 
 import fs from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { readConvectionJson } from './quarantined-json.js';
@@ -27,6 +28,7 @@ import {
 // ── 数据结构 ──────────────────────────────────────────────────
 
 export interface ConvectionSessionData {
+  runPlan?: import('../domain/run-plan.js').ConvectionRunPlan;
   publicModelUsage?: import('../../../engine/shared/model-request-usage.js').ModelUsageProgress;
   chairModelUsage?: import('../../../engine/shared/model-request-usage.js').ModelUsageProgress;
   id: string;
@@ -73,6 +75,8 @@ export interface ConvectionSessionData {
 }
 
 export interface ConvectionMessage {
+  /** Shareable excerpt for a summary whose model continuation can contain private preparation. */
+  publicContent?: string;
   recordId?: string;
   execution?: { status: 'running' | 'failed' | 'stopped'; message?: string };
   compactionId?: string;
@@ -99,6 +103,7 @@ export interface ConvectionMessage {
 
 /** 会话列表摘要（前端列表用，不含完整消息） */
 export interface ConvectionSessionSummary {
+  runPlan?: import('../domain/run-plan.js').ConvectionRunPlan;
   publicCurrentInput?: import('../../../engine/shared/model-request-usage.js').CurrentInputEstimate;
   chairCurrentInput?: import('../../../engine/shared/model-request-usage.js').CurrentInputEstimate;
   publicModelUsage?: import('../../../engine/shared/model-request-usage.js').ModelUsageProgress;
@@ -172,6 +177,7 @@ export async function createSession(
 /** 原子写：先写临时文件，再 rename 覆盖目标，防止半截 JSON */
 /** 保存会话（更新 updatedAt） */
 export async function saveSession(dataDir: string, session: ConvectionSessionData, signal?: AbortSignal): Promise<void> {
+  assignPublicMessageIds(session, () => randomUUID());
   session.updatedAt = new Date().toISOString();
   await atomicWriteFile(convectionSessionFile(dataDir, session.id), JSON.stringify(session, null, 2), signal);
 }
@@ -180,6 +186,19 @@ export async function saveSession(dataDir: string, session: ConvectionSessionDat
 export async function loadSession(dataDir: string, id: string): Promise<ConvectionSessionData | null> {
   const session = await readConvectionJson<ConvectionSessionData>(convectionSessionFile(dataDir, id));
   if (session) {
+    // Legacy rows get the same identity on repeat reads without writing during a read.
+    assignPublicMessageIds(session, (section, index, row) => `legacy-${createHash('sha256')
+      .update(JSON.stringify([id, section, index, row.timestamp, row.speaker, row.content])).digest('hex')}`);
+    const plan = session.runPlan;
+    if (plan && plan.state !== 'paused' && locks.get(id) !== plan.runId) {
+      delete session.runPlan;
+      if (session.publicExecutionDraft?.execution?.status === 'running') {
+        session.publicExecutionDraft.execution = { status: 'stopped', message: '上次执行已中断' };
+      }
+    } else if (plan?.state === 'paused' && locks.get(id) === plan.runId) {
+      // Seat data is durable; the terminal run record still owns the lease.
+      plan.state = 'pause_pending';
+    }
     const modelUsage = await readConvectionModelUsage(dataDir, id);
     Object.assign(session, modelUsage);
     session.compactionProgress = recoverConvectionCompaction(session.compactionProgress);
@@ -188,8 +207,19 @@ export async function loadSession(dataDir: string, id: string): Promise<Convecti
   return session;
 }
 
+function assignPublicMessageIds(session: ConvectionSessionData,
+  makeId: (section: string, index: number, row: ConvectionMessage) => string): void {
+  session.publicMessages.forEach((row, index) => { row.recordId ??= makeId('public', index, row); });
+  session.publicDisplayHistory?.forEach((row, index) => { row.recordId ??= makeId('history', index, row); });
+  const draft = session.publicExecutionDraft;
+  if (draft) draft.recordId ??= makeId('draft', 0, draft);
+}
+
 /** 列出所有会话（摘要 + token 估算，按 updatedAt 降序） */
-export async function listSessions(dataDir: string): Promise<ConvectionSessionSummary[]> {
+export async function listSessions(dataDir: string,
+  readCurrentInput?: (session: ConvectionSessionData) => Promise<Pick<ConvectionSessionSummary,
+    'publicCurrentInput' | 'chairCurrentInput'>>,
+): Promise<ConvectionSessionSummary[]> {
   const index = await readIndex(dataDir);
   const summaries: ConvectionSessionSummary[] = [];
   for (const id of index) {
@@ -200,6 +230,7 @@ export async function listSessions(dataDir: string): Promise<ConvectionSessionSu
     summaries.push({
       id: s.id, title: s.title, chairAgentId: s.chairAgentId,
       participantAgentIds: s.participantAgentIds, topic: s.topic,
+      ...(s.runPlan ? { runPlan: s.runPlan } : {}),
       messageCount: s.publicMessages.length,
       tokenEstimate,
       tokenUsage: s.tokenUsage || undefined,
@@ -208,6 +239,7 @@ export async function listSessions(dataDir: string): Promise<ConvectionSessionSu
       publicModelUsage: s.publicModelUsage,
       chairModelUsage: s.chairModelUsage,
       createdAt: s.createdAt, updatedAt: s.updatedAt,
+      ...await readCurrentInput?.(s),
     });
   }
   return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -259,17 +291,15 @@ export async function isAgentInAnySession(
 
 // ── 并发锁（per-session 互斥） ───────────────────────────────
 
-const locks = new Map<string, Promise<void>>();
+const locks = new Map<string, string | undefined>();
 
 /**
  * 尝试获取 session 锁。
  * 返回 release 函数表示获取成功；返回 null 表示锁已被占用。
  * 非阻塞设计：不排队等待，直接拒绝——让路由层返回 409。
  */
-export function tryAcquireSessionLock(sessionId: string): (() => void) | null {
+export function tryAcquireSessionLock(sessionId: string, runId?: string): (() => void) | null {
   if (locks.has(sessionId)) return null;
-  let release!: () => void;
-  const p = new Promise<void>(resolve => { release = resolve; });
-  locks.set(sessionId, p);
-  return () => { locks.delete(sessionId); release(); };
+  locks.set(sessionId, runId);
+  return () => { locks.delete(sessionId); };
 }

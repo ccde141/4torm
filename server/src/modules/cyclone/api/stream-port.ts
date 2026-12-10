@@ -49,7 +49,7 @@ export function cycloneStreamHandlers(ports: CycloneStreamPorts): Record<string,
       parse: value => {
         const item = record(value, ['workshopId', 'roomId', 'intros']);
         return { workshopId: id(item.workshopId), roomId: id(item.roomId),
-          intros: introductions(item.intros) };
+          intros: parseCycloneIntroductions(item.intros) };
       },
       prepare: (_context, input) => ports.roomIntroductions.prepare(
         input as Parameters<CycloneRoomIntroductionPort['prepare']>[0]),
@@ -66,15 +66,17 @@ function roomMessage(value: unknown): { workshopId: string; roomId: string; mess
   return { workshopId: id(item.workshopId), roomId: id(item.roomId), message: message(item.message) };
 }
 
-function introductions(value: unknown): Array<{ seatId: string; behavior: CycloneJoinBehavior }> {
+export function parseCycloneIntroductions(value: unknown): Array<{ seatId: string; behavior: CycloneJoinBehavior }> {
   if (!Array.isArray(value) || value.length > 12) throw invalid();
-  return value.map(entry => {
+  const result = value.map((entry): { seatId: string; behavior: CycloneJoinBehavior } => {
     const item = record(entry, ['seatId', 'behavior']);
     if (item.behavior !== 'summary' && item.behavior !== 'intro' && item.behavior !== 'none') {
       throw invalid();
     }
     return { seatId: id(item.seatId), behavior: item.behavior };
   });
+  if (new Set(result.map(entry => entry.seatId)).size !== result.length) throw invalid();
+  return result;
 }
 
 function record(value: unknown, keys: string[]): Record<string, unknown> {

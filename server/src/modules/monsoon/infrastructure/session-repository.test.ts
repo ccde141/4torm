@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { FileMonsoonSessionRepository, SessionRevisionConflictError } from './session-repository.js';
+import { storedMonsoonContext } from '../application/active-context.js';
+import { recallWorkInput } from '../application/recall-source.js';
 
 function session(id = 'session-a') {
   return {
@@ -65,6 +67,74 @@ test('session replacement is compare-and-swap and preserves manual title for con
     repository.replace({ ...saved, title: 'stale' }, 1, 'rename'),
     SessionRevisionConflictError,
   );
+});
+
+test('editing a compact marker changes the same summary in display, model context and recall', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-monsoon-summary-edit-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const repository = new FileMonsoonSessionRepository(dataDir);
+  for (const [index, prefix] of ['', '[历史压缩记录]\n'].entries()) {
+    const source = session(`summary-${index}`);
+    const retained = { role: 'assistant', content: 'Retained recent reply' };
+    const marker = { id: 'compact', role: 'system', type: 'compact-marker', contextExact: true,
+      content: 'Old summary', timestamp: source.updatedAt, historyRevision: 0,
+      nativeContext: [{ role: 'system', content: `${prefix}Old summary` }, retained] };
+    const created = await repository.create({ ...source, messages: [marker] });
+    const saved = await repository.replace({ ...created, messages: [{ ...marker, content: 'New summary',
+      nativeContext: [marker.nativeContext[0], { ...retained, content: 'Eager browser edit' }] }] },
+    created.revision, 'content');
+
+    assert.equal(saved.messages[0].historyRevision, 1);
+    assert.equal(saved.historyRevision, 1);
+    assert.equal(saved.messages[0].content, 'New summary');
+    assert.equal(recallWorkInput(saved, 0).summary, 'New summary');
+    assert.deepEqual(storedMonsoonContext(saved), [{ role: 'system', content: `${prefix}New summary` }, retained]);
+  }
+});
+
+test('an exact marker without an identifiable summary rejects the edit before storing it', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-monsoon-summary-invalid-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const repository = new FileMonsoonSessionRepository(dataDir);
+  const source = session();
+  const marker = { id: 'compact', role: 'system', type: 'compact-marker', contextExact: true,
+    content: 'Old summary', timestamp: source.updatedAt, historyRevision: 0,
+    nativeContext: [{ role: 'user', content: 'Retained user wording' }] };
+  const created = await repository.create({ ...source, messages: [marker] });
+
+  await assert.rejects(repository.replace({ ...created, messages: [{ ...marker, content: 'Changed' }] },
+    created.revision, 'content'), /历史摘要缺少可更新的上下文记录/);
+  assert.deepEqual(await repository.get(created.agentId, created.id), JSON.parse(JSON.stringify(created)));
+});
+
+test('editing summary text cannot restore a marker with changed or deleted source', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-monsoon-summary-source-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const repository = new FileMonsoonSessionRepository(dataDir);
+  for (const remove of [false, true]) {
+    const source = session(remove ? 'summary-deleted' : 'summary-edited');
+    const user = { id: 'source', role: 'user', content: 'Old user wording', timestamp: source.updatedAt };
+    const marker = { id: 'compact', role: 'system', type: 'compact-marker', contextExact: true,
+      content: 'Old summary', timestamp: source.updatedAt, historyRevision: 0,
+      nativeContext: [{ role: 'system', content: '[历史压缩记录]\nOld summary' },
+        { role: 'user', content: user.content }] };
+    const created = await repository.create({ ...source, messages: [user, marker] });
+    const revised = await repository.replace({ ...created,
+      ...(remove ? { deletedMessageIds: [user.id] } : {}), messages: [
+        ...(remove ? [] : [{ ...user, content: 'Edited user wording' }]), { ...marker, content: 'Edited summary' },
+      ] }, created.revision, 'content');
+    assert.equal(revised.historyRevision, 1);
+    assert.equal(revised.messages.at(-1)?.historyRevision, 0);
+    assert.equal(revised.messages.at(-1)?.content, 'Edited summary');
+    assert.deepEqual(storedMonsoonContext(revised).map(message => message.content),
+      remove ? [] : ['Edited user wording']);
+
+    const later = await repository.replace({ ...revised, messages: revised.messages.map(message =>
+      message.id === marker.id ? { ...message, content: 'Edited one more time' } : message) }, revised.revision, 'content');
+    assert.equal(later.historyRevision, 2);
+    assert.equal(later.messages.at(-1)?.historyRevision, 0);
+    assert.deepEqual(storedMonsoonContext(later), storedMonsoonContext(revised));
+  }
 });
 
 test('model usage survives stale browser content saves without advancing message revision', async t => {
@@ -141,6 +211,14 @@ test('session deletion removes one session and all owned sidecars without touchi
   await fs.mkdir(path.join(dir, 'session-a.team'));
   await fs.mkdir(path.join(dir, 'session-a.runs'));
 
+  const remove = fs.rm.bind(fs);
+  const busy = t.mock.method(fs, 'rm', async (...args: Parameters<typeof fs.rm>) => {
+    if (String(args[0]) === path.join(dir, 'session-a.team')) throw new Error('fixture: team directory busy');
+    return remove(...args);
+  });
+  await assert.rejects(repository.delete('agent-a', 'session-a'), /team directory busy/);
+  assert.ok(await repository.get('agent-a', 'session-a'));
+  busy.mock.restore();
   assert.equal(await repository.delete('agent-a', 'session-a'), true);
   assert.equal(await repository.get('agent-a', 'session-a'), null);
   assert.ok(await repository.get('agent-a', 'session-b'));

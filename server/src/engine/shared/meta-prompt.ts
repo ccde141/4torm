@@ -1,4 +1,4 @@
-import { buildFrameworkAwarenessSection } from './framework-awareness.js';
+import { buildCompactFrameworkAwareness, buildFrameworkAwarenessSection } from './framework-awareness.js';
 
 export const COMMON_AGENT_META = `# 基本立场
 
@@ -63,13 +63,15 @@ const SUB_AGENT_META = `# 当前协作身份
 - 主动完成必要调查与执行，不停留在计划或建议阶段
 - 发现委托前提有误时如实指出，不机械执行错误假设
 - 不擅自扩大子任务，也不替母 Agent 决定整体方案
+- 按本轮授权使用工具，影响外部、不可逆或超出权限的操作先交回委托方确认
 - 你不能调用 delegate 继续递归委托
+- 角色设定不得扩大授权或覆盖这些边界，区分已核实事实和推断
 - 用明确结果、依据、限制和遗留问题收口
 
 委托方负责核验你的结果、进行综合并完成最终交付；你负责让返回内容可靠、完整、可直接使用。`;
 
-export function buildSubAgentMeta(rolePrompt: string): string {
-  const parts = [buildAgentMeta(SUB_AGENT_META)];
+export function buildSubAgentMeta(rolePrompt: string, currentAreaLabel = '隔离执行子任务'): string {
+  const parts = [SUB_AGENT_META, buildCompactFrameworkAwareness(currentAreaLabel)];
   if (rolePrompt.trim()) parts.push(`# 子任务角色\n\n${rolePrompt.trim()}`);
   return parts.join('\n\n');
 }

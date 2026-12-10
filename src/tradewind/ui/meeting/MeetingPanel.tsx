@@ -1,18 +1,15 @@
 /**
  * 信风 Meeting 节点浮动会议面板
  *
- * 从 src/convection/ui/pages/ConvectionPage.tsx 复制解耦，独立演进。
  * 双面板：左侧公共会议 + 右侧会议助理私聊。
  * 通过 React Portal 渲染到 body 层级。
- *
- * 信风独立副本，可自主演进。
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { subscribe, unsubscribe } from '../stream/unified-client';
 import {
   sendSpeak, sendChair, endMeeting, joinMeeting, leaveMeeting, reorderMeeting, getStatus,
-  type MeetingChairMessage, type MeetingMessage, type MeetingStatus, type ToolStep, type MeetingBroadcastEvent,
+  type MeetingChairMessage, type MeetingMessage, type MeetingStatus, type MeetingBroadcastEvent,
 } from './meeting-client';
 import { appendChairStreamChunk, appendReasoning, applyChairStreamSnapshot } from './meeting-reasoning';
 import { getMeetingPublicStateLabel } from './meeting-status';
@@ -26,6 +23,10 @@ import { compactionActivity, reduceCompactionActivity, type CompactionActivity }
 import { historyCommand, pendingCompaction } from '../compaction-events';
 import { updateMeetingInputUsage, type MeetingInputUsage } from './meeting-input-usage';
 import { appendMeetingCompaction, meetingPublicStreamSnapshot } from './meeting-compaction';
+import { getToolTarget } from '../../../lib/stream-feedback';
+import { restoredPublicReply, useMeetingStreamFrames } from './useMeetingStreamFrames';
+import { advanceReplyFeedback, reportedReplyStart, type ReplyFeedback } from '../chat/reply-feedback';
+import { draftSendOutcome, useComposerDraft } from '../workspace/composer-drafts';
 
 interface MeetingPanelProps {
   nodeId: string;
@@ -37,23 +38,12 @@ interface MeetingPanelProps {
   visible?: boolean;
 }
 
-interface PublicStreamState {
-  currentLabel: string;
-  streamContent: string;
-  reasoningContent: string;
-  pendingTools: ToolStep[];
-}
-
-interface ChairStreamState {
-  streamContent: string;
-  reasoningContent: string;
-}
-
 export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClose, visible = true }: MeetingPanelProps) {
   const { t } = useLocale();
   const [activeView, setActiveView] = useState<MeetingView>('public');
   const [publicMsgs, setPublicMsgs] = useState<MeetingMessage[]>([]);
   const [chairMsgs, setChairMsgs] = useState<MeetingChairMessage[]>([]);
+  const [motionBaseline, setMotionBaseline] = useState(0);
   const [status, setStatus] = useState<MeetingStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [usageDisplay, setUsageDisplay] = useState<ProviderUsageDisplay>();
@@ -80,8 +70,12 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
   const reportStatusError = useCallback((cause: unknown) => {
     setError(cause instanceof Error ? cause.message : String(cause));
   }, []);
-  const [publicInput, setPublicInput] = useState('');
-  const [chairInput, setChairInput] = useState('');
+  const [publicDraft, setPublicInput, beginPublicSend, finishPublicSend, publicDraftSendState] =
+    useComposerDraft(workflowId, executionId, nodeId, 'public');
+  const [chairDraft, setChairInput, beginChairSend, finishChairSend, chairDraftSendState] =
+    useComposerDraft(workflowId, executionId, nodeId, 'chair');
+  const publicInput = publicDraft?.text ?? '';
+  const chairInput = chairDraft?.text ?? '';
   const [busy, setBusy] = useState(false);
   const [chairBusy, setChairBusy] = useState(false);
   const [chairHistoryRequest, setChairHistoryRequest] = useState(false);
@@ -93,33 +87,24 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
   const panelKey = `${workflowId}:${executionId}:${nodeId}`;
   const panelKeyRef = useRef(panelKey);
   panelKeyRef.current = panelKey;
-  const [waitingSince, setWaitingSince] = useState<number | null>(null);
   const [waitingLabel, setWaitingLabel] = useState('');
-  const [waitingElapsed, setWaitingElapsed] = useState(0);
+  const [publicReply, setPublicReply] = useState<ReplyFeedback>();
+  const [chairReply, setChairReply] = useState<ReplyFeedback>();
+  const transportMessageRef = useRef<string | undefined>(undefined);
   const publicEndRef = useRef<HTMLDivElement>(null);
   const chairEndRef = useRef<HTMLDivElement>(null);
   const publicContainerRef = useRef<HTMLDivElement>(null);
   const chairContainerRef = useRef<HTMLDivElement>(null);
   const roundIdRef = useRef<string | null>(null);
   const handleEventRef = useRef<(ev: MeetingBroadcastEvent) => void>(() => {});
-  const publicStreamRef = useRef<PublicStreamState>({
-    currentLabel: '', streamContent: '', reasoningContent: '', pendingTools: [],
-  });
-  const chairStreamRef = useRef<ChairStreamState>({ streamContent: '', reasoningContent: '' });
+  const {
+    publicStreamRef, chairStreamRef, summaryStreamRef, updateLastPublic, flushStreamFrame, scheduleStreamFrame,
+  } = useMeetingStreamFrames(setPublicMsgs, setChairMsgs);
   const chairInFlightRef = useRef(false);
-  const streamFrameRef = useRef<number | null>(null);
-  const publicFrameDirtyRef = useRef(false);
-  const chairFrameDirtyRef = useRef(false);
-  const summaryFrameDirtyRef = useRef(false);
-  const summaryStreamRef = useRef('');
 
   useEffect(() => {
     if (visible) setActiveView('public');
   }, [visible, nodeId]);
-
-  useEffect(() => () => {
-    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-  }, []);
 
   const updateCompaction = useCallback((target: MeetingView, event: unknown) => {
     compactionVersionRef.current++;
@@ -152,13 +137,6 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
     }
   }, [nodeId, workflowId, executionId, acceptsStatus, t, updateUsage]);
 
-  // 等待计时器
-  useEffect(() => {
-    if (!waitingSince) { setWaitingElapsed(0); return; }
-    const timer = setInterval(() => setWaitingElapsed(Math.floor((Date.now() - waitingSince) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [waitingSince]);
-
   // 统一 SSE 事件流（通过 unified-client 复用单连接）
   useEffect(() => {
     const handler = (ev: any) => {
@@ -181,6 +159,10 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
     setCompactions({});
     requestsRef.current = {};
     setChairHistoryRequest(false);
+    setPublicReply(undefined);
+    setChairReply(undefined);
+    transportMessageRef.current = undefined;
+    setWaitingLabel('');
     getStatus(nodeId, { workflowId, executionId })
       .then((s) => {
         if (cancelled || !acceptsStatus(s)) return;
@@ -196,9 +178,13 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         if (s.publicMessages) {
           publicStreamRef.current = meetingPublicStreamSnapshot(s.publicMessages);
           setPublicMsgs(s.publicMessages);
-          if (publicStreamRef.current.currentLabel) setWaitingLabel(publicStreamRef.current.currentLabel);
+          if (publicStreamRef.current.currentLabel) {
+            setWaitingLabel(publicStreamRef.current.currentLabel);
+            setPublicReply(current => current ?? restoredPublicReply(publicStreamRef.current));
+          }
         }
         if (s.chairMessages) setChairMsgs(s.chairMessages);
+        if (s.publicMessages || s.chairMessages) setMotionBaseline(current => current + 1);
       })
       .catch(reportStatusError);
     return () => { cancelled = true; };
@@ -215,6 +201,18 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       }).catch(() => {});
     }
     switch (ev.type) {
+      case 'transport-disconnected':
+        transportMessageRef.current = ev.message;
+        setError(ev.message);
+        setPublicReply(undefined);
+        setChairReply(undefined);
+        break;
+      case 'transport-reconnected': {
+        const notice = transportMessageRef.current;
+        transportMessageRef.current = undefined;
+        if (notice) setError(current => current === notice ? null : current);
+        break;
+      }
       case 'connected': {
         usageVersionRef.current++;
         roundIdRef.current = ev.runId ?? null;
@@ -238,11 +236,13 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         restoreCompactions(ev.compactions, compactionVersionRef.current);
         setPublicMsgs(ev.messages as MeetingMessage[]);
         setChairMsgs((ev.chairMessages as MeetingStatus['chairMessages']) || []);
+        setMotionBaseline(current => current + 1);
         // 恢复公共流快照：前端连接前可能已经发出 agent-start。
         publicStreamRef.current = meetingPublicStreamSnapshot(ev.messages as MeetingMessage[]);
         if (publicStreamRef.current.currentLabel) {
           setBusy(true);
           setWaitingLabel(publicStreamRef.current.currentLabel);
+          setPublicReply(current => current ?? restoredPublicReply(publicStreamRef.current));
         }
         break;
       }
@@ -250,6 +250,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         updateUsage({ type: 'start', operation: 'public' });
         roundIdRef.current = ev.runId;
         setBusy(true);
+        setPublicReply({ phase: 'waiting', startedAt: ev.startedAt });
         break;
       case 'phase-change': {
         const usageVersion = usageVersionRef.current;
@@ -272,7 +273,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         if (ev.phase === 'discussion') {
           updateUsage({ type: 'done', operation: 'public' });
           setBusy(false);
-          setWaitingSince(null);
+          setPublicReply(undefined);
           setWaitingLabel('');
           publicStreamRef.current.currentLabel = '';
           publicStreamRef.current.streamContent = '';
@@ -289,6 +290,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
               }
               if (s.publicMessages) setPublicMsgs(s.publicMessages);
               if (s.chairMessages) setChairMsgs(s.chairMessages);
+              if (s.publicMessages || s.chairMessages) setMotionBaseline(current => current + 1);
             })
             .catch(reportStatusError);
         }
@@ -304,6 +306,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       case 'token':
       case 'reasoning':
       case 'tool-call':
+      case 'tool-progress':
       case 'tool-result':
       case 'contact-start':
       case 'contact-done':
@@ -330,65 +333,20 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
   }, [nodeId, workflowId, executionId, acceptsStatus, reportStatusError, restoreCompactions, restoreUsage, updateUsage]);
   handleEventRef.current = handleEvent;
 
-  const updateLastPublic = useCallback((mutate: (last: MeetingMessage) => MeetingMessage) => {
-    const label = publicStreamRef.current.currentLabel;
-    setPublicMsgs(prev => {
-      if (prev.length === 0 || !label) return prev;
-      // 找到当前正在 streaming 的消息（按 speaker + streaming 标志匹配）
-      const idx = prev.findLastIndex
-        ? prev.findLastIndex(m => m.speaker === label && m.streaming)
-        : (() => { for (let i = prev.length - 1; i >= 0; i--) { if (prev[i].speaker === label && prev[i].streaming) return i; } return -1; })();
-      if (idx < 0) return prev;
-      const next = [...prev];
-      next[idx] = mutate(prev[idx]);
-      return next;
-    });
-  }, []);
-
-  const flushStreamFrame = useCallback(() => {
-    if (streamFrameRef.current !== null) cancelAnimationFrame(streamFrameRef.current);
-    streamFrameRef.current = null;
-    const publicStream = publicStreamRef.current;
-    if (publicFrameDirtyRef.current && publicStream.currentLabel) {
-      const content = publicStream.streamContent;
-      const reasoning = publicStream.reasoningContent;
-      updateLastPublic(last => ({ ...last, content, reasoning }));
-    }
-    publicFrameDirtyRef.current = false;
-    if (summaryFrameDirtyRef.current) {
-      const content = summaryStreamRef.current;
-      setPublicMsgs(prev => {
-        const last = prev[prev.length - 1];
-        if (last?.speaker === '[会议助理总结]' && last.streaming) {
-          const next = [...prev];
-          next[next.length - 1] = { ...last, content };
-          return next;
-        }
-        return [...prev, { speaker: '[会议助理总结]', content, timestamp: Date.now(), streaming: true }];
-      });
-    }
-    summaryFrameDirtyRef.current = false;
-    if (chairFrameDirtyRef.current) {
-      const chairStream = chairStreamRef.current;
-      const chairContent = chairStream.streamContent;
-      const chairReasoning = chairStream.reasoningContent;
-      setChairMsgs(prev => applyChairStreamSnapshot(prev, chairContent, chairReasoning));
-    }
-    chairFrameDirtyRef.current = false;
-  }, [updateLastPublic]);
-
-  const scheduleStreamFrame = useCallback(() => {
-    if (streamFrameRef.current !== null) return;
-    streamFrameRef.current = requestAnimationFrame(flushStreamFrame);
-  }, [flushStreamFrame]);
-
   const handleStreamEvent = useCallback((ev: MeetingBroadcastEvent) => {
     const stream = publicStreamRef.current;
+    const at = Date.now();
+    const showPublic = (feedback: ReplyFeedback) => setPublicReply(current => advanceReplyFeedback(current, feedback));
+    const showChair = (feedback: ReplyFeedback) => setChairReply(current => advanceReplyFeedback(current, feedback));
     switch (ev.type) {
       case 'model-request':
         usageVersionRef.current++;
         updateUsage(ev);
         setInputUsage(previous => updateMeetingInputUsage(previous, usageScope, ev));
+        if (ev.request.purpose === 'conversation' && ev.request.state === 'sent') {
+          const show = ev.label === 'chair' ? setChairReply : setPublicReply;
+          show({ phase: 'waiting', startedAt: ev.request.updatedAt });
+        }
         break;
       case 'usage':
         usageVersionRef.current++;
@@ -400,7 +358,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         stream.streamContent = '';
         stream.reasoningContent = '';
         stream.pendingTools = [];
-        setWaitingSince(Date.now());
+        setPublicReply({ phase: 'waiting', startedAt: at });
         setWaitingLabel(ev.label);
         setBusy(true);
         // 只在不存在同名 streaming 消息时创建新占位（防重复：connected 快照已含占位）
@@ -414,25 +372,25 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         });
         break;
       case 'token':
-        setWaitingSince(null);
+        if (ev.chunk) showPublic({ phase: 'streaming', startedAt: at });
         stream.streamContent += ev.chunk;
-        publicFrameDirtyRef.current = true;
-        scheduleStreamFrame();
+        scheduleStreamFrame('public');
         break;
       case 'reasoning':
-        setWaitingSince(null);
+        if (ev.chunk) showPublic({ phase: 'reasoning', startedAt: at });
         stream.reasoningContent = appendReasoning(stream.reasoningContent, ev.chunk);
-        publicFrameDirtyRef.current = true;
-        scheduleStreamFrame();
+        scheduleStreamFrame('public');
         break;
       case 'tool-call':
         flushStreamFrame();
+        setPublicReply({ phase: 'tool-exec', startedAt: at, tool: ev.tool, target: getToolTarget(ev.args) });
         stream.pendingTools = [...stream.pendingTools, { tool: ev.tool, args: ev.args, status: 'running' }];
         { const snap = stream.pendingTools;
           updateLastPublic(last => ({ ...last, toolCalls: snap })); }
         break;
       case 'tool-result': {
         flushStreamFrame();
+        setPublicReply({ phase: 'waiting', copySeed: at });
         let matched = false;
         stream.pendingTools = stream.pendingTools.map(t => {
           if (!matched && t.tool === ev.tool && t.status === 'running') {
@@ -441,7 +399,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
               ...t,
               result: ev.result,
               toolImages: ev.toolImages,
-              status: 'done',
+              status: ev.ok === false ? 'error' : 'done',
               ...(typeof ev.meta?.before === 'string' ? { diff: { before: ev.meta.before } } : {}),
             };
           }
@@ -451,14 +409,20 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         updateLastPublic(last => ({ ...last, toolCalls: snap2 }));
         break;
       }
+      case 'tool-progress':
+        showPublic({ phase: 'tool-preparing', startedAt: at, ...(ev.tool ? { tool: ev.tool } : {}),
+          argumentChars: ev.argumentChars });
+        break;
       case 'contact-start':
         flushStreamFrame();
+        setPublicReply({ phase: 'tool-exec', startedAt: at, tool: 'contact', target: getToolTarget({ target: ev.target }) });
         stream.pendingTools = [...stream.pendingTools, { tool: 'contact', args: { target: ev.target }, status: 'running' }];
         { const snap = stream.pendingTools;
           updateLastPublic(last => ({ ...last, toolCalls: snap })); }
         break;
       case 'contact-done': {
         flushStreamFrame();
+        setPublicReply({ phase: 'waiting', copySeed: at });
         let matched2 = false;
         stream.pendingTools = stream.pendingTools.map(t => {
           if (!matched2 && t.tool === 'contact' && t.status === 'running') {
@@ -473,15 +437,16 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       }
       case 'agent-done':
         flushStreamFrame();
-        setWaitingSince(null);
+        setPublicReply(undefined);
+        setWaitingLabel('');
         {
           const doneLabel = stream.currentLabel;
           const finalTools = stream.pendingTools.length > 0
-            ? stream.pendingTools.map(t => t.status === 'running' ? { ...t, status: 'done' as const } : t)
+            ? stream.pendingTools.map(t => t.status === 'running' ? { ...t, status: 'unconfirmed' as const } : t)
             : (ev.toolCalls && ev.toolCalls.length > 0
                 ? ev.toolCalls.map(t => ({
                     ...t,
-                    status: 'done' as const,
+                    status: t.status ?? (t.result !== undefined ? 'done' : 'unconfirmed'),
                     ...(typeof (t as any).meta?.before === 'string' ? { diff: { before: (t as any).meta.before } } : {}),
                   }))
                 : undefined);
@@ -524,7 +489,8 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         // 后端权威快照——直接替换（不保留前端 streaming 残留，避免重复）
         setPublicMsgs((ev as any).messages as MeetingMessage[]);
         setBusy(false);
-        setWaitingSince(null);
+        setPublicReply(undefined);
+        setWaitingLabel('');
         publicStreamRef.current.currentLabel = '';
         publicStreamRef.current.streamContent = '';
         publicStreamRef.current.reasoningContent = '';
@@ -532,6 +498,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         break;
       case 'chair-token': {
         chairInFlightRef.current = true;
+        if (ev.chunk) showChair({ phase: 'streaming', startedAt: at });
         updateUsage({ type: 'start', operation: 'chair' });
         const chairStream = chairStreamRef.current;
         chairStream.streamContent = appendChairStreamChunk(
@@ -539,12 +506,12 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
           ev.type,
           ev.chunk,
         ).content;
-        chairFrameDirtyRef.current = true;
-        scheduleStreamFrame();
+        scheduleStreamFrame('chair');
         break;
       }
       case 'chair-reasoning': {
         chairInFlightRef.current = true;
+        if (ev.chunk) showChair({ phase: 'reasoning', startedAt: at });
         updateUsage({ type: 'start', operation: 'chair' });
         const chairStream = chairStreamRef.current;
         chairStream.reasoningContent = appendChairStreamChunk(
@@ -552,12 +519,12 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
           ev.type,
           ev.chunk,
         ).reasoning;
-        chairFrameDirtyRef.current = true;
-        scheduleStreamFrame();
+        scheduleStreamFrame('chair');
         break;
       }
       case 'chair-done': {
         chairInFlightRef.current = false;
+        setChairReply(undefined);
         updateUsage({ type: 'done', operation: 'chair' });
         const chairContent = ev.content || chairStreamRef.current.streamContent;
         const chairReasoning = ev.reasoningContent || chairStreamRef.current.reasoningContent;
@@ -570,15 +537,15 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       }
       case 'summary-chunk':
         summaryStreamRef.current += ev.chunk;
+        if (ev.chunk) showPublic({ phase: 'streaming', startedAt: at });
         updateUsage({ type: 'start', operation: 'public' });
-        summaryFrameDirtyRef.current = true;
-        scheduleStreamFrame();
+        scheduleStreamFrame('summary');
         break;
       case 'summary-done':
         flushStreamFrame();
         updateUsage({ type: 'done', operation: 'public' });
         setBusy(false);
-        setWaitingSince(null);
+        setPublicReply(undefined);
         // 定稿会议助理总结
         setPublicMsgs(prev => {
           const last = prev[prev.length - 1];
@@ -653,17 +620,24 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
           setChairMsgs(ev.chairMessages);
         }
         break;
-      case 'heartbeat':
+      case 'heartbeat': {
         setWaitingLabel(ev.label);
+        const phase = ev.phase === 'tool-exec' ? 'tool-exec' : ev.phase === 'llm-waiting' ? 'waiting' : undefined;
+        const startedAt = reportedReplyStart(at, ev.elapsed);
+        if (phase && startedAt !== undefined) setPublicReply(current => {
+          if (current?.phase === phase) return current.startedAt === undefined ? { ...current, startedAt } : current;
+          return !current && phase === 'waiting' ? { phase, startedAt } : current;
+        });
         break;
+      }
       case 'error':
         setError(ev.message);
         updateUsage({ type: 'done', operation: ev.target ?? 'public' });
         updateCompaction(ev.target ?? 'public', ev);
-        if (ev.target === 'chair') { chairInFlightRef.current = false; setChairBusy(false); }
+        if (ev.target === 'chair') { chairInFlightRef.current = false; setChairBusy(false); setChairReply(undefined); }
         else {
           setBusy(false);
-          setWaitingSince(null);
+          setPublicReply(undefined);
         }
         break;
       case 'done':
@@ -746,9 +720,10 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         }
         if (s.publicMessages) setPublicMsgs(s.publicMessages);
         if (s.chairMessages) setChairMsgs(s.chairMessages);
+        if (s.publicMessages || s.chairMessages) setMotionBaseline(current => current + 1);
         if (!s.busy) {
           setBusy(false);
-          setWaitingSince(null);
+          setPublicReply(undefined);
           setWaitingLabel('');
         }
       })
@@ -759,26 +734,30 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
   const handleSpeak = useCallback(async () => {
     const text = publicInput.trim();
     if (!text || busy || requestsRef.current.public || compactions.public?.phase === 'running') return;
+    if (!beginPublicSend?.(publicDraft)) return;
     const command = historyCommand(text);
     const pending = command ? pendingCompaction(command) : undefined;
     const controller = command ? new AbortController() : undefined;
     if (controller) requestsRef.current.public = controller;
     if (pending) updateCompaction('public', pending);
-    else setPublicInput('');
     updateUsage({ type: 'start', operation: 'public' });
     setError(null);
-    setWaitingSince(Date.now());
     setWaitingLabel('');
     setBusy(true);
 
-    if (!command) setPublicMsgs(prev => [...prev, { speaker: '人类', content: text, timestamp: Date.now() }]);
+    const optimistic = command ? undefined : { speaker: '人类', content: text, timestamp: Date.now() };
+    if (optimistic) setPublicMsgs(prev => [...prev, optimistic]);
 
     let result: { ok: boolean; error?: string };
+    let failure: unknown;
     try {
       result = await sendSpeak(executionId, nodeId, text, controller?.signal);
     } catch (e) {
+      failure = e;
       result = { ok: false, error: (e as Error).message };
     }
+    const outcome = result.ok ? 'accepted' : draftSendOutcome('public', failure);
+    finishPublicSend?.(publicDraft, outcome);
     if (panelKey !== panelKeyRef.current) return;
     if (controller?.signal.aborted && !result.ok) {
       await reconcileCancelledCompaction('public', panelKey);
@@ -788,45 +767,50 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
         message: result.error }) } : current);
     if (panelKey !== panelKeyRef.current) return;
     if (controller && requestsRef.current.public === controller) delete requestsRef.current.public;
-    if (result.ok && command) setPublicInput(current => current.trim() === text ? '' : current);
     if (!result.ok) {
+      if (optimistic && outcome !== 'accepted') setPublicMsgs(prev => prev.filter(message => message !== optimistic));
       if (!controller?.signal.aborted) setError(result.error || t('tradewind.meeting.sendPublicFailed'));
       updateUsage({ type: 'done', operation: 'public' });
       setBusy(false);
-      setWaitingSince(null);
+      setPublicReply(undefined);
     }
     // 成功时不设 busy=false——等 round-done 事件
-  }, [executionId, publicInput, busy, nodeId, t, compactions.public?.phase, updateCompaction, panelKey, reconcileCancelledCompaction, updateUsage]);
+  }, [executionId, publicInput, publicDraft, beginPublicSend, finishPublicSend, busy, nodeId, t, compactions.public?.phase,
+    updateCompaction, panelKey, reconcileCancelledCompaction, updateUsage]);
 
   // 会议助理私聊（fire-and-forget，事件通过 /events 流返回）
   const handleChair = useCallback(async () => {
     const text = chairInput.trim();
     if (!text || chairBusy || requestsRef.current.chair || compactions.chair?.phase === 'running') return;
+    if (!beginChairSend?.(chairDraft)) return;
     const command = text === '/compact';
     const pending = command ? pendingCompaction('compact') : undefined;
     const controller = command ? new AbortController() : undefined;
     if (controller) requestsRef.current.chair = controller;
     setChairHistoryRequest(command);
     if (pending) updateCompaction('chair', pending);
-    else setChairInput('');
     updateUsage({ type: 'start', operation: 'chair' });
     setError(null);
     setChairBusy(true);
     chairStreamRef.current.streamContent = '';
     chairStreamRef.current.reasoningContent = '';
 
-    if (!command) {
+    const optimistic = command ? undefined : { role: 'user', content: text };
+    if (optimistic) {
       chairInFlightRef.current = true;
-      setChairMsgs(prev => [...prev, { role: 'user', content: text }]);
-      setChairMsgs(prev => [...prev, { role: 'assistant', content: '' }]);
+      setChairReply({ phase: 'waiting' });
+      setChairMsgs(prev => [...prev, optimistic, { role: 'assistant', content: '' }]);
     }
 
     let result: { ok: boolean; error?: string };
+    let failure: unknown;
     try {
       result = await sendChair(executionId, nodeId, text, controller?.signal);
     } catch (cause) {
+      failure = cause;
       result = { ok: false, error: (cause as Error).message };
     }
+    finishChairSend?.(chairDraft, result.ok ? 'accepted' : draftSendOutcome('chair', failure));
     if (panelKey !== panelKeyRef.current) return;
     if (controller?.signal.aborted && !result.ok) {
       await reconcileCancelledCompaction('chair', panelKey);
@@ -837,15 +821,16 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
     if (panelKey !== panelKeyRef.current) return;
     if (controller && requestsRef.current.chair === controller) delete requestsRef.current.chair;
     setChairHistoryRequest(false);
-    if (result.ok && command) setChairInput(current => current.trim() === text ? '' : current);
     updateUsage({ type: 'done', operation: 'chair' });
     setChairBusy(false);
+    setChairReply(undefined);
     if (!result.ok) {
       chairInFlightRef.current = false;
       if (!controller?.signal.aborted) setError(result.error || t('tradewind.meeting.sendChairFailed'));
-      if (!command) setChairMsgs(prev => prev.filter(m => m.role !== 'assistant' || m.content));
+      if (optimistic) setChairMsgs(prev => prev.filter(m => m !== optimistic && (m.role !== 'assistant' || m.content)));
     }
-  }, [chairBusy, chairInput, executionId, nodeId, t, compactions.chair?.phase, updateCompaction, panelKey, reconcileCancelledCompaction, updateUsage]);
+  }, [chairBusy, chairInput, chairDraft, beginChairSend, finishChairSend, executionId, nodeId, t, compactions.chair?.phase,
+    updateCompaction, panelKey, reconcileCancelledCompaction, updateUsage]);
 
   // 结束会议（不关面板，切为 ended 状态）
   const handleEnd = useCallback(async () => {
@@ -860,16 +845,17 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      setPublicReply(undefined);
       updateUsage({ type: 'done', operation: 'public' });
       setEndingRequested(false);
     }
   }, [executionId, nodeId, updateUsage]);
 
   const publicKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSpeak(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSpeak(); }
   };
   const chairKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleChair(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleChair(); }
   };
 
   const handleAbortRound = useCallback(async () => {
@@ -879,7 +865,7 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
     }
     if (!roundIdRef.current) return;
     try {
-      await abortMeetingRound(nodeId, roundIdRef.current);
+      await abortMeetingRound(executionId, nodeId, roundIdRef.current);
     } catch (cause) { setError((cause as Error).message); }
   }, [executionId, nodeId]);
 
@@ -892,7 +878,6 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
     busy,
     endingRequested,
     waitingLabel,
-    waitingElapsed,
   }, t);
   const chairStateLabel = chairBusy
     ? t('tradewind.meeting.status.chairThinking')
@@ -905,6 +890,8 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       mediaScope={{ feature: 'tradewind', workflowId, executionId, nodeId, kind: 'meeting' }}
       nodeLabel={nodeLabel}
       visible={visible}
+      motionBaseline={motionBaseline}
+      chairStreamActive={chairInFlightRef.current}
       activeView={activeView}
       setActiveView={setActiveView}
       status={status}
@@ -922,12 +909,15 @@ export function MeetingPanel({ workflowId, executionId, nodeId, nodeLabel, onClo
       chairBusy={chairBusy || compactions.chair?.phase === 'running'}
       chairHistoryRequest={chairHistoryRequest}
       error={error}
+      draftSendState={activeView === 'public' ? publicDraftSendState : chairDraftSendState}
       compactionNotice={compactionNotice}
       compactions={compactions}
       isOpening={isOpening}
       isEnded={isEnded}
       publicStateLabel={publicStateLabel}
       chairStateLabel={chairStateLabel}
+      publicReply={busy && compactions.public?.phase !== 'running' ? publicReply : undefined}
+      chairReply={(chairBusy || chairInFlightRef.current) && compactions.chair?.phase !== 'running' ? chairReply : undefined}
       publicEndRef={publicEndRef}
       chairEndRef={chairEndRef}
       publicContainerRef={publicContainerRef}

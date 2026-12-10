@@ -5,20 +5,21 @@ import type { ExecutionIdentity } from '../hooks/execution-visibility';
 import type { ProviderUsage } from '../token-usage';
 import type { CompactionEvent } from '../compaction-events';
 import type { CurrentInputEstimate, ModelUsageProgress } from '../../../lib/model-usage';
+import { recordNodeToolBoundary } from './node-turn-display';
 
 export interface NodeHistoryMessage {
   role: string;
   content: string;
   reasoningContent?: string;
   messageId?: string;
-  toolSteps?: ChatMessage['toolSteps'];
+  toolSteps?: Array<NonNullable<ChatMessage['toolSteps']>[number] & { unexecuted?: true }>;
   compaction?: { id: string; summary: string };
 }
 
 /** Snapshot and post-compaction events share the same public conversation projection. */
 export function projectNodeHistoryMessages(messages: NodeHistoryMessage[], nextId: () => string,
   timestamp = new Date().toISOString()): ChatMessage[] {
-  return messages.filter(message => ['user', 'assistant', 'system'].includes(message.role)).map(message => ({
+  return messages.filter(message => ['user', 'assistant', 'system'].includes(message.role)).map((message): ChatMessage => ({
     id: message.compaction?.id ?? message.messageId ?? nextId(),
     role: message.role as 'user' | 'assistant' | 'system',
     content: message.content,
@@ -26,7 +27,7 @@ export function projectNodeHistoryMessages(messages: NodeHistoryMessage[], nextI
     ...(message.toolSteps ? { toolSteps: message.toolSteps } : {}),
     ...(message.compaction ? { type: 'compact-marker' } : {}),
     timestamp,
-  }));
+  })).map(message => (message.toolSteps ?? []).reduce((row, _, index) => recordNodeToolBoundary(row, index), message));
 }
 
 export interface NodeSnapshot<TEvent extends { type: string }> {

@@ -68,7 +68,7 @@ test('native SubAgent forwards MCP isError once without masking it as success', 
   const events: NativeSubAgentEvent[] = [];
   const result = await runNativeSubAgent({
     agent: { id: 'agent', name: 'agent', model: 'local:test', rolePrompt: '',
-      temperature: 0, tools: ['mcp:test:inspect'], toolMode: 'selected', skills: [],
+      promptProfile: 'balanced', temperature: 0, tools: ['mcp:test:inspect'], toolMode: 'selected', skills: [],
       workspace: 'data/agents/agent/.workspace/', sandboxLevel: 'project' },
     model: 'local:test', tools: [
       { name: 'mcp:test:inspect', description: 'inspect', parameters: { type: 'object' } },

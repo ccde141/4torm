@@ -10,9 +10,9 @@ Each place keeps its own content. Two Monsoon conversations with the same agent 
 
 A place may also give an agent a task-specific role or shared directory. A Cyclone seat can have its own role instructions, while meeting rooms and workflows have their own workspaces. These settings do not change the agent's base configuration in the console.
 
-Monsoon team members are different: the main agent creates them for the current conversation, and they do not appear in the console's agent list. A member has its own conversation context and can receive further assignments. The main agent must supply the necessary background and check and integrate the member's reports.
+Monsoon agent team members are different: the main agent creates them for the current conversation, and they do not appear in the console's agent list. A member has its own conversation context and can receive further assignments. The main agent must supply the necessary background and check and integrate the member's reports.
 
-An ordinary SubAgent handles one independent delegation, with a default and maximum budget of 300 rounds and 120 minutes per delegation. Monsoon team members can continue receiving assignments and do not use this delegation budget. Both can compact context during long tasks and continue execution after successful compaction.
+Cyclone seats and Tradewind nodes each retain single-task SubAgent delegation internally for splitting off focused subtasks. Both Monsoon agent team members and these SubAgents can compact context during long tasks and continue execution after successful compaction.
 
 ## Tools, Skills, and MCP
 

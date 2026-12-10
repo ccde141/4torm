@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { ClientFrameworkError } from '../../../api/error-contract';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { scheduleAutoSave } from './auto-save';
 import type { WorkflowStoreActions, WorkflowStoreState } from './useWorkflowStore';
 import { subscribeAll, unsubscribeAll } from '../stream/unified-client';
-import { loadWorkflow, openWorkflowWorkspace, type WorkflowChangeEvent } from '../workflow-client';
-import {
-  forgetPersistedWorkflow, readPersistedWorkflow, rememberPersistedWorkflow,
-} from '../workflow-recovery';
+import { openWorkflowWorkspace, type WorkflowChangeEvent } from '../workflow-client';
+import { rememberPersistedWorkflow } from '../workflow-recovery';
 
 type Store = WorkflowStoreState & WorkflowStoreActions;
 
@@ -47,34 +44,6 @@ export function useWorkflowPageSync(store: Store) {
     setSaved(previous => ({ workflowId, time: Math.max(Date.now(), (previous?.time ?? 0) + 1) }));
     setSaveError(null);
   }, [setSaveError]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const init = async () => {
-      let failureMessage: string | null = null;
-      const lastId = readPersistedWorkflow(localStorage);
-      if (lastId) {
-        try {
-          const data = await loadWorkflow(lastId);
-          if (!cancelled) store.initializeGraph(data.graph, data.workflowId, data.name, data.revision);
-          return;
-        } catch (error) {
-          if (error instanceof ClientFrameworkError && error.kind === 'not_found') {
-            forgetPersistedWorkflow(localStorage, lastId);
-          } else if (!cancelled) {
-            failureMessage = error instanceof Error ? error.message : tRef.current('tradewind.workflowList.loadFailed');
-          }
-        }
-      }
-      if (!cancelled) {
-        const id = 'untitled';
-        store.initializeGraph({ nodes: [], edges: [] }, id, tRef.current('tradewind.untitled'));
-        if (failureMessage) setFailure({ workflowId: id, revision: null, message: failureMessage });
-      }
-    };
-    void init();
-    return () => { cancelled = true; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reconcile = useEffectEvent((change?: WorkflowChangeEvent) => {
     const id = store.workflowId;

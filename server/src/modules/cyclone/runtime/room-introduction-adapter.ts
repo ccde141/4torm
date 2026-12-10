@@ -1,7 +1,8 @@
-import { prepareCycloneExecution } from '../application/execution-preparation.js';
+import { prepareCycloneExecution, trackCyclonePreparationStart } from '../application/execution-preparation.js';
 import { loadSeat, tryAcquireSeatLock } from '../../../engine/cyclone/seat-store.js';
 import { generateJoinSpeech } from '../../../engine/cyclone/seat-summary.js';
 import { beginExternalSeatActivity } from '../../../engine/cyclone/seat-activity.js';
+import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { RoomData } from '../../../engine/cyclone/types.js';
 import type { TokenUsage } from '../../../engine/shared/llm-bridge.js';
 import type { CycloneRoomService } from '../application/room-service.js';
@@ -42,17 +43,26 @@ export function createCycloneRoomIntroductionPort(
   runtime: CycloneRoomIntroductionRuntime = defaultRuntime,
   changes?: CycloneChangeFeed,
 ): CycloneRoomIntroductionPort {
-  return { prepare: async input => {
-    const room = await rooms.require(input.workshopId, input.roomId);
+  return { prepare: input => trackCyclonePreparationStart(commands, async () => {
     const execution = await commands.begin({
       workshopId: input.workshopId, targetKind: 'room', targetId: input.roomId,
       phase: 'room-intro',
     });
+    let room: RoomData;
+    try {
+      room = await rooms.require(input.workshopId, input.roomId);
+      assertRoomIntroductionMembers(room, input.intros);
+    } catch (error) {
+      await commands.finish({ operationId: execution.operationId, runId: execution.runId, status: 'failed',
+        error: errorMessage(error) });
+      changes?.publish(input.workshopId, 'activity', input.roomId);
+      throw error;
+    }
     changes?.publish(input.workshopId, 'activity', input.roomId);
     return prepareCycloneExecution(execution, commands, onEvent => runIntroduction(
       dataDir, input, room, execution, commands, executions, runtime, onEvent, changes,
     ), () => changes?.publish(input.workshopId, 'activity', input.roomId));
-  } };
+  }) };
 }
 
 async function runIntroduction(
@@ -69,7 +79,7 @@ async function runIntroduction(
   const signal = executions.signal(execution.operationId, execution.runId);
   const startedAgents = new Set<string>();
   let failure: unknown;
-  try { await introduceSeats(dataDir, input, room, signal, runtime, startedAgents, onEvent); }
+  try { await introduceCycloneRoomSeats(dataDir, input, room, signal, startedAgents, onEvent, runtime); }
   catch (error) { failure = error; }
   const status = signal.aborted ? 'aborted' : failure ? 'failed' : 'completed';
   await commands.finish({ operationId: execution.operationId, runId: execution.runId, status,
@@ -79,14 +89,21 @@ async function runIntroduction(
   if (failure) throw failure;
 }
 
-async function introduceSeats(
+export function assertRoomIntroductionMembers(room: RoomData, intros: StartRoomIntroductionInput['intros']): void {
+  if (intros.some(item => !room.participantSeatIds.includes(item.seatId))) throw frameworkError({
+    code: 'CYCLONE_ROOM_INTRO_SEAT_NOT_PRESENT', kind: 'validation', retryable: false,
+    message: '入会发言仅可指定当前群聊成员，请先调整成员名单', source: 'cyclone.room-introduction',
+  });
+}
+
+export async function introduceCycloneRoomSeats(
   dataDir: string,
   input: StartRoomIntroductionInput,
   room: RoomData,
   signal: AbortSignal,
-  runtime: CycloneRoomIntroductionRuntime,
   startedAgents: Set<string>,
   onEvent?: (event: unknown) => void,
+  runtime: CycloneRoomIntroductionRuntime = defaultRuntime,
 ): Promise<void> {
   for (const intro of input.intros) {
     if (signal.aborted) break;
@@ -100,7 +117,7 @@ async function introduceSeats(
     }
     const activity = runtime.beginActivity(input.workshopId, intro.seatId, room.title);
     startedAgents.add(seat.agentId);
-    onEvent?.({ type: 'seat-start', speaker: seat.title });
+    onEvent?.({ type: 'seat-start', speaker: seat.title, agentId: seat.agentId });
     try {
       const speech = await runtime.generate(
         dataDir, input.workshopId, room, intro.seatId, intro.behavior,

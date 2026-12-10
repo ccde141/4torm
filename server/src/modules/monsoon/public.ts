@@ -11,3 +11,7 @@ export { persistMonsoonContext, type StoredMonsoonContextMessage } from './appli
 export { createMonsoonCompactionPort } from './api/compaction-factory.js';
 export type { MonsoonExternalSessionPort, MonsoonExternalMessage } from './application/external-session-port.js';
 export { createMonsoonExternalSessionPort } from './runtime/external-session-adapter.js';
+export { createMonsoonWorkRecallSource } from './runtime/recall-adapter.js';
+export type {
+  MonsoonDelegationOwner, MonsoonDelegationPort, MonsoonDelegationReport, MonsoonDelegationUpdate,
+} from './application/delegation-port.js';

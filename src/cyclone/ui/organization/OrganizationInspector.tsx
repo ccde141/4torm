@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { assignSeatAndCleanRelations, removeGroup, reverseExternalRelation } from './organization-model';
 import type { EditableOrganization, OrganizationSeat } from './organization-types';
@@ -9,6 +10,7 @@ export type OrganizationSelection =
   | null;
 
 interface Props {
+  panelRef: RefObject<HTMLElement | null>;
   draft: EditableOrganization;
   seats: OrganizationSeat[];
   selection: OrganizationSelection;
@@ -16,13 +18,13 @@ interface Props {
   onClear(): void;
 }
 
-export function OrganizationInspector({ draft, seats, selection, onChange, onClear }: Props) {
+export function OrganizationInspector({ panelRef, draft, seats, selection, onChange, onClear }: Props) {
   const { t } = useLocale();
-  if (!selection) return <aside className="cyclone-org-inspector cyclone-org-inspector--hint">{t('cyclone.org.noSelection')}</aside>;
+  if (!selection) return <aside ref={panelRef} className="glass-panel-backing cyclone-org-inspector cyclone-org-inspector--hint"><span>{t('cyclone.org.noSelection')}</span></aside>;
   if (selection.kind === 'group') {
     const group = draft.groups.find(item => item.id === selection.id);
     if (!group) return null;
-    return <aside className="cyclone-org-inspector">
+    return <aside ref={panelRef} className="glass-panel-backing cyclone-org-inspector">
       <strong>{t('cyclone.org.group')}</strong>
       <label>{t('cyclone.org.groupName')}<input value={group.title} onChange={event => onChange({
         ...draft, groups: draft.groups.map(item => item.id === group.id ? { ...item, title: event.target.value } : item),
@@ -37,7 +39,7 @@ export function OrganizationInspector({ draft, seats, selection, onChange, onCle
     const seat = seats.find(item => item.id === selection.id);
     if (!seat) return null;
     const groupId = draft.groups.find(group => group.seatIds.includes(seat.id))?.id ?? '';
-    return <aside className="cyclone-org-inspector">
+    return <aside ref={panelRef} className="glass-panel-backing cyclone-org-inspector">
       <strong>{seat.title}</strong>
       {seat.duty && <p>{seat.duty}</p>}
       <label>{t('cyclone.org.groupAssignment')}<select value={groupId} onChange={event => onChange(
@@ -52,7 +54,7 @@ export function OrganizationInspector({ draft, seats, selection, onChange, onCle
     ...draft,
     externalRelations: draft.externalRelations.map(item => item.id === relation.id ? next : item),
   });
-  return <aside className="cyclone-org-inspector">
+  return <aside ref={panelRef} className="glass-panel-backing cyclone-org-inspector">
     <strong>{t('cyclone.org.relation')}</strong>
     <span>{seats.find(item => item.id === relation.sourceSeatId)?.title} → {seats.find(item => item.id === relation.targetSeatId)?.title}</span>
     <label>{t('cyclone.org.relationDirection')}<select value={relation.direction}

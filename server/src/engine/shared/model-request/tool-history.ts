@@ -99,7 +99,8 @@ export function encodeNativeToolHistoryForText(
         pending.set(call.id, names);
         return formatHistoricalToolCall(name, call.arguments);
       });
-      return { role: 'assistant', content: [message.content, ...calls].filter(Boolean).join('\n\n') };
+      const { toolCalls: _calls, ...history } = message;
+      return { ...history, role: 'assistant', content: [message.content, ...calls].filter(Boolean).join('\n\n') };
     }
     return message;
   });

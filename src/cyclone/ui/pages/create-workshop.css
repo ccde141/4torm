@@ -6,7 +6,7 @@
 .cyclone-create__form { position: relative; isolation: isolate; width: 100%; max-width: 880px; margin: 0 auto; }
 .cyclone-create__form::before { content: ''; position: absolute; inset: -24px; z-index: -1; pointer-events: none;
   border: 1px solid var(--glass-border); border-radius: 24px; background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-panel-filter); -webkit-backdrop-filter: var(--glass-panel-filter);
   box-shadow: var(--glass-shadow); }
 .cyclone-create__heading { display: flex; gap: 16px; align-items: center; margin-bottom: 32px; }
 .cyclone-create__symbol { display: grid; place-items: center; width: 48px; height: 48px;
@@ -19,6 +19,7 @@
 .cyclone-create label { display: block; margin-bottom: 9px; color: var(--color-text-secondary);
   font-size: var(--text-sm); font-weight: 500; }
 .cyclone-create input, .cyclone-create select, .cyclone-create textarea {
+  backdrop-filter: var(--glass-control-filter); -webkit-backdrop-filter: var(--glass-control-filter);
   width: 100%; min-width: 0; min-height: 42px; box-sizing: border-box; padding: 10px 12px;
   border: 1px solid var(--glass-border); border-radius: var(--border-radius-md);
   background: var(--glass-bg-soft); color: var(--color-text-primary); font: inherit; font-size: var(--text-sm);
@@ -36,11 +37,11 @@
 .cyclone-create__section-heading h3 { margin: 0; font-size: var(--text-sm); font-weight: 600; }
 .cyclone-create__section-heading > span { color: var(--color-text-tertiary); font-size: var(--text-xs); }
 .cyclone-create__roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
-.cyclone-create__role { min-width: 0; padding: 23px; border: 1px solid var(--glass-border);
-  border-radius: var(--border-radius-lg); background: var(--glass-bg-soft);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+.cyclone-create__role { position: relative; min-width: 0; padding: 23px; border: 1px solid var(--glass-border);
+  border-radius: var(--border-radius-lg); --panel-backing-surface: var(--glass-bg-soft);
+  --panel-backing-filter: var(--glass-inset-filter);
   transition: border-color var(--duration-normal), background-color var(--duration-normal);
-  animation: mo-fade-in-up var(--motion-enter-duration) var(--motion-enter-ease) both;
+  animation: mo-fade-in-up var(--motion-enter-duration) var(--motion-enter-ease) backwards;
 }
 .cyclone-create__role:nth-child(2) { animation-delay: var(--motion-stagger-step); }
 .cyclone-create__role[data-selected=true] { border-color: color-mix(in srgb, var(--color-accent) 38%, var(--glass-border)); }

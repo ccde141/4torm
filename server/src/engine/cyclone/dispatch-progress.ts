@@ -14,7 +14,8 @@ export function reduceDispatchActivity(
   event: SeatEvent,
 ): DispatchActivity | undefined {
   if (event.type === 'queue-wait') return { phase: 'waiting-agent' };
-  if (event.type === 'token' || event.type === 'reasoning') return { phase: 'model-output' };
+  if (event.type === 'reasoning') return { phase: 'reasoning' };
+  if (event.type === 'token') return { phase: 'model-output' };
   if (event.type === 'tool-progress') {
     return {
       phase: 'tool-preparing', tool: event.tool,

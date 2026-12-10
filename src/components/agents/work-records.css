@@ -18,7 +18,7 @@
 .work-records__timeline:empty { display: none; }
 .work-records__day { margin: 22px 0 12px; font-size: 12px; font-weight: 600; color: var(--color-text-secondary); }
 .work-records__day:first-child { margin-top: 0; }
-.work-record { position: relative; margin-bottom: 12px; border: 1px solid var(--glass-border); border-radius: 12px;
+.work-record { backdrop-filter: var(--glass-inset-filter); position: relative; margin-bottom: 12px; border: 1px solid var(--glass-border); border-radius: 12px;
   background: rgba(255,255,255,.025); transition: border-color .25s ease, background .25s ease; }
 .work-record::before { content: ''; position: absolute; width: 7px; height: 7px; left: -20px; top: 21px;
   border-radius: 50%; background: var(--color-text-tertiary); box-shadow: 0 0 0 4px var(--glass-bg-strong); }

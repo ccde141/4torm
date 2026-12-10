@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ObservationScope } from './execution-observation-contract.js';
-import type { FrameworkErrorKind } from '../engine/shared/framework-error.js';
+import { frameworkError, type FrameworkErrorKind } from '../engine/shared/framework-error.js';
 import { toolErrorFromUnknown } from '../engine/shared/tool-error.js';
 
 export type BackgroundExecutionStatus =
@@ -16,7 +16,7 @@ export interface BackgroundExecutionInput {
   ownerId: string;
   label: string;
   graceMs?: number;
-  run: (signal: AbortSignal) => Promise<string>;
+  run: (signal: AbortSignal) => Promise<string | { ok: boolean; result: string }>;
   onSettled?: (snapshot: BackgroundExecutionSnapshot) => void;
 }
 
@@ -61,6 +61,7 @@ export class BackgroundExecutionCoordinator {
   private readonly retentionMs: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
+  private stopping = false;
 
   constructor(options: BackgroundExecutionCoordinatorOptions = {}) {
     this.retentionMs = Math.max(0, options.retentionMs ?? DEFAULT_RETENTION_MS);
@@ -69,6 +70,8 @@ export class BackgroundExecutionCoordinator {
   }
 
   async start(input: BackgroundExecutionInput): Promise<BackgroundExecutionSnapshot> {
+    if (this.stopping) throw frameworkError({ code: 'BACKGROUND_EXECUTION_SHUTDOWN', kind: 'cancelled',
+      message: '后台执行正在关闭', source: 'background.execution', retryable: false });
     this.prune();
     const executionId = input.executionId ?? randomUUID();
     if (this.entries.has(executionId)) throw new Error('execution already exists');
@@ -102,11 +105,13 @@ export class BackgroundExecutionCoordinator {
     scope: ObservationScope,
     ownerId: string,
     timeoutMs = 10_000,
+    signal?: AbortSignal,
   ): Promise<BackgroundExecutionSnapshot> {
+    signal?.throwIfAborted();
     this.prune();
     const entry = this.owned(executionId, scope, ownerId);
     if (!entry) throw new Error('execution not found');
-    await waitAtMost(entry.settled, Math.max(0, Math.min(30_000, timeoutMs)));
+    await waitAtMost(entry.settled, Math.max(0, Math.min(30_000, timeoutMs)), signal);
     return this.snapshot(entry);
   }
 
@@ -134,6 +139,7 @@ export class BackgroundExecutionCoordinator {
 
   /** 服务退出时终止并等待所有后台执行收口，避免遗留子进程。 */
   async shutdown(): Promise<void> {
+    this.stopping = true;
     const active = [...this.entries.values()].filter(entry => !TERMINAL.has(entry.status));
     for (const entry of active) {
       if (entry.status !== 'cancelling') entry.status = 'cancelling';
@@ -148,9 +154,15 @@ export class BackgroundExecutionCoordinator {
     onSettled?: BackgroundExecutionInput['onSettled'],
   ): Promise<void> {
     try {
-      entry.result = await run(entry.controller.signal);
+      const outcome = await run(entry.controller.signal);
+      entry.result = typeof outcome === 'string' ? outcome : outcome.result;
       if (entry.controller.signal.aborted) markCancelled(entry);
-      else entry.status = 'completed';
+      else if (typeof outcome !== 'string' && !outcome.ok) {
+        entry.status = 'failed';
+        entry.error = outcome.result;
+        entry.errorCode = 'TOOL_EXECUTION_FAILED';
+        entry.errorKind = 'tool';
+      } else entry.status = 'completed';
     } catch (error) {
       if (entry.controller.signal.aborted) markCancelled(entry);
       else {
@@ -209,14 +221,24 @@ function readExitCode(error: unknown): number | null | undefined {
   return typeof exitCode === 'number' || exitCode === null ? exitCode : undefined;
 }
 
-function waitAtMost(promise: Promise<void>, timeoutMs: number): Promise<void> {
+function waitAtMost(promise: Promise<void>, timeoutMs: number, signal?: AbortSignal): Promise<void> {
   if (timeoutMs === 0) return Promise.resolve();
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, timeoutMs);
-    promise.finally(() => {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    };
+    const finish = () => {
+      cleanup();
       resolve();
-    }).catch(() => { /* run() 会吸收执行异常 */ });
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    void promise.then(finish, finish);
   });
 }
 

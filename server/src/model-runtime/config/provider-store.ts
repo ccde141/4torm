@@ -2,13 +2,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { providersFile } from '../../services/data-paths.js';
-import type { ToolTransportProvider } from './tool-transport-contract.js';
+import type { ProviderRequestConfig } from './provider-request-identity.js';
+import { readEffectiveModelRuntime } from './effective-model-runtime.js';
 import { PROVIDER_FIELDS, validateProviderPatch } from './provider-validation.js';
 import { ProviderConfigurationError, isRecord } from './provider-config-error.js';
 import { normalizeDeepSeekConfig } from './deepseek-config.js';
+import { updateProviderRevisions } from './provider-revisions.js';
 export { ProviderConfigurationError, isRecord } from './provider-config-error.js';
 
-export interface StoredProvider extends ToolTransportProvider {
+export interface StoredProvider extends ProviderRequestConfig {
+  modelHistoryRevisions?: Record<string, string>;
   label?: string;
   apiKey?: string;
   /** Legacy stored header spelling remains readable by every backend model operation. */
@@ -16,7 +19,6 @@ export interface StoredProvider extends ToolTransportProvider {
   customHeaders?: Record<string, string>;
   models?: string[];
   nativeProbe?: Record<string, { native: boolean; probedAt: string }>;
-  toolTransports?: Record<string, { status: string; checkedAt: string; fingerprint: string }>;
   modelCapabilities?: Record<string, Record<string, unknown>>;
   [key: string]: unknown;
 }
@@ -46,6 +48,8 @@ export async function readProviderDocument(dataDir: string): Promise<ProviderDoc
         || !provider.models.every(item => typeof item === 'string')))
       || ['customHeaders', 'headers'].some(key => provider[key] !== undefined && (!isRecord(provider[key])
         || !Object.values(provider[key]).every(value => typeof value === 'string')))) throw invalidStore();
+    if (provider.modelHistoryRevisions !== undefined && (!isRecord(provider.modelHistoryRevisions)
+      || !Object.values(provider.modelHistoryRevisions).every(value => typeof value === 'string' && value.length > 0))) throw invalidStore();
     ids.add(provider.id);
   }
   return source as unknown as ProviderDocument;
@@ -69,7 +73,14 @@ export function publicProvider(provider: StoredProvider) {
 
 export async function publicConfiguration(dataDir: string) {
   const document = await readProviderDocument(dataDir);
-  return { providers: document.providers.map(publicProvider), activeModel: document.activeModel ?? '' };
+  const providers = document.providers.map(provider => ({
+    ...publicProvider(provider),
+    modelRuntime: Object.fromEntries((provider.models ?? []).flatMap(model => {
+      const runtime = readEffectiveModelRuntime(provider, model);
+      return runtime ? [[model, runtime]] : [];
+    })),
+  }));
+  return { providers, activeModel: document.activeModel ?? '' };
 }
 
 export async function findProvider(dataDir: string, id: string): Promise<StoredProvider> {
@@ -113,6 +124,7 @@ export async function createProvider(dataDir: string, input: unknown) {
     const provider = applyPatch({ id: `pvd_${randomUUID()}`, label: '', apiKey: '', models: [],
       baseUrl: patch.baseUrl as string }, patch);
     validateDeepSeekWrite(provider, patch);
+    updateProviderRevisions(undefined, provider);
     document.providers.push(provider);
     return publicProvider(provider);
   });
@@ -126,7 +138,12 @@ export async function patchProvider(dataDir: string, id: string, input: unknown)
     const updated = applyPatch(document.providers[index], patch);
     validateProviderPatch(updated, true, true);
     validateDeepSeekWrite(updated, patch);
+    updateProviderRevisions(document.providers[index], updated);
     document.providers[index] = updated;
+    if (document.activeModel?.startsWith(`${id}:`) && updated.models
+      && !updated.models.some(model => `${id}:${model}` === document.activeModel)) {
+      document.activeModel = '';
+    }
     return publicProvider(updated);
   });
 }

@@ -20,6 +20,10 @@ import { tradewindHistoryHandlers, tradewindHistoryManifests } from './history-m
 import type { TradewindValidationPort } from '../application/validation-port.js';
 import { tradewindValidationHandlers, tradewindValidationManifests } from './validation-methods.js';
 import { tradewindProfileHandlers, tradewindProfileManifests } from './profile-methods.js';
+import type { TradewindRecoveryPort } from '../application/recovery-port.js';
+import { tradewindRecoveryHandlers, tradewindRecoveryManifests } from './recovery-methods.js';
+import type { TradewindContextCommands } from '../application/context-commands.js';
+import { tradewindContextHandlers, tradewindContextManifests } from './context-methods.js';
 
 export function createTradewindModule(dependencies: {
   source: TradewindRuntimeSource;
@@ -32,6 +36,8 @@ export function createTradewindModule(dependencies: {
   events?: TradewindEventPort;
   history?: TradewindHistoryPort;
   validation?: TradewindValidationPort;
+  recovery?: TradewindRecoveryPort;
+  contextCommands?: TradewindContextCommands;
 }): FeatureModule {
   const catalog = new TradewindExecutionCatalog(dependencies.source);
   const designMethods = dependencies.design ? tradewindDesignManifests() : [];
@@ -45,6 +51,8 @@ export function createTradewindModule(dependencies: {
       operation: { inspect: true, wait: Boolean(dependencies.source.subscribe),
         ...(dependencies.records ? { records: true as const } : {}) },
       methods: [...(dependencies.history ? tradewindHistoryManifests() : []),
+        ...(dependencies.contextCommands ? tradewindContextManifests() : []),
+        ...(dependencies.recovery ? tradewindRecoveryManifests() : []),
         ...(dependencies.validation ? tradewindValidationManifests() : []),
         ...(dependencies.reads ? tradewindReadManifests() : []),
         ...tradewindControlManifests(), ...designMethods, ...workflowMethods, ...meetingMethods],
@@ -58,7 +66,9 @@ export function createTradewindModule(dependencies: {
       },
     },
     handlers: {
+      ...(dependencies.contextCommands ? tradewindContextHandlers(dependencies.contextCommands) : {}),
       ...(dependencies.history ? tradewindHistoryHandlers(dependencies.history) : {}),
+      ...(dependencies.recovery ? tradewindRecoveryHandlers(dependencies.recovery) : {}),
       ...(dependencies.validation ? tradewindValidationHandlers(dependencies.validation) : {}),
       ...(dependencies.reads ? tradewindReadHandlers(dependencies.reads) : {}),
       ...tradewindControlHandlers(dependencies.commands),

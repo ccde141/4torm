@@ -11,7 +11,8 @@ test('图片选择只接受白名单类型、大小和数量', () => {
   assert.equal(validateImageSelection({ type: 'image/png', size: 1024 }, 0), undefined);
   assert.match(validateImageSelection({ type: 'image/svg+xml', size: 1024 }, 0) ?? '', /PNG/);
   assert.match(validateImageSelection({ type: 'image/png', size: 9 * 1024 * 1024 }, 0) ?? '', /8 MB/);
-  assert.match(validateImageSelection({ type: 'image/png', size: 1 }, 4) ?? '', /4 张/);
+  assert.equal(validateImageSelection({ type: 'image/png', size: 1 }, 15), undefined);
+  assert.match(validateImageSelection({ type: 'image/png', size: 1 }, 16) ?? '', /16 张/);
 });
 
 test('单附件删除只请求对应会话中的对应附件', async () => {

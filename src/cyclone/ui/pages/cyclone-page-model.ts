@@ -15,11 +15,13 @@ export interface SeatSummary {
   title: string;
   duty?: string;
   pending?: boolean;
+  preview?: string;
 }
 
 export interface RoomSummary {
   id: string;
   title: string;
+  preview?: string;
 }
 
 export type CycloneView =

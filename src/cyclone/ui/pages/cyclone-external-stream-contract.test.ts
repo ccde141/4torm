@@ -20,8 +20,9 @@ test('主管沿独立工作室身份复用私聊呈现，不读取虚构工位�
   const panel = fs.readFileSync('src/cyclone/ui/pages/SupervisorPanel.tsx', 'utf8');
   const runners = fs.readFileSync('src/cyclone/ui/pages/useSupervisorStreamRunners.ts', 'utf8');
   assert.match(seat, /isSupervisor \? 'supervisor' : isChair \? 'chair' : 'seat'/);
-  assert.match(panel, /<SeatChat[\s\S]*seatId=\{SUPERVISOR_STREAM_KEY\}/);
-  assert.match(runners, /useSeatStreamRunners\(finished, locale, workshopId \?\? ''\)/);
+  assert.match(panel, /const streamKey = supervisorStreamKey\(workshopId\)/);
+  assert.match(panel, /<SeatChat[\s\S]*seatId=\{streamKey\}/);
+  assert.match(runners, /useSeatStreamRunners\(finished, locale\)/);
 });
 
 test('主管任务板随统一会话收尾重读且隔离过期工作室响应，不新增轮询源', () => {
@@ -31,7 +32,7 @@ test('主管任务板随统一会话收尾重读且隔离过期工作室响应�
   assert.match(reload, /loadSupervisorTaskboard\(workshopId\)[\s\S]*seq !== reloadSeq\.current[\s\S]*reconcileSupervisorTaskboard/);
   assert.match(seat, /if \(boardScope\.current !== scope\) return/);
   assert.match(seat, /clearAgentActivity\(runId\)/);
-  assert.match(seat, /await reload\(true\);[\s\S]*runners\.clearIfDone/);
+  assert.match(seat, /settleRoomRun\(doneRunner, \{\s*reload: \(\) => reload\(true\),[\s\S]*runners\.clearIfDone/);
 });
 
 test('Agent 外部工位和会议助理私聊接入已打开的私聊页', () => {

@@ -12,11 +12,16 @@ import { activateDispatch, withdrawExpiredDispatch } from './dispatch-admission.
 export type DispatchExecutor = (
   dataDir: string,
   item: CycloneDispatch,
+  signal?: AbortSignal,
 ) => Promise<'completed' | 'awaiting_human' | 'queued' | 'failed'>;
+
+const executeDefaultDispatch: DispatchExecutor = (dataDir, item, signal) =>
+  executeDispatchRecord(dataDir, item, undefined, signal);
 
 const activeSeats = new Set<string>();
 const dirtySeats = new Set<string>();
 const activeTasks = new Set<Promise<void>>();
+const shutdownControllers = new Map<string, AbortController>();
 const admissionTimers = new Map<string, { dataDir: string; timer: ReturnType<typeof setTimeout> }>();
 const retryTimers = new Map<string, { dataDir: string; timer: ReturnType<typeof setTimeout> }>();
 
@@ -24,19 +29,31 @@ function seatKey(dataDir: string, workshopId: string, seatId: string): string {
   return `${path.resolve(dataDir)}/${workshopId}/${seatId}`;
 }
 
+function shutdownController(dataDir: string): AbortController {
+  const root = path.resolve(dataDir);
+  const existing = shutdownControllers.get(root);
+  if (existing) return existing;
+  const controller = new AbortController();
+  shutdownControllers.set(root, controller);
+  return controller;
+}
+
 export async function drainQueuedDispatches(
   dataDir: string,
   workshopId: string,
   seatId: string,
-  execute: DispatchExecutor = executeDispatchRecord,
+  execute: DispatchExecutor = executeDefaultDispatch,
 ): Promise<void> {
+  const { signal } = shutdownController(dataDir);
+  if (signal.aborted) return;
   await prepareAdmissions(dataDir, workshopId, seatId);
   const pending = (await listWorkshopDispatches(dataDir, workshopId))
     .filter(item => item.targetSeatId === seatId && !item.deliveryDeferred
       && (item.status === 'queued' || item.status === 'awaiting_human'));
   for (const item of pending) {
-    if (item.status === 'awaiting_human') return;
-    const result = await execute(dataDir, item);
+    if (signal.aborted || item.status === 'awaiting_human') return;
+    const result = await execute(dataDir, item, signal);
+    if (signal.aborted) return;
     if (result === 'queued') {
       const key = seatKey(dataDir, workshopId, seatId);
       if (!retryTimers.has(key)) {
@@ -55,9 +72,10 @@ export function kickDispatchQueue(
   dataDir: string,
   workshopId: string,
   seatId: string,
-  execute: DispatchExecutor = executeDispatchRecord,
+  execute: DispatchExecutor = executeDefaultDispatch,
   releasedDispatchIds?: string[],
 ): void {
+  if (shutdownController(dataDir).signal.aborted) return;
   const prepare = prepareAdmissions(dataDir, workshopId, seatId, releasedDispatchIds)
     .then(() => startQueue(dataDir, workshopId, seatId, execute));
   track(prepare);
@@ -91,12 +109,14 @@ function track(promise: Promise<void>): void {
 }
 
 async function prepareAdmissions(dataDir: string, workshopId: string, seatId: string, released: string[] = []) {
+  const { signal } = shutdownController(dataDir);
+  if (signal.aborted) return;
   const items = (await listWorkshopDispatches(dataDir, workshopId))
     .filter(item => item.targetSeatId === seatId && item.status === 'queued');
   await Promise.all(items.map(async item => {
-    if (item.deliveryDeferred && !released.includes(item.id)) return;
+    if (signal.aborted || (item.deliveryDeferred && !released.includes(item.id))) return;
     const current = await activateDispatch(dataDir, workshopId, item.id);
-    if (!current || current.status !== 'queued' || !current.admissionDeadlineAt) return;
+    if (signal.aborted || !current || current.status !== 'queued' || !current.admissionDeadlineAt) return;
     const key = `${seatKey(dataDir, workshopId, seatId)}/${item.id}`;
     if (admissionTimers.has(key)) return;
     const timer = setTimeout(() => {
@@ -214,4 +234,10 @@ export async function resumeCycloneDispatches(dataDir: string): Promise<void> {
 
 export async function drainCycloneDispatches(): Promise<void> {
   while (activeTasks.size > 0) await Promise.all([...activeTasks]);
+}
+
+export async function shutdownCycloneDispatches(dataDir: string): Promise<void> {
+  shutdownController(dataDir).abort();
+  clearDispatchAdmissionTimers(dataDir);
+  await drainCycloneDispatches();
 }

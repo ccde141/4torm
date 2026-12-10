@@ -63,6 +63,7 @@ export function createConnectionAccess(options: {
   internalToken: string;
   desktopBrowser?: boolean;
   now?: () => number;
+  enabledFeatures?: () => readonly string[];
 }) {
   const { configuration, internalToken } = options;
   const now = options.now ?? Date.now;
@@ -81,7 +82,8 @@ export function createConnectionAccess(options: {
     return constantEqual(signature, sign(`${expires}.${nonce}`, secret));
   }
 
-  const identity: HumanIdentityPort = { resolve: request => authenticated(request) ? principal : null };
+  const identity: HumanIdentityPort = { resolve: request => authenticated(request)
+    ? { ...principal, enabledFeatures: options.enabledFeatures?.() ?? principal.enabledFeatures } : null };
 
   function handshake(request: FastifyRequest): ConnectionHandshake {
     const signedIn = authenticated(request);

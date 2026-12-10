@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
@@ -88,17 +89,14 @@ export function useSmartChatScroll(opts: {
     scrollRef, followRef, lastScrollTopRef, setShowJumpButton, enabled, scopeKey,
   });
 
-  useEffect(() => {
-    if (enabled && followRef.current) scrollToBottom('auto');
-  }, [content, enabled, liveContent, scrollToBottom]);
+  // Position the transcript before visible rows are measured for their entrance.
+  useLayoutEffect(() => {
+    if (enabled) followRef.current = true;
+  }, [enabled, scopeKey]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    followRef.current = true;
-    setShowJumpButton(false);
-    const timer = window.setTimeout(() => scrollToBottom('auto'), 0);
-    return () => window.clearTimeout(timer);
-  }, [enabled, scopeKey, scrollToBottom]);
+  useLayoutEffect(() => {
+    if (enabled && followRef.current) scrollToBottom('auto');
+  }, [content, enabled, liveContent, scopeKey, scrollToBottom]);
 
   return { scrollRef, showJumpButton, scrollToBottom };
 }

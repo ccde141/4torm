@@ -1,0 +1,16 @@
+.tw-route { --tw-route-width: 3.4px; }
+.tw-route[data-note] { --tw-route-width: 2.6px; }
+.tw-route__outline, .tw-route__tint {
+  fill: none;
+  pointer-events: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tw-route__outline {
+  stroke: rgb(8 17 25 / .65);
+  stroke-width: calc(var(--tw-route-width) + 2px);
+}
+.tw-route__tint { stroke-width: var(--tw-route-width); }
+.tw-route .react-flow__edge-path { stroke-linecap: round; stroke-linejoin: round; }
+.tw-route--traced, .tw-route[data-selected] { --tw-route-width: 4.2px; }
+.tw-route[data-selected] .tw-route__outline { stroke: var(--tw-graph-selected); }

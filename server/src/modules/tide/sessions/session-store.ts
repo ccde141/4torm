@@ -50,13 +50,12 @@ export async function deleteTideSession(
   await migrateOldTideSessions(dataDir, agentId, taskId, taskName);
   const dir = tideTaskSessionDir(dataDir, agentId, taskId, taskName);
   const deleted = await removeSessionPath(path.join(dir, `${sessionId}.json`));
-  if (!deleted) return false;
   const file = path.join(dir, '_index.json');
   const index = await readSessionJson<string[]>(file, '潮汐会话索引');
-  if (Array.isArray(index)) {
+  if (Array.isArray(index) && index.includes(sessionId)) {
     await atomicWriteFile(file, JSON.stringify(index.filter(id => id !== sessionId), null, 2));
   }
-  return true;
+  return deleted;
 }
 
 export async function deleteTaskSessionDir(

@@ -57,7 +57,7 @@ export default function CreateWorkshopPanel({ agents, onCreated, onCancel }: {
       <div className="cyclone-create__section-heading"><h3>{t('cyclone.workshop.roles')}</h3>
         <span>{t('cyclone.workshop.rolesOptional')}</span></div>
       <div className="cyclone-create__roles">
-        <section className="cyclone-create__role" data-selected={!!supervisorAgentId}
+        <section className="cyclone-create__role glass-panel-backing" data-selected={!!supervisorAgentId}
           aria-labelledby={`${id}-supervisor-title`}>
           <div className="cyclone-create__role-heading"><span className="cyclone-create__role-icon"><ConsoleIcon name="collaboration" /></span>
             <h3 id={`${id}-supervisor-title`}>{t('cyclone.workshop.supervisorTitle')}</h3>
@@ -77,7 +77,7 @@ export default function CreateWorkshopPanel({ agents, onCreated, onCancel }: {
           </details>}
         </section>
 
-        <section className="cyclone-create__role" data-selected={!!chairAgentId}
+        <section className="cyclone-create__role glass-panel-backing" data-selected={!!chairAgentId}
           aria-labelledby={`${id}-chair-title`}>
           <div className="cyclone-create__role-heading"><span className="cyclone-create__role-icon"><ConsoleIcon name="chat" /></span>
             <h3 id={`${id}-chair-title`}>{t('cyclone.workshop.chairTitle')}</h3>

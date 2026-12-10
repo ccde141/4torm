@@ -34,7 +34,8 @@ export const histRowStyle: CSSProperties = {
   display: 'flex', alignItems: 'flex-start', gap: 'var(--space-3)', flexShrink: 0,
   padding: 'var(--space-2) var(--space-3)', border: '1px solid var(--glass-border)',
   borderRadius: 'var(--radius-sm)', background: 'var(--glass-bg)',
-  backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+  backdropFilter: 'var(--glass-inset-filter)',
+  WebkitBackdropFilter: 'var(--glass-inset-filter)',
 };
 export const histDescStyle: CSSProperties = {
   fontSize: 'var(--font-sm)', color: 'var(--color-text-primary)', textShadow: 'var(--text-halo)',

@@ -7,7 +7,7 @@ export function registerConversationTeam(app: FastifyInstance, router: Collabora
   app.get('/team/context', async (request, reply) => {
     const { agentId, sessionId, memberId } = request.query as Record<string, unknown>;
     if (![agentId, sessionId, memberId].every(value => typeof value === 'string'
-      && /^[a-zA-Z0-9_-]{1,160}$/.test(value))) return reply.code(400).send({ error: 'TEAM_INVALID_OWNER' });
+      && /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$/.test(value))) return reply.code(400).send({ error: 'TEAM_INVALID_OWNER' });
     return router.invoke({ feature: 'monsoon', method: 'readMemberContext',
       input: { agentId, sessionId, memberId } }, humanContext(request));
   });

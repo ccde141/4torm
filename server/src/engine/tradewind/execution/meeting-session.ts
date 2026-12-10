@@ -1,13 +1,10 @@
 /**
- * 信风 Meeting Session（纯内存态，从对流 session.ts 复制解耦）
+ * 信风 Meeting Session —— 工作流会议节点的内存态会话存储
  *
- * 与对流的差异：
+ * 特性：
  * - 无文件持久化（生命周期绑定 execution，结束后由 archive 归档）
- * - 无 index / list / delete / rename
- * - 无并发锁（orchestrator 层保证单线程访问）
- * - workspace 指向 runDir 下的 meeting workspace
- *
- * 信风独立副本，可自主演进。
+ * - 由 orchestrator 层保证单线程访问
+ * - workspace 与当前工作流的其他节点共享
  */
 
 import type { ContextMessage } from '../../shared/types';
@@ -16,10 +13,16 @@ import type { CompactionProgress } from '../../shared/compaction/index.js';
 
 // ── 数据结构 ──────────────────────────────────────────────────
 
+export interface MeetingMessageActor {
+  type: 'human' | 'agent' | 'system';
+  id: string;
+}
+
 export interface MeetingMessage {
   compactionId?: string;
   compactions?: MeetingTurnCompaction[];
   speaker: string;
+  actor?: MeetingMessageActor;
   content: string;
   /** Effective continuation after in-turn compaction, separate from the complete display trace. */
   modelContent?: string;
@@ -57,12 +60,15 @@ export interface MeetingParticipant {
 export interface MeetingSessionData {
   executionId?: string;
   workflowId?: string;
+  readonly workspace?: string;
   /** 会议节点 ID */
   nodeId: string;
   /** 会议节点 label（显示名，用于 prompt） */
   meetingLabel: string;
   /** 会长 Agent 实体 ID */
   chairAgentId: string;
+  /** Only present when the chair's Agent resolves to one workflow node. */
+  chairNodeId?: string;
   /** 参与者列表（节点维度，用 label 区分身份） */
   participants: MeetingParticipant[];
   /** 话题（从上游信封内容提取） */
@@ -103,9 +109,11 @@ export interface MeetingSessionData {
 export interface CreateMeetingOpts {
   executionId?: string;
   workflowId?: string;
+  workspace?: string;
   nodeId: string;
   meetingLabel: string;
   chairAgentId: string;
+  chairNodeId?: string;
   participants: MeetingParticipant[];
   topic: string;
   usageFile?: string;
@@ -115,9 +123,11 @@ export function createMeetingSession(opts: CreateMeetingOpts): MeetingSessionDat
   return {
     executionId: opts.executionId,
     workflowId: opts.workflowId,
+    workspace: opts.workspace,
     nodeId: opts.nodeId,
     meetingLabel: opts.meetingLabel,
     chairAgentId: opts.chairAgentId,
+    chairNodeId: opts.chairNodeId,
     participants: opts.participants,
     topic: opts.topic,
     publicMessages: [],

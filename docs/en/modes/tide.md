@@ -15,17 +15,17 @@ Each run uses that Agent's current model, tools, skills, and execution permissio
 
 Once the task is paused and its current run has ended, open **Edit task** in its details to change the name, instructions, schedule, and run count. For a dedicated conversation, you can also change the retained rounds. Save and enable the task again to continue with the updated schedule.
 
+![Tide task overview and schedule](/images/tide/task.webp)
+
 To end a run already in progress, ask Monsoon to abort that specific Tide run and check its final state. Aborting leaves the schedule enabled, does not save an unfinished reply as a completed conversation, and does not undo file operations already performed. Once result saving begins, the run no longer accepts an abort request. To stop all work, pause the schedule first, then abort the current run. An intentional abort is recorded as **Aborted** and does not count toward consecutive failures.
 
 You can also ask Monsoon to change an existing task's assigned Agent. Reassignment is unavailable while the task is executing or its conversation is compacting. A dedicated conversation starts with fresh context, while the original Agent's conversations, files, and run history remain available. A task targeting a Monsoon conversation must explicitly select a target conversation owned by the new Agent.
 
-![Daily task schedule, instructions, and push target, shown in Chinese](/images/tide/task-schedule.png)
-
-*Chinese UI example: a daily 08:00 project brief in its own Tide conversation.*
-
 ## Choose Where Results Go
 
 A **Dedicated Tide conversation** suits recurring checks or research. The task has its own conversation and may continue from earlier runs. Set the number of retained rounds to limit how much history is sent to the model. With `1`, each run is independent and archived afterward, leaving the active conversation empty. With a larger even number, the older half is archived when that many rounds have accumulated, and recent rounds remain available. Each result remains available in the task's run history.
+
+![Dedicated Tide conversation record](/images/tide/session.webp)
 
 The same pooled Agent can work in Monsoon, Cyclone, Tradewind, and other areas concurrently. Its activity elsewhere does not block an independent Tide task. Different independent Tide tasks keep separate conversations and run records; one task does not start an overlapping round before its previous round ends.
 
@@ -36,10 +36,6 @@ These tasks still share the pooled Agent's configuration, memory, workspace, and
 **Retained rounds** controls whole-round archiving after task executions. **Compact conversation** summarizes older context while retaining recent original content. When viewing an independent Tide conversation, select **Compact conversation** to begin. See [Conversation compaction](../guide/agents#conversation-compaction) for the retention rules.
 
 The page shows execution or compaction status; you can stop compaction before it is committed, and a failed or stopped request continues to use the saved content. After compaction completes, click the **History summary** divider to expand its summary; subsequent messages remain visible normally. Content appended to Monsoon is summarized in the corresponding Monsoon conversation.
-
-![Tide conversation with a history summary divider, tool records, and a later reply, shown in Chinese](/images/tide/task-conversation.png)
-
-*Chinese UI example: the summary is collapsed while the current task, tools, and reply remain available.*
 
 ## Let an Agent Manage Scheduled Tasks
 
@@ -71,10 +67,8 @@ Task cards show the schedule or execution status, remaining runs, and previous a
 
 Each run record shows its result, time, duration, and turn count. Click **Expand full result** for a long reply and expand tool calls to inspect arguments and results. A conversation link is available when its conversation can be viewed. Independent tasks with one retained round archive every run; use run history to review their results. Failures retain their reasons. After three consecutive failures, the task pauses automatically and can be enabled again after you fix the cause.
 
+![Tide run history with expanded tool calls](/images/tide/history.webp)
+
 New run records save the Agent and archive state at execution time. Conversation links use that record rather than the task's later push mode or retention settings. Older records without this information keep a lookup link; if the original Agent was not recorded, the lookup uses the task's current Agent.
-
-![Tide task overview, input usage, and expandable run history, shown in Chinese](/images/tide/task-overview.png)
-
-*Chinese UI example: the daily brief's schedule, result, and tool-call section.*
 
 Tide does not run while the 4torm backend is closed. Closing only the client of an independent backend does not stop scheduling. After a restart, daily schedules move to a future time. Interval tasks keep their saved schedule and run once if overdue, without replaying every missed interval.

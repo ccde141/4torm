@@ -1,15 +1,17 @@
+import { readImageInputEvidence, type ImageInputEvidence } from '../../server/src/shared/model-image-input.js';
+
 export type ModelCapability = 'tools' | 'vision';
 export type CapabilityStatus = 'supported' | 'unsupported';
 
-export interface CapabilityProbe {
-  status: CapabilityStatus;
+export interface CapabilityProbe<Status = CapabilityStatus> {
+  status: Status;
   checkedAt: string;
   method?: string;
 }
 
 export interface ModelCapabilities {
   tools?: CapabilityProbe;
-  vision?: CapabilityProbe;
+  vision?: CapabilityProbe<ImageInputEvidence | 'supported'>;
 }
 
 export type ModelCapabilityMap = Record<string, ModelCapabilities>;
@@ -34,13 +36,17 @@ export function readModelCapability(
   provider: CapabilitySource,
   model: string,
   capability: ModelCapability,
-): CapabilityProbe | undefined {
-  const current = provider.modelCapabilities?.[model]?.[capability];
+): CapabilityProbe<CapabilityStatus | ImageInputEvidence> | undefined {
+  const entry = provider.modelCapabilities?.[model];
+  if (capability === 'vision') {
+    const status = readImageInputEvidence(entry?.vision);
+    return entry?.vision && status ? { ...entry.vision, status } : undefined;
+  }
+  const current = entry?.tools;
   if (current) {
-    if (capability === 'tools' && current.status === 'unsupported' && !current.method) return undefined;
+    if (current.status === 'unsupported' && !current.method) return undefined;
     return current;
   }
-  if (capability !== 'tools') return undefined;
   const legacy = provider.nativeProbe?.[model];
   return legacy?.native ? {
     status: 'supported',
@@ -48,11 +54,11 @@ export function readModelCapability(
   } : undefined;
 }
 
-export function writeModelCapability(
+export function writeModelCapability<Capability extends ModelCapability>(
   source: ModelCapabilityMap | undefined,
   model: string,
-  capability: ModelCapability,
-  probe: CapabilityProbe,
+  capability: Capability,
+  probe: NonNullable<ModelCapabilities[Capability]>,
 ): ModelCapabilityMap {
   return {
     ...source,

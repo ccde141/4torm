@@ -4,7 +4,7 @@ import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { ResolvedOutputBudget } from '../../../engine/collaboration/contracts.js';
 import type { WorkflowGraph } from '../../../engine/tradewind/foundation/types/index.js';
 import { agentRegistryFile } from '../../../services/data-paths.js';
-import type { TradewindDesignPort } from '../application/design-port.js';
+import type { CreatedWorkflow, TradewindDesignPort } from '../application/design-port.js';
 import type { TradewindWorkflowStore } from '../application/workflow-store.js';
 import type { TradewindWorkflowWrites } from '../application/workflow-writes.js';
 import {
@@ -41,12 +41,12 @@ export function createTradewindDesignPort(
 
 async function createWorkflow(
   dataDir: string, writes: TradewindWorkflowWrites, input: WorkflowSpec,
-): Promise<string> {
+): Promise<CreatedWorkflow> {
   const spec = await validatedSpec(dataDir, input);
   const workflowId = `wf-${randomUUID()}`;
   const graph = buildWorkflowGraph(spec);
-  await writes.save({ workflowId, name: spec.name, graph, expectedRevision: null });
-  return `工作流「${spec.name}」已创建，ID: ${workflowId}，共 ${graph.nodes.length} 个节点。`;
+  const { revision } = await writes.save({ workflowId, name: spec.name, graph, expectedRevision: null });
+  return { workflowId, revision, message: `工作流「${spec.name}」已创建，ID: ${workflowId}，共 ${graph.nodes.length} 个节点。` };
 }
 
 async function updateWorkflow(

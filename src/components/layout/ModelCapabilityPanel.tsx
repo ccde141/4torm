@@ -27,10 +27,12 @@ function CapabilityCell({ provider, model, capability, probing, message, onProbe
 }) {
   const { t } = useLocale();
   const result = readModelCapability(provider, model, capability);
-  const status = probing ? t('model.capability.analyzing') : result?.status === 'supported'
-    ? t('model.capability.supported') : result?.status === 'unsupported' ? t('model.capability.unsupported') : t('model.capability.unknown');
+  const accepted = result?.status === 'accepted' || result?.status === 'supported';
+  const status = probing ? t('model.capability.analyzing') : !result ? t('model.capability.unknown')
+    : accepted ? t(capability === 'vision' ? 'model.capability.visionAccepted' : 'model.capability.supported')
+    : t(capability === 'vision' ? 'model.capability.visionRejected' : 'model.capability.unsupported');
   const color = probing || !result ? 'var(--color-text-tertiary)'
-    : result.status === 'supported' ? '#34d399' : '#f87171';
+    : accepted ? '#34d399' : '#f87171';
 
   return (
     <div style={{ minWidth: '112px' }}>
@@ -90,6 +92,7 @@ export function ModelCapabilityPanel({ provider, removing, probing, messages, on
               onProbe={() => onProbe(model, 'vision')}
             />
             <div style={{ gridColumn: '1 / -1' }}>
+              <ModelRuntimeSummary provider={provider} model={model} />
               <ModelResponseWaitField key={`${provider.id}:${model}:${provider.modelResponseWaitMinutes?.[model] ?? 30}`}
                 provider={provider} model={model} onRefresh={onRefresh} />
             </div>
@@ -97,6 +100,48 @@ export function ModelCapabilityPanel({ provider, removing, probing, messages, on
         ))}
       </div>
     </section>
+  );
+}
+
+function ModelRuntimeSummary({ provider, model }: { provider: ProviderEntry; model: string }) {
+  const { t } = useLocale();
+  const runtimes = provider.modelRuntime;
+  const runtime = runtimes && Object.hasOwn(runtimes, model) ? runtimes[model] : undefined;
+  if (!runtime) return <p className="provider-runtime-unavailable">{t('model.runtime.unavailable')}</p>;
+
+  const reasoning = runtime.reasoningHistory;
+  const reasoningValue = reasoning === 'anthropic_thinking' ? t('model.runtime.thinkingBlocks')
+    : reasoning === 'observed' ? t('model.runtime.observedReasoning')
+    : reasoning === 'omit' ? t('model.runtime.omitted')
+    : reasoning === 'invalid' ? t('model.runtime.invalid') : <code>{reasoning}</code>;
+
+  return (
+    <details className="provider-runtime-details">
+      <summary>
+        {t('model.runtime.details')}
+        {reasoning === 'invalid' && <span className="provider-runtime-error">{t('model.runtime.invalid')}</span>}
+      </summary>
+      <dl className="provider-runtime-summary" aria-label={t('model.runtime.summary')}>
+        <div>
+          <dt>{t('model.runtime.transport')}</dt>
+          <dd>
+            {runtime.protocol === 'anthropic-messages' ? 'Anthropic Messages' : 'OpenAI Chat Completions'}
+            {runtime.configuredTransport && <small>{t('model.runtime.transportFallback', { transport: runtime.configuredTransport })}</small>}
+          </dd>
+        </div>
+        <div>
+          <dt>{t('model.runtime.tools')}</dt>
+          <dd>
+            {t(runtime.toolFormat === 'native' ? 'model.runtime.nativeTools' : 'model.runtime.textTools')}
+            <small>{t(runtime.toolEvidence === 'unverified' ? 'model.runtime.unverified' : 'model.runtime.confirmed')}</small>
+          </dd>
+        </div>
+        <div>
+          <dt>{t('model.runtime.reasoning')}</dt>
+          <dd>{reasoningValue}</dd>
+        </div>
+      </dl>
+    </details>
   );
 }
 

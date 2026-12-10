@@ -1,6 +1,9 @@
+import { isAgentPromptProfile, type AgentPromptProfile } from '../../../shared/agent-prompt-profile.js';
+
 export interface AgentConfigRecord {
   masterPrompt?: string;
   rolePrompt?: string;
+  promptProfile?: AgentPromptProfile;
   compactionPrompt?: string;
   temperature?: number;
   tools?: string[];
@@ -88,6 +91,10 @@ function parseConfig(value: unknown): AgentConfigRecord {
   const config: AgentConfigRecord = {};
   for (const field of ['masterPrompt', 'rolePrompt', 'compactionPrompt', 'workspace'] as const) {
     if (input[field] !== undefined) config[field] = text(input[field], field, 200_000, true);
+  }
+  if (input.promptProfile !== undefined) {
+    if (!isAgentPromptProfile(input.promptProfile)) throw new AgentValidationError('promptProfile 无效');
+    config.promptProfile = input.promptProfile;
   }
   if (input.temperature !== undefined) {
     const temperature = Number(input.temperature);

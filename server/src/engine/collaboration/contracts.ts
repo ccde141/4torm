@@ -20,7 +20,12 @@ export const COLLABORATION_PERMISSIONS = [
 
 export const COLLABORATION_STATUSES = PROBE_STATUSES;
 
-export type CollaborationFeature = typeof COLLABORATION_FEATURES[number];
+/** Built-in areas are the default registration set. Additional IDs are validated at registration. */
+export type CollaborationFeature = string;
+
+export function isCollaborationFeatureId(value: unknown): value is CollaborationFeature {
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(value);
+}
 export type CollaborationPermission = typeof COLLABORATION_PERMISSIONS[number];
 export type CollaborationStatus = typeof COLLABORATION_STATUSES[number];
 export type ObservationView = 'summary' | 'detail' | 'events';
@@ -38,6 +43,8 @@ export interface CollaborationContext {
   audience: ModuleAudience;
   enabledFeatures: ReadonlySet<CollaborationFeature>;
   permissions: ReadonlySet<CollaborationPermission>;
+  /** Explicit administrative authority of the current, resource-bound delegation. */
+  delegationAdminister?: boolean;
   requestId: string;
   signal?: AbortSignal;
 }
@@ -136,6 +143,7 @@ export interface AgentToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
   frameworkCapability?: FrameworkCapabilityDescriptor;
+  managedBy?: 'delegation';
 }
 
 export interface AgentToolBinding {
@@ -211,6 +219,20 @@ export interface FeatureModule {
   observation?: FeatureObservationHandler;
   operations?: FeatureOperationHandler;
   records?: FeatureRecordHandler;
+  artifact?: FeatureArtifactPort;
+}
+
+export interface FeatureArtifactPort {
+  readonly readAction: string;
+  read(resourceId: string, revision: string, context: CollaborationContext): Promise<FeatureArtifactSnapshot>;
+}
+
+export interface FeatureArtifactSnapshot {
+  readonly artifactId: string;
+  readonly revision: string;
+  readonly schemaVersion: number;
+  readonly type: string;
+  readonly data: Record<string, unknown>;
 }
 
 export interface FeatureObservationHandler {
@@ -223,8 +245,17 @@ export interface OperationIdentity {
 }
 
 export interface FeatureOperationHandler {
-  inspect(identity: OperationIdentity): Promise<ProbeItem | null>;
+  /** Caller-facing reads carry identity and audience. Internal receipt verification omits them. */
+  inspect(identity: OperationIdentity, signal?: AbortSignal,
+    context?: Pick<CollaborationContext, 'actor' | 'audience'>): Promise<ProbeItem | null>;
   subscribe?(identity: OperationIdentity, listener: () => void): () => void;
+  /** Provides audience-safe JSON for the exact verified fact being recorded. */
+  receiptExtension?(fact: ProbeItem, context: CollaborationContext): Promise<OperationReceiptExtension | undefined>;
+}
+
+export interface OperationReceiptExtension {
+  readonly schemaVersion: number;
+  readonly data: Record<string, unknown>;
 }
 
 export interface OperationRecordSummary extends OperationIdentity {

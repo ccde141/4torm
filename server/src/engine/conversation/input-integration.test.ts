@@ -82,5 +82,12 @@ test('text SessionRunner publishes generated context for exact session persisten
   const answer = events.find(event => event.type === 'answer');
   assert.ok(answer?.type === 'answer');
   assert.equal(answer.native, false);
-  assert.deepEqual(answer.nativeContext, [{ role: 'assistant', content: 'A completed answer.' }]);
+  assert.equal(answer.nativeContext?.length, 1);
+  const [reply] = answer.nativeContext!;
+  assert.equal(reply.role, 'assistant');
+  assert.equal(reply.content, 'A completed answer.');
+  assert.equal(reply.modelHistoryState?.providerId, 'test');
+  assert.equal(reply.modelHistoryState?.model, 'model');
+  assert.ok(reply.modelHistoryState?.revision);
+  assert.ok(reply.modelHistoryState?.chainId);
 });

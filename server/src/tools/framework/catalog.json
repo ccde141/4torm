@@ -1,15 +1,19 @@
 [
   {
     "name": "read_image",
-    "description": "查看工作区或权限允许路径中的图片。支持 PNG、JPEG、GIF、WebP，单张不超过 8 MiB。返回图片内容供具备视觉能力的模型理解，不把图片编码作为文本输出。",
+    "description": "查看工作区或权限允许路径中的图片。读单张用 filePath，并排比较、逐张打标时用 filePaths，按给定顺序返回 1–4 张图。支持 PNG、JPEG、GIF、WebP，单张不超过 8 MiB，同批合计不超过 12 MiB。以图片实际随模型请求交付为准。",
     "category": "io",
     "dangerous": false,
     "executorType": "builtin",
     "executorFile": "read_image",
     "parameters": {
       "type": "object",
-      "properties": { "filePath": { "type": "string", "description": "图片文件路径，相对路径基于当前工作区。" } },
-      "required": ["filePath"]
+      "properties": {
+        "filePath": { "type": "string", "description": "单张图片路径。相对路径基于当前工作区。与 filePaths 二选一。" },
+        "filePaths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 4,
+          "description": "按比较或打标顺序列出 1–4 个图片路径。相对路径基于当前工作区。与 filePath 二选一。" }
+      },
+      "oneOf": [{ "required": ["filePath"] }, { "required": ["filePaths"] }]
     }
   },
 
@@ -120,7 +124,7 @@
   },
   {
     "name": "run_command",
-    "description": "在工作区终端执行命令。Windows 使用 cmd.exe；分隔命令请使用 &、&& 或 ||，`;` 不会分隔命令。复杂 JSON 或多行逻辑建议先写入脚本文件再执行。",
+    "description": "在工作区终端执行命令。Windows 使用 cmd.exe，命令分隔符为 &、&& 或 ||，`;` 按普通字符处理。复杂 JSON 或多行逻辑建议先写入脚本文件再执行。临时本地预览服务只监听 127.0.0.1，timeout 要覆盖启动和验证所需的时间。",
     "category": "system",
     "dangerous": true,
     "executorType": "builtin",
@@ -135,7 +139,7 @@
         },
         "timeout": {
           "type": "integer",
-          "description": "（可选）超时毫秒数，默认 120000（2 分钟），上限 600000。install/build/test 等耗时命令可调大。"
+          "description": "（可选）进程总运行时限，单位毫秒，默认 120000（2 分钟），范围 1000–600000。转入后台后仍继续计时，到期自动终止进程。"
         }
       },
       "required": [

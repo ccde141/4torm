@@ -6,6 +6,8 @@ import test from 'node:test';
 import { CollaborationRouter } from '../../../engine/collaboration/router.js';
 import { loadRoom, saveRoom } from '../../../engine/cyclone/room-store.js';
 import { loadSeat, saveSeat } from '../../../engine/cyclone/seat-store.js';
+import { loadSupervisor, mutateSupervisor } from '../../../engine/cyclone/supervisor-store.js';
+import type { CollaborationPermission } from '../../../engine/collaboration/contracts.js';
 import { createCycloneFeature } from './factory.js';
 
 const context = {
@@ -15,6 +17,92 @@ const context = {
   permissions: new Set(['administer' as const]),
   requestId: 'context-reset-test',
 };
+
+test('统筹压缩等待原文归档和摘要落盘，公聊与会议助理上下文严格隔离', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-cyclone-scope-'));
+  let holdSummary!: () => void;
+  let startedSummary!: () => void;
+  const hold = new Promise<void>(resolve => { holdSummary = resolve; });
+  const started = new Promise<void>(resolve => { startedSummary = resolve; });
+  const feature = createCycloneFeature({ dataDir, summarizer: { summarize: async () => {
+    startedSummary();
+    await hold;
+    return { summary: '已存档的摘要', retainedIndexes: [] };
+  } } });
+  t.after(async () => { holdSummary(); await feature.shutdown(); feature.dispose();
+    await fs.rm(dataDir, { recursive: true, force: true }); });
+  const router = new CollaborationRouter([feature.module]);
+  const workshop = await feature.workshops.create({ title: '隔离测试', chairAgentId: 'chair-a' });
+  const room = await feature.rooms.create({ workshopId: workshop.id, title: '评审会' });
+  const seat = await feature.workshops.addSeat({ workshopId: workshop.id, agentId: 'worker', title: '工位' });
+  await mutateSupervisor(dataDir, workshop.id, state => {
+    state.agentId = 'chair-a';
+    state.messages = [{ role: 'user', content: '主管会话' }];
+  });
+  const before = (await loadRoom(dataDir, workshop.id, room.id))!;
+  before.publicMessages = [{ speaker: '人类', timestamp: 1, content: '公开会话' }];
+  before.chairMessages = [{ role: 'user', content: '私聊会话' }];
+  before.chairActiveContext = [{ role: 'user', content: '私聊上下文' }];
+  before.chairTokenUsage = { promptTokens: 100, completionTokens: 7, totalTokens: 107 };
+  await saveRoom(dataDir, workshop.id, before);
+  const agent = { ...context, audience: 'agent' as const,
+    actor: { type: 'agent' as const, id: 'coordinator:cyclone', actingAs: 'human' as const } };
+  const exec = { ...agent, permissions: new Set<CollaborationPermission>(['intervene']) };
+  const control = (method: string, input: unknown, ctx = agent) => router.invoke({ feature: 'cyclone', method, input }, ctx);
+  const roomInput = { workshopId: workshop.id, roomId: room.id, scope: 'public' };
+  await assert.rejects(control('compactCollaborationRoom', { ...roomInput, scope: 'both' }, exec), /无效/);
+  await assert.rejects(control('resetCollaborationRoom', { ...roomInput, mode: 'clear' }, exec), /没有执行此操作的权限/);
+  type Receipt = { status: string; archiveId: string; remainingCount: number; archivedCount: number; summaryUpdated: boolean };
+  let settled = false;
+  const compaction = control('compactCollaborationRoom', roomInput, exec).finally(() => { settled = true; });
+  try {
+    await started;
+    assert.equal(settled, false);
+    await assert.rejects(control('resetCollaborationRoom', { ...roomInput, mode: 'clear' }), /正在|执行/);
+    assert.equal((await loadRoom(dataDir, workshop.id, room.id))?.publicMessages[0].content, '公开会话');
+  } finally { holdSummary(); }
+  const completed = await compaction as Receipt;
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.archivedCount, 1);
+  assert.equal(completed.remainingCount, 1);
+  assert.equal(completed.summaryUpdated, true);
+  const archive = (archiveId: string) => fs.readFile(path.join(dataDir, 'cyclone', workshop.id, 'bak', archiveId), 'utf8');
+  assert.match(await archive(completed.archiveId), /公开会话/);
+  assert.doesNotMatch(await archive(completed.archiveId), /私聊会话|私聊上下文/);
+  const compacted = (await loadRoom(dataDir, workshop.id, room.id))!;
+  assert.match(compacted.publicMessages[0].content, /已存档/);
+  assert.deepEqual(compacted.chairMessages, before.chairMessages);
+  assert.deepEqual(compacted.chairActiveContext, before.chairActiveContext);
+  assert.deepEqual(compacted.chairTokenUsage, before.chairTokenUsage);
+  const chairCompact = await control('compactCollaborationRoom', { ...roomInput, scope: 'chair' }, exec) as Receipt;
+  assert.equal(chairCompact.summaryUpdated, true);
+  assert.match(await archive(chairCompact.archiveId), /私聊会话|私聊上下文/);
+  assert.doesNotMatch(await archive(chairCompact.archiveId), /公开会话/);
+  const chairReset = await control('resetCollaborationRoom', { ...roomInput, scope: 'chair', mode: 'clear' }) as Receipt;
+  assert.equal(chairReset.remainingCount, 0);
+  assert.match(await archive(chairReset.archiveId), /已存档的摘要/);
+  assert.doesNotMatch(await archive(chairReset.archiveId), /公开会话/);
+  assert.deepEqual((await loadRoom(dataDir, workshop.id, room.id))?.publicMessages, compacted.publicMessages);
+  const chief = await control('compactCollaborationSupervisor', { workshopId: workshop.id }, exec) as Receipt;
+  assert.equal(chief.archivedCount, 1);
+  assert.match((await loadSupervisor(dataDir, workshop.id)).messages[0].content, /已存档/);
+  const supervisorReset = await control('resetCollaborationSupervisor', { workshopId: workshop.id, mode: 'clear' }) as Receipt;
+  assert.equal(supervisorReset.remainingCount, 0);
+  const pending = (await loadSeat(dataDir, workshop.id, seat.id))!;
+  pending.messages = [{ role: 'user', content: '工位会话' }];
+  await saveSeat(dataDir, workshop.id, pending);
+  const seatCompact = await control('compactCollaborationSeat', { workshopId: workshop.id, seatId: seat.id }, exec) as Receipt;
+  assert.equal(seatCompact.archivedCount, 1);
+  assert.match(await archive(seatCompact.archiveId), /工位会话/);
+  const pendingSeat = (await loadSeat(dataDir, workshop.id, seat.id))!;
+  pendingSeat.pending = { native: false, question: '是否清空？' };
+  await saveSeat(dataDir, workshop.id, pendingSeat);
+  const seatResetInput = { workshopId: workshop.id, seatId: seat.id, mode: 'clear' };
+  await assert.rejects(control('resetCollaborationSeat', seatResetInput), /挂起/);
+  const seatReset = await control('resetCollaborationSeat', { ...seatResetInput, forcePending: true }) as Receipt;
+  assert.match(await archive(seatReset.archiveId), /是否清空/);
+  assert.equal((await loadSeat(dataDir, workshop.id, seat.id))?.pending, undefined);
+});
 
 test('中心重置只接收意图并由应用服务生成对应范围摘要', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-cyclone-reset-'));

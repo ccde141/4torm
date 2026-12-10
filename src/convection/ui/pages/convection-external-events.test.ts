@@ -66,6 +66,60 @@ test('后台会议的逐字发言在前端形成流式卡片并由终答收口',
   assert.equal(done[0]?.streaming, false);
 });
 
+test('公聊工具准备、等待和执行事实来自各自的运行事件', () => {
+  const participant = { agentId: 'a', label: 'A' };
+  let messages = applyExternalPublicEvent([], { type: 'agent-start', ...participant });
+  assert.equal(messages[0].streamFeedback?.phase, 'llm-waiting');
+  messages = applyExternalPublicEvent(messages, { type: 'heartbeat', ...participant, phase: 'llm-waiting', elapsed: 8300 });
+  assert.equal(messages[0].streamFeedback?.elapsed, 8300);
+  messages = applyExternalPublicEvent(messages, { type: 'reasoning', ...participant, chunk: '正在核对' });
+  assert.equal(messages[0].streamFeedback?.phase, 'reasoning');
+  messages = applyExternalPublicEvent(messages, { type: 'tool-progress', ...participant, tool: 'read_file', argumentChars: 95, elapsed: 1430 });
+  assert.equal(messages[0].streamFeedback?.argumentChars, 95);
+  assert.equal(messages[0].streamFeedback?.args, undefined);
+  messages = applyExternalPublicEvent(messages, { type: 'tool-call', ...participant, tool: 'read_file', args: { path: 'notes.md' } });
+  messages = applyExternalPublicEvent(messages, { type: 'heartbeat', ...participant, phase: 'tool-exec', elapsed: 5100 });
+  assert.deepEqual(messages[0].streamFeedback?.args, { path: 'notes.md' });
+  assert.equal(messages[0].streamFeedback?.phase, 'tool-exec');
+  messages = applyExternalPublicEvent(messages, { type: 'agent-done', ...participant, content: '完成' });
+  assert.equal(messages[0].streamFeedback, undefined);
+});
+
+test('文案起手种子贯穿一次发言，心跳仍能校准阶段计时', ({ mock }) => {
+  let now = 10_000;
+  mock.method(Date, 'now', () => now);
+  const participant = { agentId: 'a', label: 'A' };
+  const readPhase = (messages: ReturnType<typeof applyExternalPublicEvent>) => messages.at(-1)?.streamFeedback;
+  let messages = applyExternalPublicEvent([], { type: 'agent-start', ...participant });
+  assert.equal(readPhase(messages)?.copySeed, 10_000);
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['llm-waiting'], 1);
+
+  now = 12_500;
+  messages = applyExternalPublicEvent(messages, { type: 'heartbeat', phase: 'llm-waiting', elapsed: 2_000, ...participant });
+  assert.equal(readPhase(messages)?.startedAt, 10_500);
+  assert.equal(readPhase(messages)?.copySeed, 10_000);
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['llm-waiting'], 1);
+
+  now = 13_000;
+  messages = applyExternalPublicEvent(messages, { type: 'token', chunk: '收到', ...participant });
+  assert.equal(readPhase(messages)?.startedAt, 13_000);
+  assert.equal(readPhase(messages)?.copySeed, 10_000);
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['model-output'], 1);
+
+  messages = applyExternalPublicEvent(messages, { type: 'tool-call', tool: 'read_file', ...participant });
+  messages = applyExternalPublicEvent(messages, { type: 'tool-result', tool: 'read_file', ...participant });
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['llm-waiting'], 2);
+  messages = applyExternalPublicEvent(messages, { type: 'token', chunk: '再写一段', ...participant });
+  messages = applyExternalPublicEvent(messages, { type: 'token', chunk: '仍然在写', ...participant });
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['model-output'], 2);
+
+  now = 15_000;
+  messages = applyExternalPublicEvent(messages, { type: 'agent-done', content: '收到', ...participant });
+  messages = applyExternalPublicEvent(messages, { type: 'agent-start', ...participant });
+  assert.equal(readPhase(messages)?.copySeed, 15_000);
+  assert.equal(readPhase(messages)?.copyPhaseVisits?.['llm-waiting'], 1);
+});
+
 test('failed participant keeps received prose and tool evidence with a distinct failure status', () => {
   const messages = [{ agentId: 'agent-a', speaker: '研究员', content: '已经收到的过程', streaming: true,
     toolCalls: [{ tool: 'read', args: {}, result: '证据', status: 'done' as const }] }];
@@ -104,4 +158,15 @@ test('中途订阅时缺失 agent-start 仍能显示后续片段；助理私聊�
   assert.equal(applyExternalChairEvent(chair, {
     type: 'chair-done', content: '先看事实',
   })[0]?.streaming, false);
+});
+
+test('the completion frame settles an already-persisted active seat exactly once', () => {
+  const restored = restoreConvectionPublicDraft([{ agentId: 'a', speaker: 'A', content: 'done',
+    execution: { status: 'running' } }], { speaker: 'A', content: 'done', complete: false });
+  const settled = applyExternalPublicEvent(restored, {
+    type: 'agent-done', agentId: 'a', label: 'A', content: 'done', rawContent: 'done',
+  });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].execution, undefined);
+  assert.equal(settled[0].streaming, false);
 });

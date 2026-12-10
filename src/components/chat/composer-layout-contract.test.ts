@@ -24,7 +24,7 @@ test('taskboard keeps its collapse control reachable at narrow drawer widths', (
   assert.match(cycloneSeat, /<TaskBoardDrawer/);
 });
 
-test('execution observations open in a responsive overlay while the taskboard stays visible', () => {
+test('execution observations use a centered Monsoon panel and retain the Cyclone drawer reservation', () => {
   const drawer = read('src/components/chat/TaskBoardDrawer.tsx');
   const overlay = read('src/components/chat/ExecutionSurfaceOverlay.tsx');
 
@@ -36,21 +36,23 @@ test('execution observations open in a responsive overlay while the taskboard st
   assert.match(drawer, /closingObservation/);
   assert.match(drawer, /getExecutionSurfaceCapability/);
   assert.doesNotMatch(drawer, /useState[^\n]*browser/i);
-  assert.match(drawer, /reservedRight={RAIL_W}/);
+  assert.match(drawer, /reservedRight={expanded \? width : RAIL_W}/);
   assert.match(overlay, /ExecutionSurfaceViewport/);
   assert.match(overlay, /getExecutionSurfaceCapability/);
   assert.doesNotMatch(overlay, /fetch\([^\n]*browser/i);
   assert.match(overlay, /onTerminate/);
   assert.match(overlay, /onCloseTab/);
-  assert.match(overlay, /onClick=\{\(\) => onCloseTab\(item\.id\)\}/);
+  assert.match(overlay, /dismiss\(\(\) => onCloseTab\(item\.id\)\) : onCloseTab\(item\.id\)/);
   assert.match(overlay, /onClick=\{\(\) => onTerminate\(selected\.id\)\}/);
   assert.match(overlay, /closingId/);
-  assert.match(overlay, /suspendNativeSurface=\{closingId === selected\.id\}/);
+  assert.match(overlay, /suspendNativeSurface=\{leaving \|\| closingId === selected\.id\}/);
   assert.match(drawer, /setClosingObservation\(id\)[\s\S]*await confirm/);
   assert.match(read('src/components/chat/NativeObservationView.tsx'), /!suspended && desktopSurface/);
   assert.match(overlay, /background: 'rgba\(220, 38, 38, 0\.16\)'/);
   assert.match(overlay, /role="dialog"/);
-  assert.match(overlay, /reservedRight/);
+  assert.match(overlay, /isMonsoon \? undefined : \{ \.\.\.backdropStyle, right: reservedRight \}/);
+  assert.match(overlay, /<SecondaryPanelHeader/);
+  assert.match(read('src/components/chat/monsoon-taskboard.css'), /\.execution-surface-backdrop\.monsoon-execution-backdrop\s*\{[^}]*inset: 0;[^}]*place-items: center/);
   assert.match(overlay, /width: 'min\(70vw, 1180px\)'/);
 });
 
@@ -88,10 +90,10 @@ test('execution surface controls use locale labels and shared button styling', (
 
   for (const source of [overlay, native, visual, terminal, drawer]) assert.match(source, /useLocale/);
   assert.match(overlay, /chat\.execution\.window/);
-  assert.match(overlay, /className="execution-surface-action/);
+  assert.match(overlay, /execution-surface-action execution-surface-action--danger/);
   assert.match(native, /chat\.execution\.agentControl/);
   assert.match(native, /chat\.execution\.giveHumanControl/);
-  assert.match(visual, /className="execution-surface-action"/);
+  assert.match(visual, /execution-surface-action work-control/);
   assert.match(drawer, /chat\.taskboard\.executionView/);
   assert.match(drawer, /execution-surface-shortcut__icon/);
   assert.match(drawer, /execution-surface-shortcut__status/);
@@ -114,18 +116,24 @@ test('visual execution views share owner-safe polling and control semantics', ()
   assert.match(hook, /refreshActiveObservation/);
 });
 
-test('conversation and cyclone composers reset height after a programmatic clear', () => {
+test('conversation and cyclone composers resize from the displayed value, including a staged command', () => {
+  const monsoon = read('src/components/chat/MonsoonConversation.tsx');
+  assert.match(monsoon, /const value = compactSelected \? '\/compact' : props\.input/);
+  assert.match(monsoon, /useLayoutEffect\(\(\) => \{[\s\S]*?field\.scrollHeight[\s\S]*?\}, \[value, inputRef\]\)/);
+  assert.match(monsoon, /className="chat__attach-btn[^"]*"[^\n]*\n\s*disabled=\{compactSelected \|\|/);
   for (const file of [
-    'src/components/chat/useMonsoonImages.ts',
+    'src/components/chat/MonsoonConversation.tsx',
     'src/cyclone/ui/pages/SeatChat.tsx',
-    'src/cyclone/ui/pages/RoomComposer.tsx',
+    'src/cyclone/ui/pages/CycloneComposerFields.tsx',
   ]) {
     assert.match(read(file), /style\.removeProperty\('height'\)/, file);
   }
+  assert.match(read('src/cyclone/ui/pages/RoomComposer.tsx'), /<CycloneComposerFields\s+inputRef=\{inputRef\}\s+input=\{input\}/);
 });
 
-test('both convection composers reset height after sending', () => {
-  const page = read('src/convection/ui/pages/ConvectionPage.tsx');
-  assert.match(page, /inputRef\.current\?\.style\.removeProperty\('height'\)/);
-  assert.match(page, /cInputRef\.current\?\.style\.removeProperty\('height'\)/);
+test('both convection composers resize to the current room draft and reset when it clears', () => {
+  const turns = read('src/convection/ui/pages/useConvectionTurns.ts');
+  assert.match(turns, /resizeComposer\(inputRef\.current, input\)/);
+  assert.match(turns, /resizeComposer\(cInputRef\.current, cInput\)/);
+  assert.match(turns, /input\.style\.removeProperty\('height'\);\s+if \(text\) input\.style\.height/);
 });

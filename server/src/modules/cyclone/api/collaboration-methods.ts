@@ -8,10 +8,14 @@ import type {
   CreateCollaborationGroupInput,
   CycloneCollaborationService,
 } from '../application/collaboration-service.js';
-import type { CycloneCollaborationRoundService } from '../application/collaboration-round.js';
+import type { CycloneCollaborationRoundService, StartCollaborationRoundInput } from '../application/collaboration-round.js';
+import type { StartRoomIntroductionInput } from '../application/room-introduction.js';
+import { parseCycloneIntroductions } from './stream-port.js';
 
 const textSchema = { type: 'string', minLength: 1, maxLength: 2_000 };
 const idSchema = { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$' };
+const introductions = { type: 'array', maxItems: 12, items: { type: 'object', additionalProperties: false,
+  required: ['seatId', 'behavior'], properties: { seatId: idSchema, behavior: { enum: ['summary', 'intro', 'none'] } } } };
 
 export function cycloneCollaborationManifests(includeRound = false): ModuleMethodManifest[] {
   const methods: ModuleMethodManifest[] = [{
@@ -19,16 +23,16 @@ export function cycloneCollaborationManifests(includeRound = false): ModuleMetho
     audiences: ['human', 'agent', 'internal'],
     agentTool: {
       name: 'create_collaboration_group',
-      description: '创建持久工作室、绑定现有 Agent 的工位和共享群聊，不自动启动执行。返回真实工位 ID 后，通过 read_collaboration_structure、update_collaboration_structure 配置协作图中的分组和连线；群聊成员不等于协作组。',
+      description: '只填 title 可创建空工作室。可选 members 绑定已有 Agent 成为工位、可选 room 创建共享群聊；不会自动启动执行。创建后用实际 workshopId 继续编排。',
     },
     inputSchema: {
       type: 'object', additionalProperties: false,
-      required: ['title', 'members', 'room'],
+      required: ['title'],
       properties: {
         title: textSchema, chairAgentId: idSchema, supervisorAgentId: idSchema,
         supervisorRolePrompt: { type: 'string', maxLength: 2_000 },
         members: {
-          type: 'array', minItems: 1, maxItems: 12,
+          type: 'array', maxItems: 12,
           items: {
             type: 'object', additionalProperties: false, required: ['agentId', 'title'],
             properties: {
@@ -66,13 +70,22 @@ export function cycloneCollaborationManifests(includeRound = false): ModuleMetho
     audiences: ['agent', 'internal'],
     agentTool: {
       name: 'start_collaboration_round',
-      description: '在已有气旋协作组房间中启动一轮公共协作，并返回可等待的运行句柄。',
+      description: '在现有气旋群聊启动公共协作，返回运行句柄。可指定现有成员先作近况摘要（summary）、自我介绍（intro）或静默（none）。',
     },
     inputSchema: { type: 'object', additionalProperties: false,
       required: ['workshopId', 'roomId', 'message'], properties: {
         workshopId: idSchema, roomId: idSchema,
         message: { type: 'string', minLength: 1, maxLength: 20_000 },
+        intros: introductions,
       } },
+    output: { mode: 'operation' },
+  }, {
+    id: 'startCollaborationRoomIntroduction', kind: 'command', permission: 'execute',
+    audiences: ['agent', 'internal'],
+    agentTool: { name: 'start_collaboration_room_introduction',
+      description: '在建房或调整成员后，按指定顺序发起现有成员的入会发言。summary 分享工位近况，intro 仅自我介绍，none 静默。返回运行句柄。' },
+    inputSchema: { type: 'object', additionalProperties: false,
+      required: ['workshopId', 'roomId', 'intros'], properties: { workshopId: idSchema, roomId: idSchema, intros: introductions } },
     output: { mode: 'operation' },
   });
   return methods;
@@ -95,17 +108,24 @@ export function cycloneCollaborationHandlers(
     },
     ...(rounds ? { startCollaborationRound: {
       parse: parseRound,
-      invoke: (_context, input) => rounds.start(input as {
-        workshopId: string; roomId: string; message: string;
-      }),
+      invoke: (_context, input) => rounds.start(input as StartCollaborationRoundInput),
+    }, startCollaborationRoomIntroduction: {
+      parse: parseIntroduction,
+      invoke: (_context, input) => rounds.introduce(input as StartRoomIntroductionInput),
     } } : {}),
   };
 }
 
-function parseRound(value: unknown): { workshopId: string; roomId: string; message: string } {
-  const record = exactRecord(value, ['workshopId', 'roomId', 'message']);
+function parseRound(value: unknown): StartCollaborationRoundInput {
+  const record = exactRecord(value, ['workshopId', 'roomId', 'message', 'intros']);
   const message = text(record.message, 20_000);
-  return { workshopId: id(record.workshopId), roomId: id(record.roomId), message };
+  return { workshopId: id(record.workshopId), roomId: id(record.roomId), message,
+    ...(record.intros === undefined ? {} : { intros: parseCycloneIntroductions(record.intros) }) };
+}
+
+function parseIntroduction(value: unknown): StartRoomIntroductionInput {
+  const record = exactRecord(value, ['workshopId', 'roomId', 'intros']);
+  return { workshopId: id(record.workshopId), roomId: id(record.roomId), intros: parseCycloneIntroductions(record.intros) };
 }
 
 function parseWorkshop(value: unknown): { workshopId: string } {
@@ -118,20 +138,21 @@ function parseGroup(value: unknown): CreateCollaborationGroupInput {
   if (record.supervisorRolePrompt !== undefined && record.supervisorAgentId === undefined) throw invalidInput();
   if (record.supervisorRolePrompt !== undefined && (typeof record.supervisorRolePrompt !== 'string'
     || record.supervisorRolePrompt.length > 2_000)) throw invalidInput();
-  if (!Array.isArray(record.members) || record.members.length < 1 || record.members.length > 12) {
+  const members = record.members === undefined ? [] : record.members;
+  if (!Array.isArray(members) || members.length > 12) {
     throw invalidInput();
   }
-  const room = exactRecord(record.room, ['title', 'topic', 'mode']);
+  const room = record.room === undefined ? undefined : exactRecord(record.room, ['title', 'topic', 'mode']);
   return {
     title: text(record.title),
     ...(record.chairAgentId === undefined ? {} : { chairAgentId: id(record.chairAgentId) }),
     ...(record.supervisorAgentId === undefined ? {} : { supervisorAgentId: id(record.supervisorAgentId),
       supervisorRolePrompt: String(record.supervisorRolePrompt ?? '').trim() }),
-    members: record.members.map(member),
-    room: {
+    members: members.map(member),
+    ...(room && { room: {
       title: text(room.title), topic: text(room.topic),
       ...(room.mode === undefined ? {} : { mode: mode(room.mode) }),
-    },
+    } }),
   };
 }
 

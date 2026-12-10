@@ -1,10 +1,12 @@
-import { type BrowserRuntimeInput, browserRuntime } from './browser-runtime.js';
+import { type BrowserRuntime, type BrowserRuntimeInput, browserRuntime } from './browser-runtime.js';
 import { normalizeBrowserEngine } from './browser-engine.js';
 import { loadAgent } from '../engine/shared/agent-loader.js';
+import type { McpToolOutcome } from '../engine/shared/mcp-types.js';
+import { persistToolOutcome } from '../engine/shared/tool-media-store.js';
 import type { ObservationScope } from './execution-observation-contract.js';
 
 type ObservationContext = { scope: ObservationScope; ownerId: string };
-type BrowserRuntimeExecutor = { execute(input: BrowserRuntimeInput): Promise<string> };
+type BrowserRuntimeExecutor = Pick<BrowserRuntime, 'execute' | 'captureScreenshot'>;
 type AgentSkillsLoader = (dataDir: string, agentId: string) => Promise<{ skills: string[] } | null>;
 
 interface BrowserToolInput {
@@ -20,7 +22,7 @@ interface BrowserToolDeps {
   runtime?: BrowserRuntimeExecutor;
 }
 
-export async function executeBrowserTool(input: BrowserToolInput, deps: BrowserToolDeps = {}): Promise<string> {
+export async function executeBrowserTool(input: BrowserToolInput, deps: BrowserToolDeps = {}): Promise<string | McpToolOutcome> {
   if (!input.observation) throw new Error('browser requires an owning conversation or cyclone context');
   const agent = await (deps.loadAgent ?? loadAgent)(input.dataDir, input.agentId);
   if (!agent?.skills.includes('browser')) throw new Error('Browser Skill is not enabled for this agent');
@@ -40,5 +42,11 @@ export async function executeBrowserTool(input: BrowserToolInput, deps: BrowserT
   if (input.args.key !== undefined) action.key = input.args.key;
   if (input.args.revision !== undefined) action.revision = input.args.revision;
   if (input.args.surfaceId !== undefined) action.surfaceId = input.args.surfaceId;
-  return (deps.runtime ?? browserRuntime).execute(action);
+  const runtime = deps.runtime ?? browserRuntime;
+  if (action.action !== 'screenshot') return runtime.execute(action);
+  const { result, frame } = await runtime.captureScreenshot(action);
+  const outcome = await persistToolOutcome(input.dataDir, { result, ok: true,
+    inlineImages: [{ name: 'browser-screenshot.png', mimeType: 'image/png', data: frame.toString('base64') }],
+  }, '浏览器截图');
+  return { ...outcome, ok: !!outcome.toolImages?.length };
 }

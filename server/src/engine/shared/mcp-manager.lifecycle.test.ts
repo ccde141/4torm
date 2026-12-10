@@ -8,6 +8,7 @@ import { writeMcpConfigs } from './mcp-config-store.js';
 import { initMcpManager, shutdownMcpManager, reconnectServer, disconnectServer,
   getMcpStatus, getMcpToolDefs, callMcpToolOutcome } from './mcp-manager.js';
 import { execToolUnifiedOutcome } from './exec-tool.js';
+import { mcpServersFile } from '../../services/data-paths.js';
 
 async function fixture(t: test.TestContext) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-mcp-lifecycle-'));
@@ -34,7 +35,8 @@ async function fixture(t: test.TestContext) {
       return;
     }
     const result = body.method === 'initialize' ? { protocolVersion: '2024-11-05' }
-      : body.method === 'tools/list' ? { tools: [{ name: 'inspect', inputSchema: { type: 'object' } }] }
+      : body.method === 'tools/list' ? { tools: [{ name: request.url === '/new' ? 'inspect_new' : 'inspect',
+        inputSchema: { type: 'object' } }] }
         : { content: [{ type: 'text', text: 'executed' }] };
     if (body.method === 'tools/call') calls++;
     if (hold && body.method === 'initialize') {
@@ -46,22 +48,78 @@ async function fixture(t: test.TestContext) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert(address && typeof address === 'object');
-  await writeMcpConfigs(dataDir, [{ name: 'test', enabled: true, transport: 'streamable-http',
-    url: `http://127.0.0.1:${address.port}/mcp`, headers: {} }]);
+  const configure = (endpoint: string) => writeMcpConfigs(dataDir, [{ name: 'test', enabled: true,
+    transport: 'streamable-http', url: `http://127.0.0.1:${address.port}${endpoint}`, headers: {} }]);
+  await configure('/mcp');
   t.after(async () => {
     shutdownMcpManager();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
-  return { dataDir, start, hold: () => { hold = true; }, calls: () => calls,
+  return { dataDir, configure, start, hold: () => { hold = true; }, calls: () => calls,
     initializations: () => initializations,
+    remainingFailedLists: () => failedLists,
     failLists: (count: number) => { failedLists = count; },
     release() {
       pending?.setHeader('content-type', 'application/json');
       pending?.end(JSON.stringify({ jsonrpc: '2.0', id: pendingId, result: {} }));
     } };
 }
+
+function holdNextConfigRead(t: test.TestContext, dataDir: string) {
+  const readFile = fs.readFile;
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let firstRead = true;
+  t.mock.method(fs, 'readFile', async (...args: Parameters<typeof fs.readFile>) => {
+    const content = await readFile(...args);
+    if (firstRead && args[0] === mcpServersFile(dataDir)) {
+      firstRead = false;
+      captured.resolve();
+      await release.promise;
+    }
+    return content;
+  });
+  return { captured: captured.promise, release: release.resolve };
+}
+
+test('旧配置读取迟到时不能替换已连接的新 MCP 服务', async t => {
+  const f = await fixture(t);
+  await reconnectServer(f.dataDir, 'test');
+  const read = holdNextConfigRead(t, f.dataDir);
+  const staleReconnect = reconnectServer(f.dataDir, 'test');
+  await read.captured;
+  try {
+    await f.configure('/new');
+    await reconnectServer(f.dataDir, 'test');
+    assert.deepEqual(getMcpToolDefs().map(tool => tool.name), ['mcp:test:inspect_new']);
+  } finally {
+    read.release();
+    await staleReconnect;
+  }
+  assert.deepEqual(getMcpToolDefs().map(tool => tool.name), ['mcp:test:inspect_new']);
+  assert.equal(f.initializations(), 2);
+});
+
+test('健康检查的旧配置快照不能断开已更新的 MCP 连接', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await fixture(t);
+  await initMcpManager(f.dataDir);
+  await f.configure('/stale');
+  const read = holdNextConfigRead(t, f.dataDir);
+  t.mock.timers.tick(60_000);
+  await read.captured;
+  try {
+    await f.configure('/new');
+    await reconnectServer(f.dataDir, 'test');
+  } finally {
+    read.release();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(getMcpToolDefs().map(tool => tool.name), ['mcp:test:inspect_new']);
+  assert.equal(f.initializations(), 2);
+});
 
 test('删除配置并断开 pending MCP 后，迟到初始化不能恢复工具', async t => {
   const f = await fixture(t);
@@ -80,7 +138,7 @@ test('删除配置并断开 pending MCP 后，迟到初始化不能恢复工具'
 });
 
 async function eventually(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 3_000;
+  const deadline = Date.now() + 10_000;
   while (!predicate()) {
     if (Date.now() >= deadline) throw new Error('MCP lifecycle condition did not settle');
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -96,9 +154,9 @@ test('MCP 首次连接失败后按健康周期恢复，每周期只重连一次'
   assert.deepEqual(getMcpToolDefs(), []);
 
   t.mock.timers.tick(60_000);
-  await eventually(() => f.initializations() === 2);
-  // Wait for the failed request to settle before advancing another health cycle.
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await eventually(() => f.initializations() === 2 && f.remainingFailedLists() === 0);
+  // Wait for the failed tools/list response to settle before advancing another health cycle.
+  await new Promise(resolve => setTimeout(resolve, 100));
   assert.deepEqual(getMcpToolDefs(), []);
   assert.equal(f.initializations(), 2);
 

@@ -13,7 +13,7 @@ async function fixture(t: TestContext) {
   const executorDir = path.join(dataDir, 'tools', 'executors');
   await fs.mkdir(executorDir, { recursive: true });
   await fs.mkdir(workspace, { recursive: true });
-  for (const file of ['_resolve.js', 'delete_file.js']) {
+  for (const file of ['_resolve.js', '_diff.js', 'delete_file.js', 'read_file.js', 'write_file.js', 'search_content.js']) {
     await fs.copyFile(new URL(`../../../data/tools/executors/${file}`, import.meta.url),
       path.join(executorDir, file));
   }
@@ -91,4 +91,37 @@ test('a linked data directory is protected through both its configured path and 
   await assert.rejects(f.remove(realParent), /控制文件|受保护/);
   await assert.rejects(f.remove(f.dataDir), /控制文件|受保护/);
   await fs.access(path.join(realData, 'tide', 'tasks.json'));
+});
+
+test('first-party file tools cannot read, search, rewrite or delete delegation data', async t => {
+  const f = await fixture(t);
+  const records = ['delegation/coordinators.json', 'runtime/delegations/state.json', 'receipt-files/item.json'];
+  for (const name of records) {
+    const file = path.join(f.dataDir, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'fixture-secret');
+  }
+  const linkedReceipts = path.join(f.dataDir, 'collaboration', 'receipts');
+  await fs.mkdir(path.dirname(linkedReceipts), { recursive: true });
+  await fs.symlink(path.join(f.dataDir, 'receipt-files'), linkedReceipts, 'junction');
+  const alias = path.join(f.workspace, 'state-link');
+  await fs.symlink(path.join(f.dataDir, 'runtime'), alias, 'junction');
+  for (const mode of ['project', 'unrestricted'] as const) {
+    const tool = (name: string, args: Record<string, string>) => executeTool(f.dataDir, name, args, '', f.workspace, mode);
+    for (const filePath of [...records.map(name => path.join(f.dataDir, name)),
+      path.join(linkedReceipts, 'item.json'), path.join(alias, 'delegations', 'state.json')]) {
+      await assert.rejects(tool('read_file', { filePath }), /委托控制目录/);
+      await assert.rejects(tool('write_file', { filePath, content: 'blocked' }), /委托控制目录/);
+      await assert.rejects(f.remove(filePath, mode), /委托控制目录/);
+    }
+    for (const filePath of [path.join(f.dataDir, 'runtime'), path.join(f.dataDir, 'collaboration')]) {
+      await assert.rejects(tool('write_file', { filePath, content: 'blocked' }), /委托控制目录/);
+      await assert.rejects(f.remove(filePath, mode), /委托控制目录/);
+    }
+    const result = await tool('search_content', { dirPath: f.dataDir, pattern: 'fixture-secret' });
+    assert.match(result, /^未找到匹配/);
+    const ordinary = path.join(f.dataDir, 'runtime', 'work.txt');
+    await tool('write_file', { filePath: ordinary, content: 'ordinary work' });
+    assert.match(await tool('read_file', { filePath: ordinary }), /ordinary work/);
+  }
 });

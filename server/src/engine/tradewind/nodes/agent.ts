@@ -24,8 +24,7 @@ import { loadAgent } from '../../shared/agent-loader';
 import { loadAgentToolDefs } from '../../shared/tool-defs-loader';
 import { resolveNativeMode } from '../../shared/llm-bridge';
 import { buildTradewindSystemPrompt, type TradewindPromptParams } from '../execution/prompt-builder';
-import { recallMemory } from '../../shared/agent-memory';
-import { NodeRunner } from '../execution/node-runner';
+import { NodeRunner, type NodeEnvelopePhase } from '../execution/node-runner';
 import { consumeNodeContext } from '../foundation/node-context-store';
 import { runAgentEnvelopeLoop } from '../execution/agent-envelope-loop.js';
 import { ExecutionRegistry } from '../execution/execution-registry.js';
@@ -33,6 +32,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile } from '../../shared/atomic-io.js';
 import { waitForTaskFailureOrAbort } from '../execution/execution-lifetime.js';
+import { tradewindWorkspaceDir } from '../../../services/data-paths.js';
 
 /** 活跃 NodeRunner 注册表：nodeId → NodeRunner */
 export const activeNodeRunners = new ExecutionRegistry<NodeRunner>(runner => runner.getIdentity().executionId);
@@ -79,10 +79,8 @@ export class AgentExecutor implements NodeExecutor {
     // 加载工具定义
     const toolDefs = await loadAgentToolDefs(ctx.dataDir, agent.tools ?? [], agent.skills ?? [], agent.toolMode);
 
-    // 工作流共享 workspace（相对项目根的路径，tool-executor 会 resolve 为绝对路径）
-    const nodeWorkspace = `data/tradewind/workflows/${ctx.workflowId}/workspace`;
+    const workspace = tradewindWorkspaceDir(ctx.dataDir, ctx.workflowId);
     const projectDir = path.resolve(ctx.dataDir, '..');
-    const workspaceAbs = path.resolve(projectDir, nodeWorkspace);
 
     // 组装团队名册（仅 agent 类型节点）
     const teamRoster: Array<{ label: string; role: string; isSelf: boolean }> = [];
@@ -97,27 +95,18 @@ export class AgentExecutor implements NodeExecutor {
     // 决议原生工具调用模式（启动时一次，运行期固定）
     const nativeDecision = await resolveNativeMode(ctx.dataDir, agent.model || '');
 
-    // 长期记忆召回（跨任务经验）：启动期无信封，taskHint 用身份+角色+note 兜底；
-    // feedback 常驻档无论 hint 是否命中都必带（"至少召回一次"）。召回失败不断链。
-    const nodeLabelForHint = (ctx.nodeConfig as any)._nodeLabel || ctx.nodeId;
-    const taskHint = [nodeLabelForHint, agent.rolePrompt, ...notes].filter(Boolean).join(' ');
-    let memorySection = '';
-    try {
-      memorySection = await recallMemory(ctx.dataDir, agentId, taskHint);
-    } catch { /* 召回失败静默降级，不阻断节点启动 */ }
-
     // 启动期 system prompt（信封内容稍后通过 user message 注入）
     const promptParams: TradewindPromptParams = {
-      rolePrompt: ctx.orchestration === 'handoff' && typeof ctx.nodeConfig.role === 'string'
-        ? `${agent.rolePrompt || ''}\n\n# 当前岗位任务\n${ctx.nodeConfig.role}`
+      rolePrompt: typeof ctx.nodeConfig.role === 'string' && ctx.nodeConfig.role.trim()
+        ? `${agent.rolePrompt || ''}\n\n# 当前岗位任务\n${ctx.nodeConfig.role.trim()}`
         : agent.rolePrompt || '你是一个工作流中的 Agent。',
-      memorySection,
+      promptProfile: agent.promptProfile,
       toolDefs,
       notes,
       nodeLabel: (ctx.nodeConfig as any)._nodeLabel || ctx.nodeId,
       teamRoster,
-      workspace: nodeWorkspace,
-      workspaceAbs,
+      workspace,
+      workspaceAbs: workspace,
       projectDir,
       sandboxLevel: agent.sandboxLevel,
       allowDelegate: true,
@@ -143,10 +132,11 @@ export class AgentExecutor implements NodeExecutor {
 
     // 压缩归档路径：workspace/transcripts/bak/agent_{nodeLabel}/
     const nodeLabel = (ctx.nodeConfig as any)._nodeLabel || ctx.nodeId;
-    const compactArchiveDir = path.join(workspaceAbs, 'transcripts', 'bak', `agent_${nodeLabel}`);
+    const compactArchiveDir = path.join(workspace, 'transcripts', 'bak', `agent_${nodeLabel}`);
 
     // 创建 NodeRunner（持续循环引擎）
     const contactTargets = teamRoster.filter(m => !m.isSelf).map(m => m.label);
+    let envelopePhase: NodeEnvelopePhase = 'awaiting-first';
     const runner = new NodeRunner({
       dataDir: ctx.dataDir,
       workflowId: ctx.workflowId,
@@ -158,10 +148,13 @@ export class AgentExecutor implements NodeExecutor {
       toolNames: agent.tools ?? [],
       toolMode: agent.toolMode,
       skillIds: agent.skills ?? [],
-      workspace: nodeWorkspace,
+      workspace,
       sandboxLevel: agent.sandboxLevel,
       systemPrompt,
-      buildSystemPrompt: source => buildTradewindSystemPrompt({ ...promptParams, source }),
+      buildSystemPrompt: (source, phase, actor, roundToolDefs) => buildTradewindSystemPrompt({
+        ...promptParams, source, envelopePhase: phase, actor: actor?.type, toolDefs: roundToolDefs,
+      }),
+      readEnvelopePhase: () => envelopePhase,
       compactionPrompt: agent.compactionPrompt,
       signal: ctx.signal,
       persistDir,
@@ -169,7 +162,6 @@ export class AgentExecutor implements NodeExecutor {
       allowDelegate: true,
       contactTargets,
       native: nativeDecision.native,
-      autoMode: ctx.mode === 'auto',
       orchestration: ctx.orchestration,
       handoffRoutes: ctx.handoffRoutes,
       ...(ctx.orchestration === 'handoff' ? { recordEvent: async (type: string, payload: Record<string, unknown>) => {
@@ -190,22 +182,21 @@ export class AgentExecutor implements NodeExecutor {
     // 后台任务：循环等待上游信封 → 投递到 runner → 完成后 sendHandoff
     // 循环原因：rework 打回 / 上游多次触发 / 持续监听
     // 不阻塞主流程，主流程立刻进入"挂起等待 abort"状态
-    const envelopeTask = runAgentEnvelopeLoop(ctx, runner);
+    const envelopeTask = runAgentEnvelopeLoop(ctx, runner, phase => { envelopePhase = phase; });
 
-    try {
-      // 正常待命由工作流 abort 收口；后台处理失败则立即抛给编排器。
-      await waitForTaskFailureOrAbort(envelopeTask, ctx.signal);
-      await envelopeTask;
-    } finally {
-      let archiveFailure: unknown;
-      try {
-        await runner.flush();
-      } catch (error) {
-        if (ctx.orchestration === 'handoff') archiveFailure = error;
-      }
-      if (activeNodeRunners.get(ctx.nodeId, ctx.executionId) === runner) activeNodeRunners.delete(ctx.nodeId, ctx.executionId);
-      ctx.setState('idle');
-      if (archiveFailure) throw archiveFailure;
-    }
+    // 正常待命由工作流 abort 收口；后台处理失败则立即抛给编排器。
+    await waitForTaskFailureOrAbort(envelopeTask, ctx.signal)
+      .then(() => envelopeTask)
+      .finally(async () => {
+        let archiveFailure: unknown;
+        try {
+          await runner.flush();
+        } catch (error) {
+          if (ctx.orchestration === 'handoff') archiveFailure = error;
+        }
+        if (activeNodeRunners.get(ctx.nodeId, ctx.executionId) === runner) activeNodeRunners.delete(ctx.nodeId, ctx.executionId);
+        ctx.setState('idle');
+        if (archiveFailure) throw archiveFailure;
+      });
   }
 }

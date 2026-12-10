@@ -5,6 +5,7 @@ import type { ContextMessage } from '../../../engine/shared/types.js';
 import type { RoomData, SeatData } from '../../../engine/cyclone/types.js';
 import { agentRegistryFile } from '../../../services/data-paths.js';
 import type { WorkshopSummary } from '../domain/workshop.js';
+import { pendingInputFingerprint } from '../domain/pending-input.js';
 
 export type CycloneThreadTarget = 'seat' | 'room' | 'chair' | 'supervisor';
 
@@ -13,7 +14,9 @@ interface Sources {
   seats: { require(workshopId: string, seatId: string): Promise<SeatData> };
   rooms: { require(workshopId: string, roomId: string): Promise<RoomData> };
   chair: { status(workshopId: string, roomId: string): Promise<{ messages: ContextMessage[] }> };
-  supervisor?: { status(workshopId: string): Promise<{ messages: Array<ContextMessage & { supervisorInternal?: true }> }> };
+  supervisor?: { status(workshopId: string): Promise<{
+    messages: Array<ContextMessage & { supervisorInternal?: true }>; pending?: SeatData['pending'];
+  }> };
 }
 
 interface ThreadInput {
@@ -52,7 +55,7 @@ export class CycloneAgentReadService {
   }
 
   async thread(input: ThreadInput) {
-    const messages = await this.messages(input);
+    const { messages, pendingAsk } = await this.conversation(input);
     const revision = digest(messages);
     const end = readCursor(input.cursor, revision, messages.length);
     const limit = checkedLimit(input.limit ?? 24, 24);
@@ -62,12 +65,13 @@ export class CycloneAgentReadService {
       items: messages.slice(start, end).map((message, offset) => (
         preview(message, start + offset)
       )),
+      ...(pendingAsk ? { pendingAsk } : {}),
       ...(start ? { nextCursor: `${revision}:${start}` } : {}),
     };
   }
 
   async message(input: MessageInput) {
-    const messages = await this.messages(input);
+    const { messages } = await this.conversation(input);
     const revision = digest(messages);
     if (revision !== input.revision) throw changed();
     const message = messages[input.index];
@@ -82,23 +86,28 @@ export class CycloneAgentReadService {
     return {
       revision, index: input.index, part: input.part ?? 'content', content,
       totalChars: source.length,
+      ...answerProvenance(message),
       ...(nextOffset < source.length ? { nextOffset } : {}),
     };
   }
 
-  private async messages(input: Omit<ThreadInput, 'cursor' | 'limit'>): Promise<ThreadMessage[]> {
+  private async conversation(input: Omit<ThreadInput, 'cursor' | 'limit'>): Promise<{
+    messages: ThreadMessage[]; pendingAsk?: ReturnType<typeof currentAsk>;
+  }> {
     if (input.target === 'supervisor') {
       if (input.targetId !== 'supervisor' || !this.sources.supervisor) throw invalid('主管会话目标应为 supervisor');
       const value = await this.sources.supervisor.status(input.workshopId);
-      return value.messages.filter(message => message.role !== 'system' && !message.supervisorInternal);
+      return { messages: value.messages.filter(message => message.role !== 'system' && !message.supervisorInternal),
+        pendingAsk: currentAsk(value) };
     }
     if (input.target === 'seat') {
-      return (await this.sources.seats.require(input.workshopId, input.targetId)).messages;
+      const value = await this.sources.seats.require(input.workshopId, input.targetId);
+      return { messages: value.messages, pendingAsk: currentAsk(value) };
     }
     if (input.target === 'room') {
-      return (await this.sources.rooms.require(input.workshopId, input.targetId)).publicMessages;
+      return { messages: (await this.sources.rooms.require(input.workshopId, input.targetId)).publicMessages };
     }
-    return (await this.sources.chair.status(input.workshopId, input.targetId)).messages;
+    return { messages: (await this.sources.chair.status(input.workshopId, input.targetId)).messages };
   }
 }
 
@@ -110,8 +119,23 @@ function preview(message: ThreadMessage, index: number) {
       ...(message.roundSeq === undefined ? {} : { roundSeq: message.roundSeq }) }
       : { role: message.role }),
     ...('images' in message && message.images?.length ? { imageCount: message.images.length } : {}),
+    ...answerProvenance(message),
     ...(message.toolCalls?.length ? { toolCount: message.toolCalls.length } : {}),
   };
+}
+
+function currentAsk(state: { pending?: SeatData['pending']; messages: readonly ContextMessage[] }) {
+  if (!state.pending) return undefined;
+  if (state.pending.toolRegistration) return { requiresHuman: true as const };
+  return { question: state.pending.question.slice(0, 2_000),
+    ...(state.pending.question.length > 2_000 ? { questionTruncated: true } : {}),
+    ...(state.pending.options ? { options: state.pending.options.slice(0, 12).map(option => option.slice(0, 500)) } : {}),
+    expectedPendingRevision: pendingInputFingerprint(state) };
+}
+
+function answerProvenance(message: ThreadMessage) {
+  return 'delegatedAnswer' in message && message.delegatedAnswer
+    ? { delegatedAnswer: message.delegatedAnswer } : {};
 }
 
 async function readAgentNames(dataDir: string): Promise<Array<{ agentId: string; name: string }>> {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createDispatch, loadDispatch, updateDispatch } from './dispatch-store.js';
 import { includeDispatchResult, markDispatchRead, markSeatDispatchesRead, dismissDispatch } from './dispatch-actions.js';
-import { createRoom, loadRoom } from './room-store.js';
+import { createRoom, loadRoom, tryAcquireRoomLock } from './room-store.js';
 import { createWorkshop } from './workshop-store.js';
 
 async function fixture(t: test.TestContext) {
@@ -66,6 +66,31 @@ test('派发不能通过其他房间的管理接口访问', async (t) => {
     markDispatchRead(dataDir, workshop.id, 'room-other', dispatch.id),
     /派发不存在/,
   );
+});
+
+test('并发带入和忽略同一派发只落一个决定', async (t) => {
+  const { dataDir, workshop, room, dispatch } = await fixture(t);
+  const outcomes = await Promise.allSettled([
+    dismissDispatch(dataDir, workshop.id, room.id, dispatch.id),
+    includeDispatchResult(dataDir, workshop.id, room.id, dispatch.id),
+  ]);
+  assert.equal(outcomes.filter(item => item.status === 'fulfilled').length, 1);
+  const winner = outcomes.find(item => item.status === 'fulfilled');
+  assert.ok(winner);
+  assert.equal((await loadDispatch(dataDir, workshop.id, dispatch.id))?.decisionState, winner.value.decisionState);
+  assert.equal((await loadRoom(dataDir, workshop.id, room.id))?.publicMessages.length,
+    winner.value.decisionState === 'included' ? 1 : 0);
+});
+
+test('群聊运行锁不阻止前端只标记忽略派发', async (t) => {
+  const { dataDir, workshop, room, dispatch } = await fixture(t);
+  const release = tryAcquireRoomLock(workshop.id, room.id);
+  assert.ok(release);
+  try {
+    assert.equal((await dismissDispatch(dataDir, workshop.id, room.id, dispatch.id)).decisionState, 'dismissed');
+  } finally {
+    release();
+  }
 });
 
 test('打开目标工位只确认该工位已经结束的未读派发', async (t) => {

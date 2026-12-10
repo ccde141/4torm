@@ -3,6 +3,8 @@ import { useLocale } from '../../../i18n/LocaleContext';
 import type { MessageKey } from '../../../i18n/locale';
 import type { CycloneDispatch } from './dispatch-timeline';
 import type { DispatchAction } from './useWorkshopDispatches';
+import CycloneStreamFeedback from './CycloneStreamFeedback';
+import { dispatchStreamFeedback } from './cyclone-stream-feedback';
 
 const STATUS_KEY: Record<CycloneDispatch['status'], MessageKey> = {
   queued: 'cyclone.dispatch.status.queued',
@@ -11,19 +13,6 @@ const STATUS_KEY: Record<CycloneDispatch['status'], MessageKey> = {
   completed: 'cyclone.dispatch.status.completed',
   failed: 'cyclone.dispatch.status.failed',
 };
-
-function activityLabel(item: CycloneDispatch, t: ReturnType<typeof useLocale>['t']): string | null {
-  const activity = item.activity;
-  if (!activity) return null;
-  if (activity.phase === 'waiting-agent') return t('cyclone.dispatch.waitingAgent');
-  if (activity.phase === 'llm-waiting') return t('cyclone.dispatch.waitingModel', { elapsed: '' });
-  if (activity.phase === 'model-output') return t('cyclone.dispatch.modelOutput', { elapsed: '' });
-  if (activity.phase === 'tool-preparing') return activity.tool
-    ? t('cyclone.dispatch.preparingTool', { tool: activity.tool, elapsed: '' })
-    : t('cyclone.dispatch.preparingToolFallback', { elapsed: '' });
-  return activity.tool ? t('cyclone.dispatch.runningTool', { tool: activity.tool, elapsed: '' })
-    : t('cyclone.dispatch.runningToolFallback', { elapsed: '' });
-}
 
 export default function DispatchCard({ item, highlighted, onAction, onOpenSeat }: {
   item: CycloneDispatch;
@@ -46,7 +35,7 @@ export default function DispatchCard({ item, highlighted, onAction, onOpenSeat }
     const decision = item.decisionState === 'included' ? t('cyclone.dispatch.included')
       : item.decisionState === 'dismissed' ? t('cyclone.dispatch.dismissed') : t('cyclone.dispatch.expired');
     return (
-      <article id={`dispatch-${item.id}`} className="cyclone-dispatch cyclone-dispatch--folded">
+      <article id={`dispatch-${item.id}`} data-cyclone-message={`dispatch/${item.id}`} className="cyclone-dispatch cyclone-dispatch--folded">
         <button type="button" className="cyclone-dispatch__fold-trigger"
           aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           <span className="cyclone-dispatch__arrow">{expanded ? '▼' : '▶'}</span>
@@ -64,10 +53,10 @@ export default function DispatchCard({ item, highlighted, onAction, onOpenSeat }
   }
 
   const active = item.status === 'queued' || item.status === 'running';
-  const activity = activityLabel(item, t);
+  const feedback = dispatchStreamFeedback(item);
   return (
     <article
-      id={`dispatch-${item.id}`}
+      id={`dispatch-${item.id}`} data-cyclone-message={`dispatch/${item.id}`}
       className={`cyclone-dispatch${highlighted ? ' cyclone-dispatch--highlighted' : ''}`}
       onClick={() => { if (item.readState === 'unread') void act('read'); }}
     >
@@ -77,13 +66,7 @@ export default function DispatchCard({ item, highlighted, onAction, onOpenSeat }
         <span className="cyclone-dispatch__target">→ {item.targetSeatTitle}</span>
       </header>
       <div className="cyclone-dispatch__task">{item.task}</div>
-      {active && activity && (
-        <div className="cyclone-dispatch__activity" role="status">
-          <span className="cyclone-dispatch__dot cyclone-dispatch__dot--active" />
-          <span>{activity}</span>
-          {item.activity?.target && <code title={item.activity.target}>{item.activity.target}</code>}
-        </div>
-      )}
+      {feedback && <CycloneStreamFeedback status={feedback} className="cyclone-dispatch__activity" />}
       {item.status === 'completed' && item.response && (
         <div className="cyclone-dispatch__result">{item.response}</div>
       )}

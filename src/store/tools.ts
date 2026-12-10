@@ -11,6 +11,7 @@ export interface ToolDef {
   executionMode?: 'sync' | 'detachable';
   source?: 'framework' | 'custom';
   readonly?: boolean;
+  managedBy?: 'delegation';
   frameworkCapability?: {
     id: string;
     title: string;

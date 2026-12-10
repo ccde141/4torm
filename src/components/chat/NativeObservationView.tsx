@@ -9,9 +9,9 @@ type Scope = 'conversation' | 'cyclone';
 
 export default function NativeObservationView({ scope, ownerId, observationId, onBack, suspended = false }: { scope: Scope; ownerId: string; observationId: string; onBack: () => void; suspended?: boolean }) {
   const { t } = useLocale();
+  const actionClass = scope === 'conversation' ? 'execution-surface-action work-control' : 'execution-surface-action';
   const [surfaceError, setSurfaceError] = useState('');
   const [surfaceReady, setSurfaceReady] = useState(false);
-  const [surfaceAttempt, setSurfaceAttempt] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const { item: currentItem, observedAt, error: observationError, control, frameUrl: frame } = useVisualObservation({
     scope,
@@ -25,50 +25,90 @@ export default function NativeObservationView({ scope, ownerId, observationId, o
   // snapshot refreshes. Drop visibility here too so the effect cancels retries.
   const desktopSurface = getDesktopExecutionSurface();
   const nativeSurface = Boolean(!suspended && desktopSurface && currentItem && isActiveObservationStatus(currentItem.status) && presentation !== 'hidden' && presentation !== 'external-visible');
+  const canControl = Boolean(currentItem && isActiveObservationStatus(currentItem.status) && !observationError);
   const terminalError = currentItem?.status === 'failed' || currentItem?.status === 'crashed' ? currentItem.error || t('chat.execution.browserFailed') : '';
   const fatalError = surfaceError || terminalError || observationError;
-  const surfacePhase: 'opening' | 'ready' | 'failed' = surfaceReady ? 'ready' : fatalError ? 'failed' : 'opening';
+  const surfacePhase: 'opening' | 'ready' | 'failed' = fatalError ? 'failed' : surfaceReady ? 'ready' : 'opening';
 
   useEffect(() => {
     setSurfaceReady(false); setSurfaceError('');
     // Every mount attempt gets a new lease so a late hide from an older effect
     // cannot detach a surface that a newer effect has already shown.
     const leaseId = createSurfaceLease();
-    return syncNativeSurface(observationId, stageRef.current, nativeSurface, leaseId, () => {
-      setSurfaceReady(true); setSurfaceError('');
+    return syncNativeSurface(observationId, stageRef.current, nativeSurface, leaseId, (attached) => {
+      setSurfaceReady(attached); setSurfaceError('');
     }, cause => setSurfaceError(cause), t('chat.execution.displayFailed'));
-  }, [observationId, nativeSurface, surfaceAttempt, t]);
-  useEffect(() => {
-    if (!nativeSurface || !surfaceReady || !desktopSurface) return;
-    void desktopSurface.setInputEnabled(observationId, humanControlled).catch(cause => {
-      if (isTransientSurfaceError(cause)) { setSurfaceReady(false); setSurfaceAttempt(value => value + 1); return; }
-      setSurfaceError((cause as Error).message || t('chat.execution.controlFailed'));
-    });
-  }, [observationId, nativeSurface, surfaceReady, humanControlled, t, desktopSurface]);
-
-  return <div style={shell}><header style={header}><button className="execution-surface-action" onClick={onBack} style={button}>{t('chat.execution.back')}</button><div style={{ minWidth: 0, flex: 1 }}><strong style={{ fontSize: 'var(--text-xs)' }}>{surfacePhase === 'opening' ? t('chat.execution.opening') : humanControlled ? t('chat.execution.humanControl') : t('chat.execution.agentControl')}</strong><div style={sub}>{currentItem?.viewerState?.summary || currentItem?.command || t('chat.execution.preparingBrowser')}</div></div><span style={sub}>{currentItem && formatObservationElapsed(currentItem.startedAt, currentItem.finishedAt ?? observedAt)}</span><button className="execution-surface-action" onClick={() => void control(humanControlled ? 'agent' : 'human')} style={button}>{humanControlled ? t('chat.execution.giveAgentControl') : t('chat.execution.giveHumanControl')}</button></header><div ref={stageRef} style={stage}>{surfacePhase === 'opening' && <div className="execution-surface-loading" style={loadingStyle}>{t('chat.execution.openingBrowser')}{observationError ? t('chat.execution.waitingStatus') : ''}</div>}{surfacePhase === 'failed' && <div className="mo-enter-fade" style={errorStyle}>{fatalError}</div>}{desktopSurface ? null : <img src={frame} style={image} onError={() => setSurfaceError(t('chat.execution.noBrowserFrame'))} />}</div></div>;
+  }, [observationId, nativeSurface, t]);
+  return <div style={shell}>
+    <header style={header}>
+      <button className={actionClass} onClick={onBack} style={button}>{t('chat.execution.back')}</button>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <strong style={{ fontSize: 'var(--text-xs)' }}>
+          {!currentItem && !observationError ? t('chat.execution.opening') : !canControl ? t('chat.execution.browser')
+            : humanControlled ? t('chat.execution.humanControl') : t('chat.execution.agentControl')}
+        </strong>
+        <div style={sub}>
+          {observationError ? <span role="alert">{observationError}</span>
+            : currentItem?.viewerState?.summary || currentItem?.command || t('chat.execution.preparingBrowser')}
+        </div>
+      </div>
+      <span style={sub}>{currentItem && formatObservationElapsed(currentItem.startedAt, currentItem.finishedAt ?? observedAt)}</span>
+      <button className={actionClass} disabled={!canControl} onClick={() => void control(humanControlled ? 'agent' : 'human')} style={button}>
+        {humanControlled ? t('chat.execution.giveAgentControl') : t('chat.execution.giveHumanControl')}
+      </button>
+    </header>
+    <div ref={stageRef} style={stage}>
+      {surfacePhase === 'opening' && !frame && <div className="execution-surface-loading" style={loadingStyle}>
+        {t('chat.execution.openingBrowser')}{observationError ? t('chat.execution.waitingStatus') : ''}
+      </div>}
+      {surfacePhase === 'failed' && <div className="mo-enter-fade" style={errorStyle}>{fatalError}</div>}
+      {!surfaceReady && frame && currentItem && surfacePhase !== 'failed' && <img src={frame} alt={t('chat.execution.browser')} style={image} />}
+    </div>
+  </div>;
 }
 
-function syncNativeSurface(id: string, stage: HTMLDivElement | null, visible: boolean, leaseId: string, onReady: () => void, onError: (message: string) => void, fallbackError: string): void | (() => void) {
+function syncNativeSurface(id: string, stage: HTMLDivElement | null, visible: boolean, leaseId: string, onReady: (attached: boolean) => void, onError: (message: string) => void, fallbackError: string): void | (() => void) {
   const surface = getDesktopExecutionSurface();
   if (!visible || !stage || !surface) return;
   let stopped = false;
+  let layoutVersion = 0;
   let retry: number | undefined;
+  let frame: number | undefined;
   const update = async () => {
+    const version = ++layoutVersion;
+    window.clearTimeout(retry);
     const rect = stage.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) { retry = window.setTimeout(update, 120); return; }
     try {
-      await surface.show(id, { x: rect.left, y: rect.top, width: rect.width, height: rect.height }, leaseId);
-      if (!stopped) onReady();
+      if (rect.width < 360 || rect.height < 200) {
+        await surface.hide(id, leaseId);
+        if (!stopped && version === layoutVersion) onReady(false);
+        return;
+      }
+      const attached = await surface.show(id, { x: rect.left, y: rect.top, width: rect.width, height: rect.height }, leaseId);
+      if (!stopped && version === layoutVersion) onReady(attached);
     } catch (cause) {
-      if (stopped) return;
+      if (stopped || version !== layoutVersion) return;
       if (isTransientSurfaceError(cause)) { retry = window.setTimeout(update, 120); return; }
       onError((cause as Error).message || fallbackError);
     }
   };
-  const observer = new ResizeObserver(() => { void update(); });
-  observer.observe(stage); void update();
-  return () => { stopped = true; observer.disconnect(); if (retry !== undefined) window.clearTimeout(retry); void surface.hide(id, leaseId); };
+  const schedule = () => {
+    if (frame !== undefined) return;
+    frame = window.requestAnimationFrame(() => { frame = undefined; void update(); });
+  };
+  const observer = new ResizeObserver(schedule);
+  observer.observe(stage);
+  // A capped, centered viewport can move on resize without changing its own dimensions.
+  window.addEventListener('resize', schedule);
+  void update();
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    window.removeEventListener('resize', schedule);
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
+    window.clearTimeout(retry);
+    void surface.hide(id, leaseId);
+  };
 }
 
 function isTransientSurfaceError(cause: unknown): boolean {

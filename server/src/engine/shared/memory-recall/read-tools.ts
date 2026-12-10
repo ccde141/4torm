@@ -5,9 +5,9 @@ import type { RecallSources } from './contracts.js';
 import { MEMORY_REFERENCE_NOTE } from '../memory-guidance.js';
 
 export const RECALL_TOOL_NAMES = ['recall_search', 'recall_read'] as const;
-export function recallToolDefs(): ToolDef[] {
+export function recallToolDefs({ readOnly = false }: { readOnly?: boolean } = {}): ToolDef[] {
   return [
-    { name: 'recall_search', description: '统一搜索自己的精选记忆与压缩工作记录；不填query按更新时间分页浏览，主动查询默认包含归档。用kind、category、status筛选，读取后可用memory_manage整理精选记忆。返回有出处的短索引；按日期、当日压缩序号或会话缩小范围，再用 recall_read 核对正文。',
+    { name: 'recall_search', description: `统一搜索自己的精选记忆与压缩工作记录；不填query按更新时间分页浏览，主动查询默认包含归档。用kind、category、status筛选${readOnly ? '。' : '，读取后可用memory_manage整理精选记忆。'}返回有出处的短索引；按日期、当日压缩序号或会话缩小范围，再用 recall_read 核对正文。`,
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: '需要找回的内容；省略或空字符串则浏览索引' },
         status: { type: 'string', enum: ['all', 'active', 'archived'] },
@@ -17,7 +17,7 @@ export function recallToolDefs(): ToolDef[] {
         sequence: { type: 'integer', description: '该日期内的压缩序号' }, sessionId: { type: 'string' },
         limit: { type: 'integer', description: '最多20条' },
       } } },
-    { name: 'recall_read', description: '按 recall_search 的 id 分段读取记忆或压缩工作记录。view=source可追溯工作记录覆盖的原会话；精选记忆的source.updated是维护操作所需expectedUpdated；工作记录只读，历史计划与实际结果分别判断。',
+    { name: 'recall_read', description: `按 recall_search 的 id 分段读取记忆或压缩工作记录。view=source可追溯工作记录覆盖的原会话；${readOnly ? '' : '精选记忆的source.updated是维护操作所需expectedUpdated；'}工作记录只读，历史计划与实际结果分别判断。`,
       parameters: { type: 'object', properties: {
         id: { type: 'string' }, offset: { type: 'integer', description: '正文字符偏移，默认0' },
         limit: { type: 'integer', description: '默认2000字符；工作记录最多4000，精选记忆显式读取最多100000，其余用offset续读' },
@@ -43,11 +43,13 @@ export async function executeRecallTool(dataDir: string, agentId: string, source
       date: input.date as string | undefined, sessionId: input.sessionId as string | undefined,
       limit: integer(input.limit, 12, 1, 20),
       ...(input.sequence !== undefined ? { sequence: integer(input.sequence, 1, 1, 1000000) } : {}) };
+    if (options.level !== 'L2' && request.kind !== 'memory') await sources.sync(agentId, options.signal);
     const { queryVector: _vector, ...result } = await searchRecall(dataDir, agentId, sources, request,
       { ...options, candidates: options.level === 'L2', includeArchived: options.level !== 'L2' });
     return JSON.stringify({ level: options.level ?? 'L3', note: MEMORY_REFERENCE_NOTE, ...result });
   }
   if (typeof input.id !== 'string' || input.id.length > 180) throw new Error('RECALL_ARGUMENTS_INVALID');
+  if (options.level !== 'L2' && input.id.startsWith('work:')) await sources.sync(agentId, options.signal);
   const document = await sources.read(agentId, input.id);
   if (!document) throw new Error('RECALL_SOURCE_UNAVAILABLE');
   const offset = integer(input.offset, 0, 0, 10000000), limit = integer(input.limit, 2000, 1, document.kind === 'memory' ? 100000 : 4000);

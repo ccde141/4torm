@@ -3,7 +3,7 @@
  *
  * 职责：
  * - 渲染 ReactFlow 画布
- * - 注册自定义节点类型（5 种）+ 自定义边
+ * - 注册自定义节点类型（6 种）+ 自定义边
  * - 处理节点选中、拖放、右键菜单
  */
 
@@ -18,9 +18,12 @@ import {
   type ReactFlowInstance,
   type NodeTypes,
   type EdgeTypes,
+  type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
+import { CANVAS_NODE_ITEMS } from './context-menu-model';
+import { nodeDisplaySize } from './node-size';
 import { EntryNode } from './nodes/EntryNode';
 import { OutputNode } from './nodes/OutputNode';
 import { AgentNode } from './nodes/AgentNode';
@@ -30,6 +33,7 @@ import { HumanGateNode } from './nodes/HumanGateNode';
 import { TradeWindEdge } from './edges/TradeWindEdge';
 import { ContextMenu, type ContextMenuState } from './ContextMenu';
 import { WorkflowInitialViewport, type WorkflowViewportMemory } from './WorkflowInitialViewport';
+import { useNodeDragTilt } from './useNodeDragTilt';
 import type { WorkflowStoreState, WorkflowStoreActions } from '../hooks/useWorkflowStore';
 import type { ExecutionPhase } from '../hooks/execution-phase';
 
@@ -59,7 +63,7 @@ const MENU_INIT: ContextMenuState = { visible: false, x: 0, y: 0, nodeId: null, 
 export function TradeWindCanvas({ store, executionPhase, active = true, executionId, viewports }: TradeWindCanvasProps) {
   const rfInstance = useRef<ReactFlowInstance | null>(null);
   const [menu, setMenu] = useState<ContextMenuState>(MENU_INIT);
-  const renderedNodes = useMemo<import('@xyflow/react').Node[]>(() => store.nodes.map(node => ({ ...node, data: {
+  const renderedNodes = useMemo<import('@xyflow/react').Node[]>(() => store.nodes.map(node => ({ ...node, ...nodeDisplaySize(node), data: {
     ...node.data, workflowId: store.workflowId, executionId,
     ...(node.type === 'output' ? { runtimePhase: executionPhase } : {}),
   } })), [store.nodes, store.workflowId, executionPhase, executionId]);
@@ -82,6 +86,15 @@ export function TradeWindCanvas({ store, executionPhase, active = true, executio
   }, [store]);
 
   const canvasRef = useRef<HTMLDivElement>(null);
+  const dragTilt = useNodeDragTilt(canvasRef, active);
+
+  const updateResizeHitArea = useCallback(({ zoom }: Viewport) => {
+    const style = canvasRef.current?.style;
+    const scale = String(1 / zoom);
+    if (style && style.getPropertyValue('--tw-resize-edge-scale') !== scale) {
+      style.setProperty('--tw-resize-edge-scale', scale);
+    }
+  }, []);
 
   /** 计算相对于 canvas 容器的菜单坐标（修正 fixed 定位被 backdrop-filter 破坏的问题） */
   const getMenuPos = useCallback((clientX: number, clientY: number) => {
@@ -144,6 +157,7 @@ export function TradeWindCanvas({ store, executionPhase, active = true, executio
   return (
     <div className="tw-canvas" ref={canvasRef}>
       <ReactFlow
+        {...dragTilt}
         nodes={renderedNodes}
         edges={renderedEdges}
         deleteKeyCode={active ? ['Backspace', 'Delete'] : null}
@@ -157,7 +171,11 @@ export function TradeWindCanvas({ store, executionPhase, active = true, executio
         onEdgeContextMenu={onEdgeContextMenu}
         onDrop={onDrop}
         onDragOver={onDragOver}
-        onInit={(instance) => { rfInstance.current = instance; }}
+        onInit={(instance) => {
+          rfInstance.current = instance;
+          updateResizeHitArea(instance.getViewport());
+        }}
+        onViewportChange={updateResizeHitArea}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         defaultEdgeOptions={{ type: 'tradewind' }}
@@ -169,8 +187,7 @@ export function TradeWindCanvas({ store, executionPhase, active = true, executio
         <MiniMap
           className="tw-minimap"
           nodeColor={(node) => {
-            const colors: Record<string, string> = { entry: '#3b82f6', output: '#22c55e', agent: '#f59e0b', meeting: '#a855f7', note: '#fbbf24', 'human-gate': '#eab308' };
-            return colors[node.type ?? ''] ?? '#71717a';
+            return CANVAS_NODE_ITEMS.find(item => item.type === node.type)?.color ?? '#a8b9c7';
           }}
           maskColor="rgba(15, 23, 42, 0.8)"
         />

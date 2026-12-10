@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { LocaleContext } from '../../i18n/locale-context';
 import { resolveMessage, type Locale } from '../../i18n/locale';
 import { memoryRecallLabel, memoryReferencesByHuman, type MemoryReference } from './memory-references';
-import MemoryRecallPreview from './MemoryRecallPreview';
+import MemoryRecallPreview, { HumanMemoryGroup } from './MemoryRecallPreview';
 import type { ChatMessage, NativeContextMessage } from '../../types';
 
 const source: MemoryReference = { id: 'memory:sample', revision: 'v1', title: '星湾列表', text: '每页24条', level: 'L2', kind: 'memory', scope: '星湾' };
@@ -14,7 +14,7 @@ const reference = (records: unknown[] = [source]): NativeContextMessage => ({ ro
 const human: ChatMessage = { id: 'human', role: 'user', content: '列表怎么做？', timestamp: 'now' };
 const answer = (nativeContext: NativeContextMessage[]): ChatMessage => ({ id: 'answer', role: 'assistant', content: '', timestamp: 'now', nativeContext });
 
-test('only grounded framework references attach above their human message, including after a reload', () => {
+test('only grounded framework references attach to their human message, including after a reload', () => {
   const messages = [human, answer([reference(), reference()])];
   assert.equal(memoryReferencesByHuman(messages).get('human')?.length, 1);
   assert.deepEqual([...memoryReferencesByHuman(JSON.parse(JSON.stringify(messages)))], [...memoryReferencesByHuman(messages)]);
@@ -68,6 +68,20 @@ test('preview is compact, bilingual and renders source content as text', () => {
   assert.ok(zh.includes(resolveMessage('zh-CN', memoryRecallLabel('human'))));
   assert.match(zh, /L2 · 模型精选/); assert.match(zh, /&lt;script&gt;/);
   assert.ok(en.includes(resolveMessage('en-US', memoryRecallLabel('human')))); assert.match(en, /Saved memory/);
+});
+
+test('recall follows its human message and only the first source title appears in the toggle', () => {
+  const laterSource = { ...source, id: 'memory:second', title: '第二条资料' };
+  const view = renderToStaticMarkup(createElement(LocaleContext.Provider, {
+    value: { locale: 'zh-CN', setLocale: () => {}, t: (key, values) => resolveMessage('zh-CN', key, values) },
+  }, createElement(HumanMemoryGroup, { messageId: human.id, sources: [source, laterSource],
+    children: createElement('p', null, human.content),
+  })));
+  assert.ok(view.indexOf(human.content) < view.indexOf('<aside'));
+  const toggle = view.slice(view.indexOf('<button'), view.indexOf('</button>'));
+  assert.match(toggle, /星湾列表/);
+  assert.doesNotMatch(toggle, /第二条资料/);
+  assert.match(view.slice(view.indexOf('</button>')), /第二条资料/);
 });
 
 test('recall wording varies across messages and stays stable for the same message', () => {

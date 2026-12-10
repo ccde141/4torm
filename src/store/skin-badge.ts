@@ -16,7 +16,7 @@ export interface SkinBadgeConfig {
 }
 
 export const DEFAULT_BADGE: SkinBadgeConfig = {
-  enabled: true,
+  enabled: false,
   text: '4TORM',
   subtitle: 'AI AGENT SYSTEM',
 };

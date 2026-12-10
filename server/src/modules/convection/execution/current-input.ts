@@ -14,28 +14,34 @@ export interface ConvectionCurrentInput {
 export async function readConvectionCurrentInput(
   dataDir: string, session: ConvectionSessionData,
 ): Promise<ConvectionCurrentInput> {
-  const [participants, chair] = await Promise.all([
-    Promise.allSettled(session.participantAgentIds.map(async id => {
-      const agent = await loadRequiredAgent(dataDir, id);
-      const native = await resolveNativeMode(dataDir, agent.model)
-        .then(decision => decision.native, () => false);
-      const built = await buildAgentMessages(dataDir, session, agent, native);
-      return estimateCurrentInput({ dataDir, fullModelKey: agent.model,
-        messages: built.messages, options: { temperature: agent.temperature },
-        ...(native ? { tools: built.toolDefs } : {}) });
-    })),
+  const [publicInput, chair] = await Promise.all([
+    estimateParticipants(dataDir, session),
     estimateChair(dataDir, session).catch(() => undefined),
   ]);
-  const publicInput = participants.reduce<CurrentInputEstimate | undefined>((largest, result) =>
-    result.status === 'fulfilled' && (!largest || result.value.tokens > largest.tokens)
-      ? result.value : largest, undefined);
   return { ...(publicInput ? { publicCurrentInput: publicInput } : {}),
     ...(chair ? { chairCurrentInput: chair } : {}) };
+}
+
+async function estimateParticipants(dataDir: string, session: ConvectionSessionData) {
+  const loaded = await Promise.allSettled(session.participantAgentIds.map(id => loadRequiredAgent(dataDir, id)));
+  const agents = new Map(loaded.flatMap(result =>
+    result.status === 'fulfilled' ? [[result.value.id, result.value] as const] : []));
+  const estimates = await Promise.allSettled([...agents.values()].map(async agent => {
+    const native = await resolveNativeMode(dataDir, agent.model)
+      .then(decision => decision.native, () => false);
+    const built = await buildAgentMessages(dataDir, session, agent, native, agents);
+    return estimateCurrentInput({ dataDir, fullModelKey: agent.model,
+      messages: built.messages, options: { temperature: agent.temperature },
+      ...(native ? { tools: built.toolDefs } : {}) });
+  }));
+  return estimates.reduce<CurrentInputEstimate | undefined>((largest, result) =>
+    result.status === 'fulfilled' && (!largest || result.value.tokens > largest.tokens)
+      ? result.value : largest, undefined);
 }
 
 async function estimateChair(dataDir: string, session: ConvectionSessionData) {
   const agent = await loadRequiredAgent(dataDir, session.chairAgentId);
   return estimateCurrentInput({ dataDir, fullModelKey: agent.model,
-    messages: buildConvectionChairMessages(session, agent.name),
+    messages: buildConvectionChairMessages(session, agent),
     options: { temperature: agent.temperature } });
 }

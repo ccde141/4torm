@@ -1,0 +1,93 @@
+.conv-meeting__popover:has(.conv-overview) {
+  padding: var(--space-4);
+  scrollbar-width: thin;
+}
+.conv-overview, .conv-overview > section { min-width: 0; }
+.conv-overview { display: grid; gap: var(--space-3); }
+.conv-overview > section {
+  display: grid;
+  gap: var(--space-2);
+}
+.conv-overview > section + section {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--glass-border);
+}
+.conv-overview :is(h3, p) { margin: 0; }
+.conv-overview h3 { font: inherit; font-weight: var(--font-semibold); }
+.conv-overview p { overflow-wrap: anywhere; }
+.conv-overview__label, .conv-overview form, .conv-overview label {
+  display: flex; align-items: center; gap: var(--space-2);
+}
+.conv-overview__label, .conv-overview label { justify-content: space-between; }
+.conv-overview form { flex-wrap: wrap; }
+.conv-overview form input { flex: 1 1 10rem; }
+.conv-overview__count, .conv-overview__hint {
+  color: var(--glass-text-secondary);
+  font-size: var(--text-sm);
+}
+.conv-overview__selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+.conv-overview__selects label { min-width: 0; }
+.conv-overview__selects select { flex: 1; }
+.conv-overview .conv-seats__remove:hover:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--color-error) 15%, var(--surface-well));
+}
+.conv-overview__feedback, .conv-overview__interruption {
+  border-inline-start: 2px solid var(--rail-mark);
+  padding-inline-start: var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.conv-overview__feedback[role="alert"], .conv-overview__interruption { border-color: var(--color-warning); }
+.conv-overview__interruption { display: grid; gap: var(--space-1); }
+
+.conv-meeting__overview { display: flex; align-items: center; flex: none; gap: 3px; }
+.conv .conv-meeting__progress-trigger { padding-inline: var(--space-2); }
+.conv-meeting__progress-trigger svg { transition: rotate var(--work-enter-time) var(--work-ease); }
+.conv-meeting__progress-trigger[aria-expanded='true'] svg { rotate: 180deg; }
+.conv-round-progress-control[data-suspended] > .conv-meeting__progress-trigger { visibility: hidden; }
+.conv-round-progress { display: grid; gap: var(--space-2); }
+.conv-round-progress__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.conv-round-progress__header :is(strong, select, span) { font-size: var(--text-sm); }
+.conv-round-progress__header span { color: var(--glass-text-secondary); font-variant-numeric: tabular-nums; }
+.conv-round-progress__seats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: var(--space-2); padding: 0; margin: 0; list-style: none;
+}
+.conv-round-progress__seat {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0;
+  padding: var(--space-2); border: 1px solid var(--glass-border); border-radius: var(--border-radius-sm);
+  background: var(--surface-well);
+}
+.conv-round-progress__seat[data-state='speaking'] { border-color: var(--work-working-edge); }
+.conv-round-progress__identity { position: relative; flex: none; }
+.conv-round-progress__identity .conv-seats__avatar { width: 28px; height: 28px; }
+.conv-round-progress__lamp {
+  position: absolute; inset-inline-end: -3px; inset-block-end: -3px;
+  width: 8px; height: 8px; border: 1px solid var(--color-bg-primary); border-radius: 50%;
+  background: var(--work-lamp); box-shadow: 0 0 7px var(--work-lamp);
+}
+.conv-round-progress__name {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--color-text-primary); font-size: var(--text-sm);
+}
+.conv-round-progress__name small { display: block; color: var(--glass-text-secondary); font-size: var(--text-xs); }
+.conv-round-progress .conv-overview__hint { margin: 0; }
+@container (max-width: 510px) {
+  .conv-meeting__overview .conv-meeting__status { max-inline-size: 13ch; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .conv-round-progress:not([data-disconnected]) .conv-round-progress__lamp[data-work-tone='working'] {
+    animation: conv-round-lamp-speaking 1.65s ease-in-out infinite;
+  }
+  .conv-round-progress__lamp[data-work-tone='success'] { animation: conv-round-lamp-complete 500ms var(--work-ease); }
+  @keyframes conv-round-lamp-speaking { 50% { opacity: .55; } }
+  @keyframes conv-round-lamp-complete { from { scale: 1.45; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conv-meeting__progress-trigger svg { transition: none; }
+}

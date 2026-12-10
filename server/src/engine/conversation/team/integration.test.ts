@@ -50,8 +50,10 @@ test('team tools use real member SessionRunner, preserve context and adopt a cha
   const first = JSON.parse(await extension.call('team_wait', {}));
   assert.equal(first.reports[0].outcome, 'completed');
   assert.equal(first.reports[0].content, 'result-1');
-  assert.match(requests[0].messages[0].content, /工作队中的成员/);
-  assert.doesNotMatch(requests[0].messages[0].content, /长期的一对一|memory_write|memory_list|### ask|### delegate/);
+  assert.match(requests[0].messages[0].content, /季风当前会话的 Agent 团队成员/);
+  assert.match(requests[0].messages[0].content, /## 4torm 身份边界与工区坐标[\s\S]*季风 · Agent 团队/);
+  assert.match(requests[0].messages[0].content, /不能调用 delegate 继续递归委托/);
+  assert.doesNotMatch(requests[0].messages[0].content, /4torm 功能区认知|长期的一对一|memory_write|memory_list|### ask|### delegate/);
   const updated = await teams.extension({ ...opts, model: 'test:second' });
   await updated.call('team_dispatch', { memberId: created.memberId, task: 'Second assignment', requestId: 'second' });
   const second = JSON.parse(await updated.call('team_wait', {}));

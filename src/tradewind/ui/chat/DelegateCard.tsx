@@ -5,6 +5,9 @@ import { visibleDelegateProgress } from '../../../engine/chat/delegate-progress'
 import { useLocale } from '../../../i18n/LocaleContext';
 import type { ToolImageRef, ToolMediaScope } from '../../../engine/tool-media';
 import ToolResultImages from '../../../components/common/ToolResultImages';
+import { LiveTextInk } from '../../../components/common/StreamInkText';
+import { StreamGlyph } from '../../../components/common/StreamGlyph';
+import type { TradewindMessageMotion } from './useTradewindMessageEntrance';
 
 type Step = {
   type: 'tool' | 'thought';
@@ -22,10 +25,11 @@ type Step = {
  * 对齐季风：无 avatar，缩进 + 左边色条 + 圆形状态图标。
  * 折叠时显示任务摘要、步骤计数；展开后显示步骤列表与结果。
  */
-export default function DelegateCard({ toolCall, content, mediaScope }: {
+export default function DelegateCard({ toolCall, content, mediaScope, motion }: {
   toolCall: NonNullable<ChatMessage['toolCall']> & { steps?: Step[] };
   content?: string;
   mediaScope?: ToolMediaScope;
+  motion?: TradewindMessageMotion;
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
@@ -51,7 +55,7 @@ export default function DelegateCard({ toolCall, content, mediaScope }: {
     : (durationStr ? t('tradewind.chat.delegate.stepsDuration', { count: toolSteps.length, duration: durationStr }) : t('tradewind.chat.delegate.steps', { count: toolSteps.length }));
 
   return (
-    <div className="tw-chat-row tw-chat-row--assistant" style={{ paddingLeft: '38px' }}>
+    <div className="tw-chat-row tw-chat-row--assistant" style={{ paddingLeft: '38px' }} {...motion}>
       <div className="tw-chat-bubble" style={{ borderLeft: `3px solid ${color}`, padding: 0, overflow: 'hidden', minWidth: '280px' }}>
         {/* 头部 */}
         <button
@@ -59,9 +63,8 @@ export default function DelegateCard({ toolCall, content, mediaScope }: {
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
         >
-          <span className="tw-tool-card__status-dot" style={{ color }}>{icon}</span>
+          <span className="tw-tool-card__status-dot" style={{ color }}>{isPending ? <StreamGlyph kind="tool" tool="delegate" /> : icon}</span>
           <span className="tw-tool-card__name tw-tool-card__name--ellipsis">{taskBrief}</span>
-          {isPending && <span className="tw-tool-card__spinner" />}
           <span className="tw-tool-card__status">{subtitle}</span>
           <span className={`tw-tool-card__arrow${expanded ? ' tw-tool-card__arrow--open' : ''}`}>▶</span>
         </button>
@@ -73,7 +76,7 @@ export default function DelegateCard({ toolCall, content, mediaScope }: {
           </div>
         )}
         {!expanded && !isPending && summary && (
-          <div className="tw-tool-card__preview">
+          <div className="tw-tool-card__preview" data-tw-stream-part="delegate/result">
             {summary.slice(0, 120)}{summary.length > 120 ? '...' : ''}
           </div>
         )}
@@ -98,8 +101,10 @@ export default function DelegateCard({ toolCall, content, mediaScope }: {
                     const stepColor = stepDone ? (stepOk ? 'var(--color-success)' : 'var(--color-error)') : '#eab308';
                     const stepIcon = stepDone ? (stepOk ? '✓' : '✗') : '◌';
                     return (
-                      <div key={i} className="tw-tool-card__step">
-                        <span style={{ color: stepColor, flexShrink: 0 }}>{stepIcon}</span>
+                      <div key={i} className="tw-tool-card__step" data-tw-stream-part={`delegate/step/${i}`}>
+                        <span style={{ color: stepColor, flexShrink: 0 }}>
+                          {!stepDone && isPending ? <StreamGlyph kind="tool" tool={s.tool} /> : stepIcon}
+                        </span>
                         <span className="tw-tool-card__step-name">{s.tool}</span>
                         {s.result && (
                           <span className="tw-tool-card__step-detail">
@@ -116,17 +121,18 @@ export default function DelegateCard({ toolCall, content, mediaScope }: {
 
             {/* 思考过程 */}
             {thought && (
-              <div>
-                <div className="tw-tool-card__section-label">{t('tradewind.chat.reasoning.title')}</div>
+              <div data-tw-stream-part="delegate/reasoning">
+                <div className="tw-tool-card__section-label"><StreamGlyph kind="reasoning" active={isPending && !toolSteps.some(step => step.result == null)} />
+                  {t('tradewind.chat.reasoning.title')}</div>
                 <pre className="tw-tool-card__pre" style={{ maxHeight: '200px' }}>
-                  <BoundedText text={(thought) ?? ''} />
+                  <LiveTextInk active={isPending}><BoundedText text={thought} /></LiveTextInk>
                 </pre>
               </div>
             )}
 
             {/* 最终结果 */}
             {summary && (
-              <div>
+              <div data-tw-stream-part="delegate/result">
                 <div className="tw-tool-card__section-label">{t('tradewind.chat.tools.result')} {icon}</div>
                 <pre className="tw-tool-card__pre" style={{ maxHeight: '300px' }}>
                   <BoundedText text={(summary) ?? ''} />

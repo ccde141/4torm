@@ -1,16 +1,23 @@
 import { frameworkError } from '../../../engine/shared/framework-error.js';
-import type { ModuleMethodHandler, ModuleMethodManifest } from '../../../engine/collaboration/contracts.js';
+import type { AgentToolManifest, ModuleMethodHandler, ModuleMethodManifest } from '../../../engine/collaboration/contracts.js';
 import type {
   AutoProfile, WorkflowEdge, WorkflowGraph, WorkflowNode,
 } from '../../../engine/tradewind/foundation/types/index.js';
 import type { SaveWorkflowCommand, TradewindWorkflowAdmin } from '../application/workflow-admin.js';
 import { parseWorkflowProfile } from '../domain/workflow-profile.js';
 
+const idSchema = { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$' };
+const revisionSchema = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+
 export function tradewindWorkflowManifests(): ModuleMethodManifest[] {
   return [query('loadWorkflow'), query('listWorkflowSummaries'), query('loadWorkflowProfiles'),
-    method('saveWorkflow', 'design'), method('deleteWorkflow', 'administer'),
+    method('saveWorkflow', 'design'), deletion('deleteWorkflow', 'delete_workflow',
+      '删除已保存的工作流及其运行记录。先读取 read_workflow 取得当前 revision 并确认目标。正在运行的工作流拒绝删除。',
+      { workflowId: idSchema, expectedRevision: revisionSchema }),
     method('openWorkflowWorkspace', 'administer'), method('saveWorkflowProfiles', 'design'),
-    method('deleteWorkflowProfile', 'administer')];
+    deletion('deleteWorkflowProfile', 'delete_workflow_profile',
+      '删除指定循环档案。先用 list_workflow_profiles 读取目录当前 revision，携带 expectedRevision 提交。',
+      { workflowId: idSchema, profileId: idSchema, expectedRevision: revisionSchema })];
 }
 
 export function tradewindWorkflowHandlers(admin: TradewindWorkflowAdmin): Record<string, ModuleMethodHandler> {
@@ -21,23 +28,25 @@ export function tradewindWorkflowHandlers(admin: TradewindWorkflowAdmin): Record
     loadWorkflowProfiles: { parse: parseIdentity,
       invoke: (_context, input) => admin.loadProfiles((input as { workflowId: string }).workflowId) },
     saveWorkflow: { parse: parseSave, invoke: (_context, input) => admin.save(input as SaveWorkflowCommand) },
-    deleteWorkflow: { parse: parseDelete, invoke: (_context, input) => {
+    deleteWorkflow: { parse: parseDelete, async invoke(context, input) {
       const value = input as { workflowId: string; expectedRevision: string };
-      return admin.delete(value.workflowId, value.expectedRevision);
+      const result = await admin.delete(value.workflowId, value.expectedRevision);
+      return context.audience === 'agent' ? { ...result, status: 'completed' } : result;
     } },
     openWorkflowWorkspace: identityHandler(admin.openWorkspace),
     saveWorkflowProfiles: {
       parse: parseProfiles,
       invoke: (_context, input) => {
-        const value = input as { workflowId: string; profiles: AutoProfile[] };
-        return admin.saveProfiles(value.workflowId, value.profiles);
+        const value = input as ReturnType<typeof parseProfiles>;
+        return admin.saveProfiles(value.workflowId, value.profiles, value.expectedRevision);
       },
     },
     deleteWorkflowProfile: {
       parse: parseProfileIdentity,
-      invoke: (_context, input) => {
-        const value = input as { workflowId: string; profileId: string };
-        return admin.deleteProfile(value.workflowId, value.profileId);
+      async invoke(context, input) {
+        const value = input as ReturnType<typeof parseProfileIdentity>;
+        const result = await admin.deleteProfile(value.workflowId, value.profileId, value.expectedRevision);
+        return context.audience === 'agent' ? { ...result, status: 'completed' } : result;
       },
     },
   };
@@ -48,17 +57,18 @@ function query(id: string): ModuleMethodManifest {
     inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' } };
 }
 
-function parseProfiles(value: unknown): { workflowId: string; profiles: AutoProfile[] } {
-  const record = exact(value, ['workflowId', 'profiles']);
+function parseProfiles(value: unknown) {
+  const record = exact(value, ['workflowId', 'profiles', 'expectedRevision']);
   if (!Array.isArray(record.profiles)) throw invalidInput();
   const profiles = record.profiles.map(profile);
   if (new Set(profiles.map(item => item.id)).size !== profiles.length) throw invalidInput();
-  return { workflowId: identifier(record.workflowId), profiles };
+  return { workflowId: identifier(record.workflowId), profiles, expectedRevision: revision(record.expectedRevision) };
 }
 
-function parseProfileIdentity(value: unknown): { workflowId: string; profileId: string } {
-  const record = exact(value, ['workflowId', 'profileId']);
-  return { workflowId: identifier(record.workflowId), profileId: identifier(record.profileId) };
+function parseProfileIdentity(value: unknown) {
+  const record = exact(value, ['workflowId', 'profileId', 'expectedRevision']);
+  return { workflowId: identifier(record.workflowId), profileId: identifier(record.profileId),
+    expectedRevision: revision(record.expectedRevision) };
 }
 
 function profile(value: unknown): AutoProfile {
@@ -69,6 +79,13 @@ function profile(value: unknown): AutoProfile {
 function method(id: string, permission: 'design' | 'administer'): ModuleMethodManifest {
   return { id, kind: 'command', permission, audiences: ['human', 'internal'],
     inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' } };
+}
+
+function deletion(id: string, name: AgentToolManifest['name'], description: string,
+  properties: Record<string, unknown>): ModuleMethodManifest {
+  return { ...method(id, 'administer'), audiences: ['human', 'agent', 'internal'],
+    inputSchema: { type: 'object', additionalProperties: false, required: Object.keys(properties), properties },
+    agentTool: { name, description } };
 }
 
 function identityHandler(action: (workflowId: string) => Promise<unknown>): ModuleMethodHandler {

@@ -22,15 +22,17 @@ Agent 提供「项目级」和「无限制」两种执行权限。该配置会�
 这些工具仍受以下边界约束：
 
 - Agent 的执行权限决定内置文件工具可以访问的路径。
-- 气旋 `plan` 群聊只开放只读工具。
+- 气旋 `plan` 群聊从发言工具列表中移除标为危险的工具。联络、公告和记忆等操作仍按各自权限开放。
 - `run_command` 会拒绝部分高风险系统命令，并限制单次命令的最长运行时间。
 
 ## 敏感数据隔离
 
-`data/` 下绝大多数运行时数据都在 `.gitignore` 中、不入仓库,含密钥的尤其敏感:
+`data/` 下绝大多数运行时数据都在 `.gitignore` 中、不入仓库，含密钥的尤其敏感：
 
 - `data/providers.json` —— LLM 提供商 API key
-- `data/mcp/servers.json` —— MCP 配置(可能含密钥)
+- `data/mcp/servers.json` —— MCP 配置（可能含密钥）
 - `data/agents/`、`data/cyclone/`、`data/convection/sessions/`、`data/tradewind/`、`data/tide/` —— Agent 注册表与各模式的会话、工作区、运行记录
+
+内置文件工具拒绝直接读取、改写或删除 `data/providers.json` 和 `data/mcp/servers.json`。请通过对应的模型和 MCP 配置页面管理。
 
 > 完整清单见[数据目录](./data-layout)页。

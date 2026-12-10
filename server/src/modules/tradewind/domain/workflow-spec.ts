@@ -95,6 +95,7 @@ function parseNode(value: unknown): WorkflowSpecNode {
   const result: WorkflowSpecNode = { id: value.id, type: value.type, label: value.label.trim() };
   assignText(result, value, ['agentId', 'role', 'initialEnvelope', 'chairAgentId', 'content', 'archiveName']);
   if (result.archiveName !== undefined && result.archiveName !== ''
+    // eslint-disable-next-line no-control-regex -- Archive names may not contain control characters.
     && !/^(?!\.{1,2}$)[^\\/:*?"<>|\u0000-\u001f]{1,200}$/.test(result.archiveName)) {
     throw new Error(`节点 ${value.id} 的 archiveName 必须是归档文件名，不能包含路径`);
   }

@@ -38,6 +38,7 @@ async function streamFeed(prepared: PreparedConvectionFeed, reply: FastifyReply)
   };
   reply.raw.once('close', close);
   try {
+    // Keep this call in the subscription's stack. Its live capture precedes all buffered deltas.
     const snapshot = await prepared.snapshot();
     if (closed) return;
     pushSSE(reply, { type: 'snapshot', ...snapshot });

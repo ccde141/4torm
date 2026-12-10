@@ -73,12 +73,20 @@ test('Kimi K2.7 Code cannot disable thinking and does not accept K3 effort', () 
   }, { ...source, model: 'kimi-k2.7-code' }), /reasoningEffort.*仅适用于 Kimi K3/);
 });
 
-test('Kimi K2.6 auto mode leaves its optional thinking switch under model control', () => {
+test('Kimi K2.6 defaults to preserved thinking', () => {
   const body = normalizeChatRequestBody({
     baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2.6', providerType: 'kimi',
   }, { ...source, model: 'kimi-k2.6' });
-  assert.equal('thinking' in body, false);
+  assert.deepEqual(body.thinking, { type: 'enabled', keep: 'all' });
   assert.equal('reasoning_effort' in body, false);
+});
+
+test('Kimi K3 and unverified models retain their own thinking defaults', () => {
+  for (const model of ['kimi-k3', 'kimi-unknown']) {
+    const body = normalizeChatRequestBody({ baseUrl: 'https://api.moonshot.ai/v1', model }, { ...source, model });
+    assert.equal('thinking' in body, false, model);
+    assert.equal('reasoning_effort' in body, false, model);
+  }
 });
 
 test('Kimi K2.7 Code always receives the qualified preserved-thinking contract', () => {

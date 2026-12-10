@@ -1,10 +1,7 @@
 /**
  * 信风 Meeting 节点 HTTP 客户端
  *
- * 从 src/convection/ui/pages/ConvectionPage.tsx 复制解耦，独立演进。
- * 封装 meeting 端点的 HTTP 调用。
- *
- * 信风独立副本，可自主演进。
+ * 封装工作流会议节点的 HTTP 调用。
  */
 
 import { backendFetch } from '../../../lib/backend-client';
@@ -25,7 +22,7 @@ export interface MeetingTokenUsage {
   total: ProviderUsage;
 }
 
-export type ToolStepStatus = 'running' | 'done' | 'error';
+export type ToolStepStatus = 'running' | 'done' | 'error' | 'unconfirmed';
 
 export interface ToolStep {
   tool: string;
@@ -92,6 +89,8 @@ export interface MeetingStatus {
 }
 
 export type MeetingBroadcastEvent =
+  | { type: 'transport-disconnected'; message: string }
+  | { type: 'transport-reconnected' }
   | { type: 'model-request'; request: ModelRequestUsage; label?: string }
   | { type: 'connected'; phase: string; round: number; runId?: string; messages: MeetingMessage[]; chairMessages: MeetingChairMessage[]; participants: MeetingParticipant[]; configuredParticipants: MeetingParticipant[]; tokenUsage?: MeetingTokenUsage; compactionNotice?: string; compactions?: MeetingStatus['compactions'] }
   | { type: 'round-start'; runId: string; startedAt: string }
@@ -100,7 +99,8 @@ export type MeetingBroadcastEvent =
   | { type: 'reasoning'; label: string; chunk: string }
   | { type: 'usage'; usage: ProviderUsage | null; tokenUsage: MeetingTokenUsage; label?: string }
   | { type: 'tool-call'; label: string; tool: string; args: Record<string, unknown> }
-  | { type: 'tool-result'; label: string; tool: string; result: string; toolImages?: ToolImageRef[]; meta?: { before?: string } }
+  | { type: 'tool-progress'; label: string; tool?: string; argumentChars: number; elapsed: number }
+  | { type: 'tool-result'; label: string; tool: string; result: string; ok?: boolean; toolImages?: ToolImageRef[]; meta?: { before?: string } }
   | { type: 'heartbeat'; label: string; phase?: string; elapsed?: number }
   | { type: 'contact-start'; label: string; target: string }
   | { type: 'contact-done'; label: string; target: string; result: string; ok: boolean }

@@ -143,6 +143,7 @@ export class CycloneSeatService {
           });
           this.changes?.publish(workshopId, 'activity', seatId);
           return { ok: true, archivePath: result.archivePath, archivedCount: result.archivedCount,
+            remainingCount: result.seat?.messages.length ?? 0,
             summary: options.mode === 'summary' };
         });
     });

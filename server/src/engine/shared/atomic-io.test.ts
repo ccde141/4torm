@@ -44,6 +44,33 @@ test('排空会等待所有已入队原子写完成', async () => {
   assert.equal(await fs.readFile(second, 'utf8'), 'second');
 });
 
+test('一个目标的写入失败仍等待其他文件完成原子替换', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-atomic-drain-failure-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const badFile = path.join(dir, 'bad.json');
+  const healthyFile = path.join(dir, 'healthy.json');
+  const unblock = Promise.withResolvers<void>();
+  const write = fs.writeFile;
+  t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
+    if (String(args[0]).startsWith(`${badFile}.`)) throw new Error('fixture write failure');
+    await unblock.promise;
+    await write(...args);
+  });
+  const failure = assert.rejects(atomicWriteFile(badFile, 'before'), /fixture write failure/);
+  const healthy = atomicWriteFile(healthyFile, 'after');
+  let finished = false;
+  const drained = assert.rejects(drainAtomicWrites().finally(() => { finished = true; }), /fixture write failure/);
+  try {
+    await failure;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+  } finally {
+    unblock.resolve();
+    await Promise.all([healthy, drained]);
+  }
+  assert.equal(await fs.readFile(healthyFile, 'utf8'), 'after');
+});
+
 test('临时文件写完后取消不替换原文件，且释放同路径写队列', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-atomic-cancel-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

@@ -20,7 +20,7 @@ const zh = {
   runUse: '两种流转方式均可选择运行方式。条件交接不支持会议节点。返工属于同一次运行；循环运行是在本次完成后重新从入口开始。',
   contactHelp: '两种流转方式都允许 Agent 联络。联络用于交流，不代替信封交接。',
   runDock: '活跃工作流', queued: '排队中', running: '运行中', waiting: '等待中', paused: '已暂停',
-  completed: '已完成', aborted: '已中止', failed: '失败', crashed: '异常结束',
+  completed: '已完成', aborted: '已中止', failed: '失败', crashed: '异常结束', needsAttention: '等待处理',
 };
 
 type WorkspaceCopy = { [K in keyof typeof zh]: string };
@@ -46,7 +46,7 @@ const en: WorkspaceCopy = {
   runUse: 'Both flow types support either run option. Conditional handoff does not support meeting nodes. Revisions stay within the same run; a repeated run starts again from the entry after the previous run finishes.',
   contactHelp: 'Both flow types allow Agent contact for communication. Contact does not replace envelope handoff.',
   runDock: 'Active workflows', queued: 'Queued', running: 'Running', waiting: 'Waiting', paused: 'Paused',
-  completed: 'Completed', aborted: 'Aborted', failed: 'Failed', crashed: 'Interrupted',
+  completed: 'Completed', aborted: 'Aborted', failed: 'Failed', crashed: 'Interrupted', needsAttention: 'Needs attention',
 };
 
 export function useWorkspaceCopy() {

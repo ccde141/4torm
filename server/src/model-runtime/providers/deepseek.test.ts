@@ -59,13 +59,15 @@ test('DeepSeek rejects malformed final output values before request dispatch', (
   }
 });
 
-test('DeepSeek V4 auto mode preserves API default thinking and removes ignored sampling', () => {
-  for (const identity of [baseIdentity, { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-pro' }]) {
+test('DeepSeek V4 enables thinking by default and removes ignored sampling', () => {
+  for (const identity of [baseIdentity, ...['deepseek-v4-pro', 'deepseek-flash'].map(model => ({
+    baseUrl: 'https://api.deepseek.com/v1', model,
+  }))]) {
     const body = normalizeChatRequestBody(identity, {
       model: identity.model, messages: [], max_tokens: 8192,
       temperature: 0.7, top_p: 0.9, presence_penalty: 0.2, frequency_penalty: 0.1,
     });
-    assert.equal('thinking' in body, false, identity.model);
+    assert.deepEqual(body.thinking, { type: 'enabled' }, identity.model);
     for (const field of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty']) {
       assert.equal(field in body, false, `${identity.model}: ${field}`);
     }
@@ -88,6 +90,14 @@ test('DeepSeek explicit thinking controls compatible request fields', () => {
   assert.deepEqual(enabled.thinking, { type: 'enabled' });
   assert.equal(enabled.reasoning_effort, 'max');
   assert.equal('temperature' in enabled, false);
+
+  const customOff = normalizeChatRequestBody({
+    ...baseIdentity,
+    customRequestParameters: { reasoning_effort: 'none' },
+  }, { model: baseIdentity.model, messages: [], temperature: 0.7 });
+  assert.equal(customOff.thinking, undefined);
+  assert.equal(customOff.reasoning_effort, 'none');
+  assert.equal(customOff.temperature, 0.7);
 });
 
 test('legacy DeepSeek model names keep their established auto-mode semantics', () => {
@@ -99,7 +109,12 @@ test('legacy DeepSeek model names keep their established auto-mode semantics', (
   }, { model: 'deepseek-reasoner', messages: [], max_tokens: 1024, temperature: 0.7 });
   assert.equal(chat.temperature, 1);
   assert.equal('thinking' in chat, false);
+  assert.equal('thinking' in reasoner, false);
   assert.equal('temperature' in reasoner, false);
+  const unknown = normalizeChatRequestBody({ ...baseIdentity, model: 'future-deepseek-model' },
+    { messages: [], temperature: 0.7 });
+  assert.equal('thinking' in unknown, false);
+  assert.equal(unknown.temperature, 0.7);
 });
 
 test('DeepSeek body-only finalization disables thinking after custom parameters are merged', () => {

@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useLocale } from '../../i18n/LocaleContext';
 import {
-  formatObservationElapsed,
+  formatObservationElapsed, observationTone,
   selectRecentTaskboardObservations,
   selectTaskboardObservations,
   type TaskboardObservation,
 } from './taskboard-observations';
 
-export default function TaskboardExecutionDock({ observations, onOpen }: {
+export default function TaskboardExecutionDock({ observations, onOpen, monsoon }: {
   observations: TaskboardObservation[];
   onOpen: (id: string) => void;
+  monsoon: boolean;
 }) {
   const { t } = useLocale();
   const active = selectTaskboardObservations(observations);
@@ -28,15 +29,18 @@ export default function TaskboardExecutionDock({ observations, onOpen }: {
     return t('chat.taskboard.failed');
   };
   return (
-    <div className="taskboard-execution-dock" style={dockStyle} aria-label={t('chat.taskboard.executing')}>
-      <div style={titleStyle}>{active.length > 0 && <span style={dotStyle} />}{active.length > 0 ? t('chat.taskboard.executing') : t('chat.taskboard.recent')}</div>
+    <div className="taskboard-execution-dock" style={monsoon ? undefined : dockStyle} aria-label={t('chat.taskboard.executing')}>
+      <div style={titleStyle}>{!monsoon && active.length > 0 && <span style={dotStyle} />}{active.length > 0 ? t('chat.taskboard.executing') : t('chat.taskboard.recent')}</div>
       {active.map(item => (
-        <button className="taskboard-execution-row" key={item.id} onClick={() => onOpen(item.id)} style={rowStyle} title={item.command}>
+        <button className={`taskboard-execution-row${monsoon ? ' work-surface work-control' : ''}`} data-work-tone={monsoon ? observationTone(item.status) : undefined}
+          key={item.id} onClick={() => onOpen(item.id)} style={monsoon ? undefined : rowStyle} title={item.command}>
           <span style={textStyle}><code style={commandStyle}>{item.command}</code>{item.progress && <span style={progressStyle}>{item.progress}</span>}</span>
           <span style={elapsedStyle}>{formatObservationElapsed(item.startedAt)}</span>
         </button>
       ))}
-      {recent.map(item => <button className="taskboard-execution-row" key={item.id} onClick={() => onOpen(item.id)} style={rowStyle} title={item.command}><code style={commandStyle}>{item.command}</code><span style={elapsedStyle}>{status(item.status)}</span></button>)}
+      {recent.map(item => <button className={`taskboard-execution-row${monsoon ? ' work-surface work-control' : ''}`} data-work-tone={monsoon ? observationTone(item.status) : undefined}
+        key={item.id} onClick={() => onOpen(item.id)} style={monsoon ? undefined : rowStyle} title={item.command}>
+        <code style={commandStyle}>{item.command}</code><span style={elapsedStyle}>{status(item.status)}</span></button>)}
     </div>
   );
 }

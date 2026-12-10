@@ -8,10 +8,12 @@ export function markObservation(message: ChatMessage): ChatMessage {
 
 /** Keep received evidence; stopping a stream does not undo tool side effects. */
 export function retainStopped(messages: ChatMessage[], id: string): ChatMessage[] {
-  return messages.map(message => message.id === id ? {
-    ...message, streamStopped: true, streamingPhase: undefined, streamingStatus: undefined,
-    streamingTool: undefined, streamingArgumentChars: undefined, phaseElapsed: undefined,
-  } : message);
+  return messages.map(message => message.id === id ? { ...clearStreamProgress(message), streamStopped: true } : message);
+}
+
+export function clearStreamProgress(message: ChatMessage): ChatMessage {
+  return { ...message, streamingPhase: undefined, streamingStatus: undefined,
+    streamingTool: undefined, streamingArgumentChars: undefined, phaseStartedAt: undefined, phaseElapsed: undefined };
 }
 
 export function reasoningSegments(content: string, breaks?: number[]): string[] {

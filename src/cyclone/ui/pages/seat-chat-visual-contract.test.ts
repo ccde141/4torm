@@ -12,7 +12,7 @@ test('气旋工位使用气旋自己的轻量工具活动卡', () => {
   assert.match(blockRows, /<BlockRow/);
 });
 
-test('气旋群聊把一名 Agent 的工具和正文收进同一个回合气泡', () => {
+test('气旋群聊在同一回合组织工具和正文', () => {
   const source = fs.readFileSync('src/cyclone/ui/pages/RoomFeedRow.tsx', 'utf8');
 
   assert.match(source, /cyclone-room-turn/);
@@ -46,7 +46,7 @@ test('气旋工位自由输入会接续挂起的 Ask，而不是开启新会话�
   const end = source.indexOf('dispatchTextRef.current', start);
   const dispatchText = start >= 0 && end > start ? source.slice(start, end) : '';
 
-  assert.match(dispatchText, /run\(pending \? 'resume' : 'chat', text\)/);
+  assert.match(dispatchText, /run\(pending \? 'resume' : 'chat', text, submission\)/);
 });
 
 test('Ask 接续时隐藏旧的未回答卡，只保留历史中的单一卡片', () => {
@@ -64,7 +64,7 @@ test('气旋工位把历史和实时回复投影到同一个回合组件', () =>
   assert.doesNotMatch(source, /<LiveReplySegments/);
 });
 
-test('气旋工位回合用一个气泡承载工作过程和最终回答', () => {
+test('气旋工位回合保留工作过程、最终回答和操作入口', () => {
   const source = fs.readFileSync('src/cyclone/ui/pages/SeatTurnCard.tsx', 'utf8');
 
   assert.match(source, /cyclone-seat-turn__bubble/);
@@ -96,5 +96,5 @@ test('工位 dispatch 状态优先关联原调用卡，仅为孤儿追加尾卡'
 test('历史 Ask 在统一回合内继续使用真实 resume 回调', () => {
   const source = fs.readFileSync('src/cyclone/ui/pages/SeatChat.tsx', 'utf8');
 
-  assert.match(source, /<SeatTurnCard key=\{item\.turn\.id\}[\s\S]*onAskReply=\{answer => run\('resume', answer\)\}/);
+  assert.match(source, /<SeatTurnCard key=\{rowKey\(item\.turn\.id\)\}[\s\S]*onAskReply=\{answer => run\('resume', answer\)\}/);
 });

@@ -1,10 +1,34 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { TideRunState, TideTask } from '../../api/tide.js';
 import { LocaleProvider } from '../../i18n/LocaleContext.js';
-import TideTaskDetail from './TideTaskDetail.js';
+import TideStreamFeedback from './TideStreamFeedback.js';
+
+const stylesheet = registerHooks({ load(url, context, nextLoad) {
+  return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : nextLoad(url, context);
+} });
+const { default: TideTaskDetail } = await import('./TideTaskDetail.js');
+stylesheet.deregister();
+
+test('Tide rotates writing copy without changing the running activity snapshot', t => {
+  let now = 11_000;
+  t.mock.method(Date, 'now', () => now);
+  const run: TideRunState = { runId: 'tide-live', status: 'running',
+    activity: { phase: 'streaming', startedAt: 10_000 } };
+  const render = () => renderToStaticMarkup(createElement(LocaleProvider, null,
+    createElement(TideStreamFeedback, { run })));
+  const opening = render().match(/(?:记潮汐日志|落墨值班簿)…/)?.[0];
+  assert.ok(opening);
+
+  now = 16_000;
+  const continued = render();
+  assert.match(continued, /输出正文 · 6s/);
+  assert.match(continued, /stream-feedback__copy--rotate/);
+  assert.notEqual(continued.match(/(?:记潮汐日志|落墨值班簿)…/)?.[0], opening);
+});
 
 test('每轮归档后运行详情仍能审查实际工具调用与结果', () => {
   const task: TideTask = {
@@ -76,6 +100,11 @@ test('删除活跃会话入口仅用于暂停且未运行的潮汐独立会话',
     createElement(LocaleProvider, null, createElement(TideTaskDetail, { task: { ...task, ...overrides },
       runs: [], runState: null, running, onViewSession() {}, onDeleteSession: async () => {}, onUpdated() {} })));
   assert.match(render(), /删除活跃会话（保留归档）/);
+  const awaitingCleanup = { targetSessionId: undefined, sessionCleanupPending: true } as const;
+  const retry = render(awaitingCleanup);
+  assert.match(retry, /重试会话清理/);
+  assert.doesNotMatch(retry, /删除活跃会话/);
+  assert.doesNotMatch(render(awaitingCleanup, true), /重试会话清理/);
   for (const html of [render({ enabled: true }), render({}, true), render({ pushMode: 'designated' }),
     render({ targetSessionId: undefined })]) assert.doesNotMatch(html, /删除活跃会话/);
 });

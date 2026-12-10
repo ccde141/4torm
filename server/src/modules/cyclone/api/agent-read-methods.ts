@@ -15,7 +15,7 @@ export function cycloneAgentReadManifests(): ModuleMethodManifest[] {
     method('listCollaborationWorkshops', 'list_collaboration_workshops',
       '列出已有气旋工作室、工位数和房间数，分页返回。', [], { limit, cursor }),
     method('readCollaborationThread', 'read_collaboration_thread',
-      '按工作室和目标读取群聊、工位、会长或主管的最近 24 条普通对话；主管用 target=supervisor、targetId=supervisor。长正文只给预览，使用游标续读。',
+      '按工作室和目标读取群聊、工位、会长或主管的最近 24 条普通对话；主管用 target=supervisor、targetId=supervisor。长正文只给预览，使用游标续读。工位或主管挂起时返回 pendingAsk，代答必须采用其中的 expectedPendingRevision。',
       ['workshopId', 'target', 'targetId'], { ...threadKeys,
         limit: { ...limit, maximum: 24 }, cursor }),
     method('readCollaborationMessage', 'read_collaboration_message',

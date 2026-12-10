@@ -8,8 +8,9 @@ import ToolRecordDetails from './ToolRecordDetails';
 
 type Execution = NonNullable<ToolCall['workflowExecution']>;
 
-export default function WorkflowExecutionCard({ execution, timestamp, toolRecord }: {
+export default function WorkflowExecutionCard({ execution, timestamp, toolRecord, historical }: {
   execution: Execution;
+  historical?: boolean;
   timestamp?: string;
   toolRecord?: Pick<ToolCall, 'params' | 'result'>;
 }) {
@@ -22,7 +23,7 @@ export default function WorkflowExecutionCard({ execution, timestamp, toolRecord
   }[phase];
 
   useEffect(() => {
-    if (phase !== 'running') return;
+    if (historical || phase !== 'running') return;
     let disposed = false;
     const sync = async () => {
       try {
@@ -41,7 +42,7 @@ export default function WorkflowExecutionCard({ execution, timestamp, toolRecord
     void sync();
     const id = setInterval(() => { void sync(); }, 2_000);
     return () => { disposed = true; clearInterval(id); };
-  }, [execution.executionId, execution.workflowId, phase]);
+  }, [execution.executionId, execution.workflowId, historical, phase]);
 
   return (
     <div className="chat__message chat__message--assistant chat__message--tool">
@@ -50,7 +51,7 @@ export default function WorkflowExecutionCard({ execution, timestamp, toolRecord
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>{t('chat.workflow.title')}</div>
         <div style={{ marginTop: '2px', fontWeight: 'var(--font-semibold)' }}>{execution.workflowName}</div>
         <div style={{ marginTop: 'var(--space-2)', color: phasePresentation[phase].tone === 'running' ? 'var(--color-accent)' : 'var(--color-text-secondary)', fontSize: 'var(--text-sm)' }}>
-          {phaseLabel}
+          {historical ? t('chat.workflow.branchReceipt') : phaseLabel}
         </div>
         {toolRecord && <ToolRecordDetails {...toolRecord} />}
         {timestamp && <div className="chat__timestamp">{timestamp}</div>}

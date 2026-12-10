@@ -2,22 +2,20 @@
  * Agent 节点 — 工作节点（琥珀色主色调）
  */
 import { useEffect, useRef, useState } from 'react';
-import { Handle, Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { NodeFace, NodeHeading, NodePort, NodeConversationAction } from './NodePresentation';
+import { nodeMinimumSize } from '../node-size';
 import { subscribe, unsubscribe } from '../../stream/unified-client';
 import { feedbackFromNodeEvent, type NodeTerminalOutcome } from '../node-feedback';
-import { useLocale } from '../../../../i18n/LocaleContext';
 
 export function AgentNode({ id, data, selected }: NodeProps) {
-  const { t } = useLocale();
-  const config = (data as any)?.config ?? {};
   const label = (data as any)?.label ?? 'Agent';
   const memo = (data as any)?.memo ?? '';
   const running = !!(window as any).__tw_running;
   const workflowId = typeof data.workflowId === 'string' ? data.workflowId : null;
   const executionId = typeof data.executionId === 'string' ? data.executionId : null;
 
-  // 订阅节点状态：busy（蓝色闪）/ envelopePending（琥珀光环）
-  const [status, setStatus] = useState<{ busy: boolean; envelopePending: boolean }>({ busy: false, envelopePending: false });
+  const [status, setStatus] = useState({ busy: false, envelopePending: false });
   // 正常完成由明确的 SSE 终态触发绿色反馈；停止和错误保留红色终态。
   const [justDone, setJustDone] = useState(false);
   const [terminal, setTerminal] = useState<Exclude<NodeTerminalOutcome, 'completed'> | null>(null);
@@ -25,13 +23,13 @@ export function AgentNode({ id, data, selected }: NodeProps) {
   useEffect(() => {
     const update = () => {
       const all = (window as any).__tw_node_status || {};
-      const my = all[id] || { busy: false, envelopePending: false };
-      if (my.busy && !prevBusyRef.current) {
+      const nextBusy = Boolean(all[id]?.busy);
+      if (nextBusy && !prevBusyRef.current) {
         setJustDone(false);
         setTerminal(null);
       }
-      prevBusyRef.current = my.busy;
-      setStatus(my);
+      prevBusyRef.current = nextBusy;
+      setStatus({ busy: nextBusy, envelopePending: Boolean(all[id]?.envelopePending) });
     };
     update();
     window.addEventListener('tw-node-status', update);
@@ -69,22 +67,15 @@ export function AgentNode({ id, data, selected }: NodeProps) {
 
   return (
     <div className={cls} onAnimationEnd={(e) => { if (e.animationName === 'tw-node-done-pop') setJustDone(false); }}>
-      <NodeResizer isVisible={!!selected} minWidth={120} minHeight={60} />
-      <Handle type="target" position={Position.Left} className="tw-handle" />
-      <div className="tw-node__icon">⚡</div>
-      <div className="tw-node__label">{label}</div>
-      {config.agentId && (
-        <div className="tw-node__sub">{config.agentId.slice(0, 12)}</div>
-      )}
-      {memo && <div className="tw-node__memo">{memo}</div>}
-      <button
-        className={`tw-node__chat-btn ${running ? 'tw-node__chat-btn--active' : 'tw-node__chat-btn--idle'}`}
-        onClick={openChat}
-        title={running ? t('tradewind.canvas.agent.openChat') : t('tradewind.canvas.agent.startFirst')}
-      >
-        {running ? t('tradewind.canvas.agent.chat') : t('tradewind.canvas.node.notRunning')}
-      </button>
-      <Handle type="source" position={Position.Right} className="tw-handle" />
+      <NodeResizer isVisible={!!selected} {...nodeMinimumSize('agent')} />
+      <NodePort type="target" position={Position.Left} className="tw-handle" />
+      <NodeFace>
+        <NodeHeading type="agent" label={label} />
+        {memo && <div className="tw-node__memo">{memo}</div>}
+        <NodeConversationAction available={running} onClick={openChat}
+          workflowId={workflowId} executionId={executionId} nodeId={id} />
+      </NodeFace>
+      <NodePort type="source" position={Position.Right} className="tw-handle" />
     </div>
   );
 }

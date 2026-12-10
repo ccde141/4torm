@@ -1,3 +1,4 @@
+import { CapabilityPage } from '../capabilities/CapabilityPage';
 import { backendFetch } from '../../lib/backend-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { McpImportPanel } from './McpImportPanel';
@@ -17,9 +18,11 @@ async function requestJson<T>(url: string, options: RequestInit | undefined, fal
 }
 
 function postOptions(payload?: unknown): RequestInit {
+  if (payload === undefined) return { method: 'POST' };
   return {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   };
 }
 
@@ -114,19 +117,17 @@ export function McpPage() {
     finally { setReconnecting(false); }
   };
 
-  if (loading) return <div className="capability-page mcp-page">{t('mcp.page.loading')}</div>;
-
   return (
-    <div className="capability-page mcp-page">
+    <CapabilityPage className="mcp-page">
       <header className="capability-header mcp-page__header">
         <div className="capability-heading mcp-page__header-text">
-          <h2 className="capability-title mcp-page__title">MCP Servers</h2>
+          <h2 data-workspace-caption className="capability-title mcp-page__title">MCP Servers</h2>
           <p className="capability-subtitle mcp-page__subtitle">{t('mcp.page.subtitle')}</p>
         </div>
         <div className="capability-actions mcp-page__actions">
-          <button className="capability-button capability-button--secondary mcp-btn" onClick={() => { setImporting(true); setFormMode(null); }}>{t('mcp.page.import')}</button>
-          <button className="capability-button capability-button--secondary mcp-btn" onClick={reconnectAll} disabled={reconnecting}>{reconnecting ? t('mcp.page.reconnecting') : t('mcp.page.reconnectAll')}</button>
-          <button className="capability-button capability-button--primary mcp-btn" onClick={() => { setFormMode('add'); setEditing(undefined); setImporting(false); }}>{t('mcp.page.add')}</button>
+          <button className="capability-button capability-button--secondary mcp-btn" disabled={loading} onClick={() => { setImporting(true); setFormMode(null); }}>{t('mcp.page.import')}</button>
+          <button className="capability-button capability-button--secondary mcp-btn" onClick={reconnectAll} disabled={loading || reconnecting}>{reconnecting ? t('mcp.page.reconnecting') : t('mcp.page.reconnectAll')}</button>
+          <button className="capability-button capability-button--primary mcp-btn" disabled={loading} onClick={() => { setFormMode('add'); setEditing(undefined); setImporting(false); }}>{t('mcp.page.add')}</button>
         </div>
       </header>
 
@@ -134,28 +135,28 @@ export function McpPage() {
       {importing && <McpImportPanel onImport={importServers} onCancel={() => setImporting(false)} />}
       {formMode && <McpServerForm key={`${formMode}:${editing?.name || ''}`} mode={formMode} initial={editing} onSave={saveServer} onCancel={() => setFormMode(null)} />}
 
-      {servers.length === 0 ? <div className="capability-empty mcp-empty">{t('mcp.page.empty')}</div> : (
-        <div className="capability-list mcp-list">
-          {servers.map(server => (
-            <article key={server.name} className={`capability-panel capability-record mcp-card${!server.enabled ? ' mcp-card--disabled' : ''}`}>
-              <div className="mcp-card__status"><span className={`mcp-card__dot${busy[server.name] ? ' mcp-card__dot--pending' : server.connected ? ' mcp-card__dot--on' : ''}`} /></div>
-              <div className="mcp-card__info">
-                <div className="mcp-card__name">{server.name}<span className="capability-badge capability-badge--accent mcp-card__badge">{TRANSPORT_LABELS[server.transport]}</span></div>
-                <div className="mcp-card__meta"><code>{serverEndpoint(server)}</code></div>
-                <div className="mcp-card__stats">{busy[server.name] || (server.connected ? t('mcp.page.toolsAvailable', { count: server.toolCount }) : server.enabled ? t('mcp.page.disconnected') : t('mcp.page.disabled'))}</div>
-              </div>
-              <div className="capability-actions mcp-card__actions">
-                <label className="mcp-toggle" aria-label={t('mcp.page.toggleLabel', { name: server.name })}>
-                  <input type="checkbox" checked={server.enabled} disabled={!!busy[server.name]} onChange={() => void runServerAction(server.name, server.enabled ? t('mcp.page.disabling') : t('mcp.page.connecting'), () => request('/api/mcp/toggle', postOptions({ name: server.name, enabled: !server.enabled })))} />
-                  <span className="mcp-toggle__slider" />
-                </label>
-                <button className="capability-button capability-button--secondary capability-button--compact mcp-btn" disabled={!!busy[server.name]} onClick={() => { setEditing(server); setFormMode('edit'); setImporting(false); }}>{t('mcp.page.edit')}</button>
-                <button className="capability-button capability-button--danger capability-button--compact mcp-btn" disabled={!!busy[server.name]} onClick={() => void removeServer(server)}>{t('mcp.page.delete')}</button>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-    </div>
+      <div className="capability-list mcp-list" aria-busy={loading}>
+        {loading && <div role="status">{t('mcp.page.loading')}</div>}
+        {!loading && servers.length === 0 && <div className="capability-empty mcp-empty">{t('mcp.page.empty')}</div>}
+        {servers.map(server => (
+          <article key={server.name} className={`capability-panel capability-record glass-panel-backing mcp-card${!server.enabled ? ' mcp-card--disabled' : ''}`}>
+            <div className="mcp-card__status"><span className={`mcp-card__dot${busy[server.name] ? ' mcp-card__dot--pending' : server.connected ? ' mcp-card__dot--on' : ''}`} /></div>
+            <div className="mcp-card__info">
+              <div className="mcp-card__name">{server.name}<span className="capability-badge capability-badge--accent mcp-card__badge">{TRANSPORT_LABELS[server.transport]}</span></div>
+              <div className="mcp-card__meta"><code>{serverEndpoint(server)}</code></div>
+              <div className="mcp-card__stats">{busy[server.name] || (server.connected ? t('mcp.page.toolsAvailable', { count: server.toolCount }) : server.enabled ? t('mcp.page.disconnected') : t('mcp.page.disabled'))}</div>
+            </div>
+            <div className="capability-actions mcp-card__actions">
+              <label className="mcp-toggle" aria-label={t('mcp.page.toggleLabel', { name: server.name })}>
+                <input type="checkbox" checked={server.enabled} disabled={!!busy[server.name]} onChange={() => void runServerAction(server.name, server.enabled ? t('mcp.page.disabling') : t('mcp.page.connecting'), () => request('/api/mcp/toggle', postOptions({ name: server.name, enabled: !server.enabled })))} />
+                <span className="mcp-toggle__slider" />
+              </label>
+              <button className="capability-button capability-button--secondary capability-button--compact mcp-btn" disabled={!!busy[server.name]} onClick={() => { setEditing(server); setFormMode('edit'); setImporting(false); }}>{t('mcp.page.edit')}</button>
+              <button className="capability-button capability-button--danger capability-button--compact mcp-btn" disabled={!!busy[server.name]} onClick={() => void removeServer(server)}>{t('mcp.page.delete')}</button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </CapabilityPage>
   );
 }

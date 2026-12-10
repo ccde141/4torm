@@ -2,7 +2,7 @@ import { loadAgent } from '../../shared/agent-loader.js';
 import { estimateCurrentInput, resolveNativeMode } from '../../shared/llm-bridge.js';
 import type { CurrentInputEstimate } from '../../shared/model-request-usage.js';
 import { loadAgentToolDefs } from '../../shared/tool-defs-loader.js';
-import { buildMeetingAgentPrompt, buildMeetingChairSystem } from './meeting-handlers.js';
+import { buildMeetingAgentPrompt, buildMeetingChairSystem } from './meeting-prompts.js';
 import { meetingContextMessages } from './meeting-compaction-context.js';
 import { buildChairContext } from './chair-context-compaction.js';
 import { buildVirtualToolDefs } from './virtual-tools.js';

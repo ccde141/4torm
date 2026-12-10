@@ -1,5 +1,7 @@
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import path from 'node:path';
+import { rebuildPausedRunPlan, type ConvectionRunPlan } from '../domain/run-plan.js';
+import type { ConvectionRoomActivity, ConvectionRoundSnapshot } from '../domain/session-snapshot.js';
 import {
   createSession,
   deleteSession,
@@ -47,15 +49,17 @@ export class ConvectionSessionService {
     private readonly onChange?: (sessionId: string) => void,
     private readonly onCompaction?: ConvectionCompactionSink,
     private readonly onModelRequest?: (sessionId: string, scope: 'public' | 'chair', request: ModelRequestUsage) => void,
+    private readonly onPlanChange?: (sessionId: string, plan: ConvectionRunPlan | null) => void,
+    private readonly roomActivity?: (sessionId: string, plan?: ConvectionRunPlan) => ConvectionRoomActivity,
   ) {}
 
-  async list(): Promise<ConvectionSessionSummary[]> {
-    const summaries = await listSessions(this.dataDir);
-    for (const summary of summaries) {
-      const session = await loadSession(this.dataDir, summary.id);
-      if (session) Object.assign(summary, await readConvectionCurrentInput(this.dataDir, session));
-    }
-    return summaries;
+  async list(): Promise<Array<ConvectionSessionSummary & { activeRound: ConvectionRoundSnapshot | null }>> {
+    const summaries = await listSessions(this.dataDir, session => readConvectionCurrentInput(this.dataDir, session));
+    return summaries.map(summary => {
+      const activity = this.roomActivity?.(summary.id, summary.runPlan);
+      return { ...summary, activeRound: activity?.activeRound ?? null,
+        runPlan: activity ? activity.runPlan ?? undefined : summary.runPlan };
+    });
   }
 
   async read(sessionId: string): Promise<ConvectionSessionData & ConvectionCurrentInput> {
@@ -105,10 +109,17 @@ export class ConvectionSessionService {
       if (member === session.chairAgentId) invalidInput('主席不能作为参与者');
       await this.assertAgent(member);
       if (!session.participantAgentIds.includes(member)) {
-        session.participantAgentIds.push(member);
-        await this.save(session);
+        await this.saveRoster(session, [...session.participantAgentIds, member]);
       }
       return [...session.participantAgentIds];
+    });
+  }
+
+  async updateTopic(sessionId: string, topic: string): Promise<void> {
+    await this.withMutationLock(sessionId, async () => {
+      const session = await this.require(sessionId);
+      session.topic = text(topic);
+      await this.save(session);
     });
   }
 
@@ -123,8 +134,7 @@ export class ConvectionSessionService {
           message: '会议至少需要一名与会 Agent；请先请入其他成员',
           source: 'convection.sessions', retryable: false,
         });
-        session.participantAgentIds = next;
-        await this.save(session);
+        await this.saveRoster(session, next);
       }
       return [...session.participantAgentIds];
     });
@@ -136,10 +146,17 @@ export class ConvectionSessionService {
       const next = identifiers(order, true);
       if (next.length === 0) invalidInput('会议至少需要一名与会 Agent');
       if (!sameMembers(next, session.participantAgentIds)) invalidInput('参与者顺序必须包含当前全部成员');
-      session.participantAgentIds = next;
-      await this.save(session);
+      if (next.some((id, index) => id !== session.participantAgentIds[index])) await this.saveRoster(session, next);
       return [...next];
     });
+  }
+
+  private async saveRoster(session: ConvectionSessionData, members: string[]): Promise<void> {
+    session.participantAgentIds = members;
+    const plan = session.runPlan;
+    if (plan?.state === 'paused') session.runPlan = rebuildPausedRunPlan(plan, members);
+    await this.save(session);
+    if (plan?.state === 'paused') this.onPlanChange?.(session.id, session.runPlan ?? null);
   }
 
   async setChair(sessionId: string, agentId: string): Promise<string> {
@@ -162,7 +179,7 @@ export class ConvectionSessionService {
     });
   }
 
-  private async withMutationLock<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+  async withMutationLock<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
     const release = tryAcquireSessionLock(identifier(sessionId));
     if (!release) throw frameworkError({ code: 'CONVECTION_SESSION_BUSY', kind: 'conflict',
       message: '对流会议正在执行，暂不能修改会话',
@@ -174,22 +191,21 @@ export class ConvectionSessionService {
     if (this.hasAgent && !await this.hasAgent(agentId)) invalidInput('Agent 不存在');
   }
 
-  async editMessage(sessionId: string, index: number, content: string): Promise<void> {
+  async editMessage(sessionId: string, messageId: string, content: string): Promise<void> {
     await this.withMutationLock(sessionId, async () => {
       const session = await this.require(sessionId);
       if (typeof content !== 'string') invalidInput('消息内容必须是字符串');
-      if (!editConvectionDisplay(session, messageIndex(index), content)) throw messageNotFound(index);
+      if (!editConvectionDisplay(session, identifier(messageId), content)) throw messageNotFound(messageId);
       clearConvectionChairContext(session);
       session.chairTokenUsage = undefined;
       await this.save(session);
     });
   }
 
-  async deleteMessage(sessionId: string, index: number): Promise<void> {
+  async deleteMessage(sessionId: string, messageId: string): Promise<void> {
     await this.withMutationLock(sessionId, async () => {
       const session = await this.require(sessionId);
-      const position = messageIndex(index);
-      if (!editConvectionDisplay(session, position)) throw messageNotFound(index);
+      if (!editConvectionDisplay(session, identifier(messageId))) throw messageNotFound(messageId);
       clearConvectionChairContext(session);
       session.chairTokenUsage = undefined;
       await this.save(session);
@@ -257,14 +273,13 @@ export class ConvectionSessionService {
     if (completed) completed.updatedAt = Date.now();
     const next: ConvectionSessionData = { ...session, compactionProgress: completed };
     next.publicMessages = summary ? [{
-      speaker: '系统', content: `[会话归档摘要]\n\n${summary}`, timestamp: Date.now(), compactionId: completed?.id,
+      speaker: '系统', content: `[会话归档摘要]\n\n${summary}`, publicContent: summary,
+      timestamp: Date.now(), compactionId: completed?.id,
     }, ...retained] : [];
     if (summary) retainConvectionDisplay(session, next, next.publicMessages[0]);
     else { next.publicDisplayHistory = undefined; next.publicDisplayContextCount = undefined; }
     next.publicExecutionDraft = undefined;
-    if (mode === 'clean') {
-      next.chairMessages = []; next.chairDisplayHistory = undefined; next.chairDisplayContextCount = undefined;
-    }
+    if (mode === 'clean') next.runPlan = undefined;
     clearConvectionChairContext(next);
     next.tokenUsage = undefined;
     next.publicLatestTokenUsage = undefined;
@@ -273,6 +288,7 @@ export class ConvectionSessionService {
     next.compactState = state;
     await this.save(next, signal);
     Object.assign(session, next);
+    if (mode === 'clean') this.onPlanChange?.(session.id, null);
     return {
       ok: true, mode, archived: `${String(archive.sequence).padStart(3, '0')}.json`,
       ...(summary ? { summary } : {}),
@@ -306,11 +322,6 @@ function optionalText(value: unknown): string | undefined {
   return value === undefined ? undefined : text(value);
 }
 
-function messageIndex(value: unknown): number {
-  if (!Number.isInteger(value) || (value as number) < 0) throw invalidInput('消息索引无效');
-  return value as number;
-}
-
 function sameMembers(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every(id => right.includes(id));
 }
@@ -326,10 +337,10 @@ function sessionNotFound(sessionId: string) {
     details: { sessionId } });
 }
 
-function messageNotFound(index: number) {
+function messageNotFound(messageId: string) {
   return frameworkError({ code: 'CONVECTION_MESSAGE_NOT_FOUND', kind: 'not_found',
     message: '对流消息不存在', source: 'convection.sessions', retryable: false,
-    details: { index } });
+    details: { messageId } });
 }
 
 function archiveFailed(cause: Error) {

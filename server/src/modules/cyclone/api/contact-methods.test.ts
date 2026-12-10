@@ -46,14 +46,14 @@ test('人类联络查询沿中心门控并按实际工作室隔离，转义长�
   await mutateContactCommunication(dataDir, workshop.id, ticket.id, current => ({ ...current,
     status: 'completed', delivered: true, acceptedAt: new Date().toISOString(), response: reply }));
   let offset = 0; let result = '';
-  do {
+  for (;;) {
     const page = await read({ ...input, offset }) as { reply: string; status: string; delivered: boolean; nextOffset?: number };
     assert.equal(page.status, 'completed'); assert.equal(page.delivered, true);
     assert.ok(JSON.stringify(page).length <= 18_000); assert.equal('dataDir' in page, false);
     result += page.reply;
     if (page.nextOffset === undefined) break;
     assert.ok(page.nextOffset > offset); offset = page.nextOffset;
-  } while (true);
+  }
   assert.equal(result, reply);
 });
 

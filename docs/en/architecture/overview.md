@@ -6,7 +6,7 @@ The 4torm interface receives human actions, the server runs agents, tools, and c
 
 The interface uses one backend connection entry for API calls, live events, uploads, and file access. It does not call model services directly from the browser. The backend owns provider configuration, credentials, model discovery, capability tests, inference, and tool execution. Local paths and loopback URLs refer to that backend environment.
 
-In the current production deployment, the backend serves both the built webpage and the API. Remote Electron loads that webpage, allowing a Linux backend to serve a Windows desktop or phone browser. Build and update the frontend and backend from the same version; this connection model does not guarantee compatibility between arbitrary versions. See [Independent Backend and Remote Clients](https://github.com/ccde141/4torm/blob/master/REMOTE.md) (Chinese) for setup.
+In the current production mode, the backend serves both the built webpage and the API. Build and update the frontend and backend from the same version; this connection model does not guarantee compatibility between arbitrary versions.
 
 ## How Work Flows
 

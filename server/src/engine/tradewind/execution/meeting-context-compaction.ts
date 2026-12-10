@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteFile } from '../../shared/atomic-io.js';
+import { frameworkError } from '../../shared/framework-error.js';
 import { loadAgent } from '../../shared/agent-loader.js';
 import { compactMessages, createCompactionCaller, serializeCompactionMessages } from '../../shared/compaction/index.js';
 import type { CompactionCommit, CompactionProgress } from '../../shared/compaction/index.js';
@@ -17,7 +18,7 @@ import { tradewindCompactionGuidance } from './compaction-guidance.js';
 import { publishMeetingCompaction } from './meeting-compaction-progress.js';
 import { withMeetingModelUsage } from './meeting-usage.js';
 import { meetingDisplaySnapshot, meetingDisplayMessages } from './meeting-display.js';
-import { buildMeetingChairSystem } from './meeting-handlers.js';
+import { buildMeetingChairSystem } from './meeting-prompts.js';
 
 /** Opening summaries are isolated from the public meeting and the originating node history. */
 export async function meetingOpeningCaller(
@@ -139,14 +140,18 @@ async function meetingCompactionOptions(
   };
 }
 
-export async function compactMeetingManually(dataDir: string, session: MeetingSessionData): Promise<void> {
+export async function compactMeetingManually(dataDir: string, session: MeetingSessionData, signal?: AbortSignal) {
   const { meetingContextMessages } = await import('./meeting-compaction-context.js');
   const options = await meetingCompactionOptions(dataDir, session, '', false);
   const chair = await loadAgent(dataDir, session.chairAgentId);
   if (!chair) throw new Error('会议会长不存在');
+  const messagesBefore = session.publicMessages.length;
   const plan = await withMeetingModelUsage(session, () => compactMessages({ ...options,
+    signal: signal ?? options.signal,
     messages: [buildMeetingChairSystem(chair, session), ...meetingContextMessages(session.publicMessages)],
     mode: 'full', reason: 'manual' }),
   event => broadcastToMeeting(session.nodeId, event, session.executionId));
-  if (!plan) throw new Error('近期会议原文已保留，暂无更早的可压缩内容');
+  if (!plan) throw frameworkError({ code: 'TRADEWIND_MEETING_CONTEXT_NOT_COMPACTABLE', kind: 'conflict',
+    message: '近期会议原文已保留，暂无更早的可压缩内容', source: 'tradewind.meeting', retryable: false });
+  return { messagesBefore, messagesAfter: session.publicMessages.length, summaryUpdated: true };
 }

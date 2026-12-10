@@ -1,4 +1,4 @@
-import type { TeamRuntime } from './runtime.js';
+import { TeamReportWriteError, type TeamRuntime } from './runtime.js';
 import { teamActivity, type TeamActivityEvent } from './activity.js';
 import { internalMessage, hasInternalMessage } from './mailbox.js';
 import type { ContextMessage } from '../../shared/types.js';
@@ -20,6 +20,7 @@ export function createTeamHandoff(runtime: TeamRuntime, emit?: (event: TeamActiv
   readDeliveryEvidence?: () => Promise<ReportDeliveryEvidence[]>): TeamHandoff {
   const offered = new Set<string>();
   const observed = new Set<string>();
+  const warned = new Set<string>();
   const pendingReports = new Map<string, StagedReport>();
   const names = new Map<string, string>();
   let evidence: Promise<ReportDeliveryEvidence[]> | undefined;
@@ -35,10 +36,10 @@ export function createTeamHandoff(runtime: TeamRuntime, emit?: (event: TeamActiv
   const notifications = async (context?: ContextMessage[]) => {
     const state = await runtime.store.read();
     for (const member of state.members) names.set(member.id, member.name);
-    const reports = state.reports.filter(report => !report.acknowledged && !report.delivery && !offered.has(report.id));
+    const reports = state.reports.filter(report => !report.branchHistory && !report.acknowledged && !report.delivery && !offered.has(report.id));
     const proof = readDeliveryEvidence && reports.length ? await (evidence ??= readDeliveryEvidence()) : [];
     const present = readReportIdentities(context ?? []);
-    const messages = (state.messages ?? []).filter(message => message.direction === 'to-main'
+    const messages = (state.messages ?? []).filter(message => !message.branchHistory && message.direction === 'to-main'
       && message.status === 'queued' && !deliveredMessages.has(message.id));
     const contents = messages.filter(message => !hasInternalMessage(context ?? [], message.id)).map(internalMessage);
     for (const message of messages) { deliveredMessages.add(message.id); pendingMessages.add(message.id); }
@@ -52,8 +53,8 @@ export function createTeamHandoff(runtime: TeamRuntime, emit?: (event: TeamActiv
       if (!observed.has(report.id)) emit?.(teamActivity('reported', fact(report), report.createdAt ?? ''));
       observed.add(report.id); fresh.push(report);
     }
-    const index = context ? pendingReportIndex(state.reports.filter(report => report.delivery
-      || pendingReports.get(report.id)?.recovered), context) : undefined;
+    const index = context ? pendingReportIndex(state.reports.filter(report => !report.branchHistory &&
+      (report.delivery || pendingReports.get(report.id)?.recovered)), context) : undefined;
     return [...contents, ...(fresh.length ? [reportNotice(fresh)] : []), ...(index ? [index] : [])];
   };
   return {
@@ -85,7 +86,14 @@ export function createTeamHandoff(runtime: TeamRuntime, emit?: (event: TeamActiv
         const messages = await notifications();
         if (messages.length) return messages;
         if (!runtime.isActive()) {
-          await runtime.wait(); // Surface persistence failures instead of pretending the team finished.
+          try { await runtime.wait(); }
+          catch (error) {
+            if (!(error instanceof TeamReportWriteError)) throw error;
+            const notices = runtime.reportWriteErrors().filter(item => !warned.has(item.runId));
+            for (const item of notices) warned.add(item.runId);
+            return [...await notifications(), ...notices.map(item =>
+              `[Agent 团队回执写入异常] 成员 ${item.memberId} 的运行 ${item.runId} 已结束，回执尚未确认写入。请用 team_wait 核验。错误：${item.error}`)];
+          }
           return notifications(); // Outcome may have committed between the read and active check.
         }
         const state = await runtime.store.read();

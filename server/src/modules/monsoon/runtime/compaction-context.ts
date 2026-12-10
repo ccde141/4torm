@@ -9,6 +9,7 @@ export const buildMonsoonCompactionContext: MonsoonCompactionContextBuilder = as
   const native = (await resolveNativeMode(input.dataDir, input.model)).native;
   const spec = turnSpec(input.dataDir, input.session.id, input.agent, input.model, native);
   const built = await buildMonsoonInputPrompt({ dataDir: input.dataDir, agent: input.agent, spec, native,
+    collaborationMode: input.session.collaborationMode,
     input: { sessionId: input.session.id, agentId: input.agent.id,
       messages: input.messages.map(message => ({ role: message.role, content: message.content })) } });
   return { messages: [{ role: 'system', content: built.systemPrompt }],

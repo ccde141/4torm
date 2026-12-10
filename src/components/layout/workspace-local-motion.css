@@ -1,0 +1,13 @@
+/* Page mounts inherit the route entrance. These effects also serve local selections
+   and are available again as soon as the user interacts inside the new workspace. */
+.page-panel[data-workspace-mount] :is(
+  .entity-presence--entering, .capability-record, .skills-group__items, .skills-group .skill-card,
+  .provider-navigator, .provider-navigator-items > *, .provider-detail-enter,
+  .provider-model-picker, .provider-model-tag, .provider-capability-panel, .provider-capability-row,
+  .provider-error-reveal, .provider-capability-message, .provider-schema-expanded,
+  .runtime-settings-section, .memory-recall-settings__level, .memory-recall-settings__timing,
+  .cy-overview, .cy-seat-card, .cy-seat-presence--entering, .cyclone-create__role,
+  .tw-workflow-card, .tw-workspace-content, .tide-detail, .tide-form
+) {
+  animation-name: none;
+}

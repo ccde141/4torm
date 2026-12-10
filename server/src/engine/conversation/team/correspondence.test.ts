@@ -41,12 +41,15 @@ test('session correspondence is durable, idempotent, scoped and only acknowledge
   assert.equal(state.messages!.find(message => message.id === 'message-one')!.status, 'queued');
   const handoff = createTeamHandoff(runtime);
   const notices = await handoff.notifications();
-  assert.match(notices.join('\n'), /Need a different source/);
+  assert.match(notices.join('\n'), /^\[Agent 团队内部消息[\s\S]*Need a different source/);
   assert.equal((await store.read()).messages!.find(message => message.id === 'report-one')!.status, 'queued');
   // A new handoff after failure can retry delivery. A retained context marker prevents duplication.
   const retry = createTeamHandoff(runtime);
   const report = state.messages!.find(message => message.id === 'report-one')!;
-  assert.deepEqual(await retry.notifications([{ role: 'user', content: internalMessage(report) }]), []);
+  const current = internalMessage(report);
+  assert.deepEqual(await createTeamHandoff(runtime).notifications([{ role: 'user', content: current }]), []);
+  const legacy = current.replace('[Agent 团队', '[工作队');
+  assert.deepEqual(await retry.notifications([{ role: 'user', content: legacy }]), []);
   await retry.inContext();
   assert.equal((await store.read()).messages!.find(message => message.id === 'report-one')!.status, 'included');
   assert.equal((await store.read()).reports.length, 0, 'progress must not finish the member');

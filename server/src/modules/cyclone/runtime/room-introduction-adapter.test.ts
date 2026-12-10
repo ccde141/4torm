@@ -18,7 +18,7 @@ test('入会介绍失败后释放工位活动与锁并保存 failed 终态', asy
     finish: async input => { finishes.push(input); return { ...input, finished: true as const }; },
   } as CycloneCommands;
   const rooms = { require: async () => ({ id: 'room-1', title: '大厅', topic: '发布',
-    participantSeatIds: [], publicMessages: [] }) } as unknown as CycloneRoomService;
+    participantSeatIds: ['seat-1'], publicMessages: [] }) } as unknown as CycloneRoomService;
   const runtime: CycloneRoomIntroductionRuntime = {
     loadSeat: async () => ({ title: '评审', agentId: 'agent-reviewer' }),
     acquireSeat: () => () => { lockReleased += 1; },
@@ -39,7 +39,7 @@ test('入会介绍失败后释放工位活动与锁并保存 failed 终态', asy
 
 test('入会介绍模型调用的用量写入公聊事件流', async () => {
   const events: unknown[] = [];
-  const room = { id: 'room-1', title: '大厅', topic: '发布', participantSeatIds: [],
+  const room = { id: 'room-1', title: '大厅', topic: '发布', participantSeatIds: ['seat-1'],
     publicMessages: [], createdAt: '', updatedAt: '' };
   const commands = {
     begin: async () => ({ operationId: 'room:cyc-1:room-1', runId: 'run-1', startedAt: 'now' }),

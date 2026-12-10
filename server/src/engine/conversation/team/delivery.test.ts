@@ -43,7 +43,7 @@ function stateFile(root: string, identity: TeamOwner = owner) {
 function runnerOptions(root: string, store: TeamStore): SessionRunnerOpts {
   return { dataDir: root, ...owner, model: 'fixture:model', temperature: 0, toolNames: [],
     toolMode: 'selected', skillIds: [], workspace: root, sandboxLevel: 'project', native: true,
-    allowAsk: false, allowDelegate: false, extension: teamExtension(runtime(store), policy) };
+    allowAsk: false, extension: teamExtension(runtime(store), policy) };
 }
 
 test('report delivery persists separately from acknowledgement and preserves its first receipt', async t => {
@@ -86,7 +86,7 @@ test('committed reports are not reinjected across turns or restart, even after t
   const events: TeamActivityEvent[] = [];
   const handoff = createTeamHandoff(runtime(store), event => events.push(event));
   t.after(() => handoff.close());
-  assert.ok((await handoff.notifications([])).join('\n').includes(report.content));
+  assert.match((await handoff.notifications([])).join('\n'), /^\[Agent 团队回报 \/ framework event/);
   assert.equal((await store.read()).reports[0].delivery, undefined);
   await handoff.inContext('main-first');
   const receipt = (await store.read()).reports[0].delivery;
@@ -99,6 +99,7 @@ test('committed reports are not reinjected across turns or restart, even after t
   t.after(() => next.close());
   assert.deepEqual(await next.notifications(), []);
   const summary = (await next.notifications([{ role: 'user', content: '[历史压缩记录] Continue the task.' }])).join('\n');
+  assert.match(summary, /^\[Agent 团队待处理回报索引 \/ framework event/);
   assert.ok(summary.includes(report.id));
   assert.ok(summary.includes(report.outcome));
   assert.ok(!summary.includes(report.content), 'compaction must not replay full error reports');
@@ -106,6 +107,8 @@ test('committed reports are not reinjected across turns or restart, even after t
   assert.deepEqual((await restored.read()).reports[0].delivery, receipt);
   assert.equal((await restored.read()).reports[0].acknowledged, false);
   assert.deepEqual(laterEvents, []);
+  const oldIndex = summary.replace('[Agent 团队', '[工作队');
+  assert.deepEqual(await next.notifications([{ role: 'user', content: oldIndex }]), []);
   await restored.acknowledge([report.id]);
   assert.deepEqual(await createTeamHandoff(runtime(restored)).notifications([]), []);
 });

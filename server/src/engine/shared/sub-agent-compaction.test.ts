@@ -21,7 +21,7 @@ function stream(content: string): Response {
     + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-async function fixture(t: test.TestContext, native: boolean, overflow: boolean, cyclone = false) {
+async function fixture(t: test.TestContext, native: boolean, overflow: boolean, cyclone = false, clipsResults = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-subagent-compact-'));
   const dataDir = path.join(root, 'data');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -42,6 +42,9 @@ async function fixture(t: test.TestContext, native: boolean, overflow: boolean, 
     thresholds: { ...policy.thresholds, monsoon: overflow || cyclone ? 240_000 : 40_000,
       tradewindConversation: overflow || cyclone ? 240_000 : 40_000,
       cycloneConversation: cyclone ? 40_000 : policy.thresholds.cycloneConversation } });
+  // The shared text ReAct loop clips each result. Drive more steps to cross the same context threshold twice.
+  const toolCount = clipsResults ? 16 : 8;
+  const providerLimit = clipsResults ? 36_000 : 70_000;
   let summaries = 0, tools = 0, rejections = 0;
   t.mock.method(globalThis, 'fetch', async (_input, init) => {
     const body = JSON.parse(String(init?.body));
@@ -52,12 +55,12 @@ async function fixture(t: test.TestContext, native: boolean, overflow: boolean, 
     }
     assert.equal(!!body.tools?.length, native, 'the fixture must exercise the selected real transport');
     const text = JSON.stringify(body.messages);
-    if (overflow && text.length > 70_000) {
+    if (overflow && text.length > providerLimit) {
       rejections++;
       return new Response('{"error":{"code":"context_length_exceeded","message":"fixture limit"}}', { status: 400 });
     }
     if (summaries) assert.ok(!text.includes('EVIDENCE-1:'), 'compressed tool output must not return to later requests');
-    const name = tools < 8 ? tool.name : 'done';
+    const name = tools < toolCount ? tool.name : 'done';
     const args = name === 'done' ? { summary: 'TASK-42 complete' } : { index: ++tools };
     if (!native) return stream(JSON.stringify({ type: 'tool_call', name, arguments: args }));
     const payload = { choices: [{ delta: { tool_calls: [{ index: 0, id: `call-${tools}-${name}`, type: 'function',
@@ -66,22 +69,22 @@ async function fixture(t: test.TestContext, native: boolean, overflow: boolean, 
       { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const events: SubAgentEvent[] = [];
-  return { dataDir, events, summaries: () => summaries, rejections: () => rejections,
-    params: { dataDir, agentId: 'worker', task: 'Complete TASK-42.', context: '', systemPrompt: '',
+  return { dataDir, events, toolCount, summaries: () => summaries, rejections: () => rejections,
+    params: { dataDir, workspaceDir: path.join(root, 'workflow-workspace'), agentId: 'worker', task: 'Complete TASK-42.', context: '', systemPrompt: '',
       signal: new AbortController().signal, maxRounds: 20, emit: (event: SubAgentEvent) => events.push(event) } };
 }
 
 for (const [entry, run] of [['shared', runShared], ['tradewind', runTradewind]] as const) {
   for (const native of [true, false]) for (const overflow of [false, true]) {
     test(`${entry} ${native ? 'native' : 'text'} delegation repeatedly compacts via ${overflow ? 'overflow' : 'threshold'} and reaches done`, async t => {
-      const f = await fixture(t, native, overflow);
+      const f = await fixture(t, native, overflow, false, entry === 'tradewind' && !native);
       const result = await run(f.params);
       assert.equal(result.status, 'success', result.error);
       assert.equal(result.summary, 'TASK-42 complete');
       assert.ok(f.summaries() >= 2);
       assert.equal(f.rejections() > 0, overflow);
       assert.deepEqual(f.events.filter(event => event.type === 'tool_call').map(event => event.data.args.index),
-        Array.from({ length: 8 }, (_, index) => index + 1));
+        Array.from({ length: f.toolCount }, (_, index) => index + 1));
       assert.equal(f.events.filter(event => event.type === 'done' || event.type === 'error').length, 1);
     });
   }
@@ -119,7 +122,7 @@ test('a large truncated JSON envelope survives compaction intact until continuat
     assert.ok(history.at(-1)?.content.startsWith('[System: continuation]'));
     return { content: 'END"}}', finishReason: 'stop' };
   } }, { dataDir: f.dataDir, model: 'fixture:model', agent: { id: 'worker', name: 'Worker', model: 'fixture:model',
-    rolePrompt: '', tools: [], skills: [], toolMode: 'selected', temperature: 0, workspace: '', sandboxLevel: 'project' } });
+    rolePrompt: '', promptProfile: 'balanced', tools: [], skills: [], toolMode: 'selected', temperature: 0, workspace: '', sandboxLevel: 'project' } });
   const result = await runTextSubAgentLoop({ messages, signal: f.params.signal, maxRounds: 2,
     callModel: onPartial => callPreparedModel(llm, messages, f.params.signal, { onChunk: onPartial }),
     callTool: async () => assert.fail('done is interpreted only after its JSON envelope is complete') });

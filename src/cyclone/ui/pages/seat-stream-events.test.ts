@@ -107,3 +107,45 @@ test('主管联络忙线如实显示未送达，不误完成前一个普通工�
   assert.equal(contact.kind === 'contact' ? contact.deliveryState : null, 'busy');
   assert.equal(contact.kind === 'contact' ? contact.status : null, 'error');
 });
+test('工位流式反馈独立投影思考、工具准备与正文，询问时结束写入', () => {
+  const live = emptyLive();
+  assert.equal(live.streamFeedback?.phase, 'llm-waiting');
+  applySeatEvent({ type: 'heartbeat', phase: 'llm-waiting', elapsed: 8500 }, live);
+  assert.equal(live.streamFeedback?.elapsedSeconds, 8);
+  applySeatEvent({ type: 'reasoning', content: '先核对。' }, live);
+  assert.equal(live.streamFeedback?.phase, 'reasoning');
+  applySeatEvent({ type: 'tool-progress', tool: 'read_file', argumentChars: 95, elapsed: 1200 }, live);
+  assert.equal(live.streamFeedback?.argumentChars, 95);
+  assert.equal(live.streamFeedback?.target, undefined);
+  applySeatEvent({ type: 'tool-call', tool: 'read_file', args: { path: 'notes.md' } }, live);
+  assert.equal(live.streamFeedback?.target, 'notes.md');
+  applySeatEvent({ type: 'token', content: '资料已核对。' }, live);
+  assert.equal(live.streamFeedback?.phase, 'model-output');
+  applySeatEvent({ type: 'ask', question: '接下来做什么？' }, live);
+  assert.equal(live.streamFeedback, undefined);
+});
+
+test('同一工位回合校准阶段计时时保留微文案种子', ({ mock }) => {
+  const time = mock.method(Date, 'now', () => 100_000);
+  const live = emptyLive();
+  assert.equal(live.streamFeedback?.copySeed, 100_000);
+  assert.equal(live.streamFeedback?.copyPhaseVisits?.['llm-waiting'], 1);
+  time.mock.mockImplementation(() => 108_400);
+  applySeatEvent({ type: 'heartbeat', phase: 'llm-waiting', elapsed: 8100 }, live);
+  assert.equal(live.streamFeedback?.startedAt, 100_300);
+  assert.equal(live.streamFeedback?.copySeed, 100_000);
+  assert.equal(live.streamFeedback?.copyPhaseVisits?.['llm-waiting'], 1);
+  time.mock.mockImplementation(() => 109_000);
+  applySeatEvent({ type: 'token', content: '已核对。' }, live);
+  assert.equal(live.streamFeedback?.startedAt, 109_000);
+  assert.equal(live.streamFeedback?.copySeed, 100_000);
+  assert.equal(live.streamFeedback?.copyPhaseVisits?.['model-output'], 1);
+
+  applySeatEvent({ type: 'tool-call', tool: 'read_file', args: { path: 'a' } }, live);
+  applySeatEvent({ type: 'tool-result', tool: 'read_file', result: '资料', ok: true }, live);
+  assert.equal(live.streamFeedback?.copyPhaseVisits?.['llm-waiting'], 2);
+  applySeatEvent({ type: 'token', content: '补充一段。' }, live);
+  applySeatEvent({ type: 'token', content: '接着说。' }, live);
+  assert.equal(live.streamFeedback?.copyPhaseVisits?.['model-output'], 2);
+  assert.equal(emptyLive().streamFeedback?.copySeed, 109_000);
+});

@@ -24,7 +24,10 @@ import { withCycloneContextChange } from './context-compaction-transaction.js';
 import { finishCycloneCompaction, recoveredCycloneCompaction } from '../../../engine/cyclone/compaction-progress.js';
 import { listWorkshopContactCommunications, type ContactCommunication } from '../../../engine/cyclone/contact-communication-store.js';
 import { trackCyclonePreparation } from './execution-preparation.js';
+import { pendingInputFingerprint, requireCurrentAsk } from '../domain/pending-input.js';
 import type { CycloneSupervisorSummary } from '../domain/supervisor-view.js';
+import type { CycloneDelegatedAskAnswer } from '../../../engine/cyclone/types.js';
+import { describeDelegatedAnswer } from '../../../engine/cyclone/seat-tool-registration.js';
 
 export interface PreparedSupervisorChat {
   execution: CycloneExecutionSnapshot;
@@ -74,8 +77,16 @@ export class CycloneSupervisorService {
   }
   async startDelegated(workshopId: string, text: string,
     origin: Extract<SupervisorGoalOrigin, { kind: 'agent' }>, signal?: AbortSignal): Promise<CycloneExecutionSnapshot> {
+    return this.launchDelegated({ workshopId, mode: 'delegated', text, origin }, signal);
+  }
+  async answerDelegated(workshopId: string, text: string, delegatedAnswer: CycloneDelegatedAskAnswer,
+    signal?: AbortSignal): Promise<CycloneExecutionSnapshot> {
+    return this.launchDelegated({ workshopId, mode: 'resume', text, delegatedAnswer }, signal);
+  }
+  private async launchDelegated(input: SupervisorTurnInput & { workshopId: string },
+    signal?: AbortSignal): Promise<CycloneExecutionSnapshot> {
     signal?.throwIfAborted();
-    const prepared = await this.prepare({ workshopId, mode: 'delegated', text, origin });
+    const prepared = await this.prepare(input);
     if (signal?.aborted) {
       await prepared.dispose(signal.reason);
       signal.throwIfAborted();
@@ -95,15 +106,26 @@ export class CycloneSupervisorService {
       throw failure('主管当前没有可自动接续的已确认目标');
     }
     if (input.mode !== 'resume' && supervisor.pending) throw failure('主管正在等待人类回答');
+    const expected = input.mode === 'resume' ? input.delegatedAnswer?.expectedPendingRevision : undefined;
+    if (expected) requireCurrentAsk(supervisor, expected);
     const execution = await this.commands.begin({ workshopId: input.workshopId,
       targetKind: 'supervisor', targetId: 'supervisor', agentId: supervisor.agentId,
-      phase: input.mode === 'resume' ? 'supervisor-resume' : 'supervisor-chat' });
+      phase: input.mode === 'resume' ? 'supervisor-resume' : 'supervisor-chat' },
+    input.mode === 'resume' ? pendingInputFingerprint(supervisor) : undefined);
+    if (expected) {
+      try { requireCurrentAsk(await loadSupervisor(this.dataDir, input.workshopId), expected); }
+      catch (error) {
+        await this.commands.finish({ ...execution, status: 'failed', error: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
+    }
     let started = false;
     let finished = false;
-    const finish = async (status: 'completed' | 'failed' | 'aborted', error?: unknown) => {
+    const finish = async (status: 'completed' | 'failed' | 'aborted', error?: unknown, pendingInput?: string) => {
       if (finished) return;
       finished = true;
       await this.commands.finish({ ...execution, status,
+        ...(pendingInput ? { pendingInput } : {}),
         ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}) });
       this.changed(input.workshopId);
     };
@@ -111,7 +133,8 @@ export class CycloneSupervisorService {
     return trackCyclonePreparation(this.commands, { execution, run: async onEvent => {
       if (started || finished) throw failure('主管执行已经开始或结束');
       started = true;
-      const handle = this.activity.begin(execution, input.text);
+      const handle = this.activity.begin(execution, input.mode === 'resume' && input.delegatedAnswer
+        ? describeDelegatedAnswer(input.delegatedAnswer.source, input.text) : input.text);
       const emit = (event: unknown) => {
         if (event && typeof event === 'object') handle.emit(event as Record<string, unknown>);
         onEvent?.(event);
@@ -128,7 +151,9 @@ export class CycloneSupervisorService {
         throwForReActFailure(result.termination);
         const aborted = signal.aborted || result.termination.status === 'aborted';
         if (aborted) await mutateSupervisor(this.dataDir, input.workshopId, current => { current.followUpPaused = true; });
-        await finish(aborted ? 'aborted' : 'completed');
+        const pendingInput = !aborted && result.termination.status === 'waiting'
+          ? pendingInputFingerprint(await loadSupervisor(this.dataDir, input.workshopId)) : undefined;
+        await finish(aborted ? 'aborted' : 'completed', undefined, pendingInput);
         emit({ type: 'done' });
         if (!aborted && !result.suspended) this.kick(input.workshopId);
       } catch (error) {
@@ -262,6 +287,7 @@ export class CycloneSupervisorService {
       }, async started => {
         const current = await loadSupervisor(this.dataDir, workshopId);
         if (current.pending) throw failure('请先回答主管的问题');
+        if (mode === 'summary' && !current.agentId) throw failure('请先选择主管 Agent', 'validation');
     if (mode === 'clear') await this.reconcileCommunicationReceipts(workshopId);
     const inboxBefore = mode === 'clear'
       ? (await readPendingSupervisorInformation(this.dataDir, workshopId)).map(item => item.id) : [];
@@ -282,7 +308,7 @@ export class CycloneSupervisorService {
         const summary = compacted?.summary;
         if (mode === 'summary' && !summary?.trim()) throw failure('摘要为空，原会话保留', 'io');
         signal?.throwIfAborted();
-        await mutateSupervisor(this.dataDir, workshopId, next => {
+        const remainingCount = await mutateSupervisor(this.dataDir, workshopId, next => {
           const before = next.messages;
           next.messages = summary ? [{ role: 'system', content: `[会话归档摘要]\n${summary}` },
             ...retainedCycloneMessages(before, compacted!)] : [];
@@ -297,9 +323,10 @@ export class CycloneSupervisorService {
           }
           next.compactState = { disabled: false, archiveSeq: (next.compactState?.archiveSeq ?? 0) + 1,
             lastCompactAt: new Date().toISOString() };
+          return next.messages.length;
         }, signal);
         this.changed(workshopId);
-        return { ok: true, archivePath, archivedCount: current.messages.length, summary: mode === 'summary' };
+        return { ok: true, archivePath, archivedCount: current.messages.length, remainingCount, summary: mode === 'summary' };
       });
   }
   taskboard(workshopId: string) { return loadSupervisor(this.dataDir, workshopId)

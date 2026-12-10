@@ -46,8 +46,38 @@ test('未收到结果的历史调用明确标为未完成，保留用户消息ID
   ]);
   assert.equal(result[0].messageId, 'human-one');
   assert.equal(result[1].toolSteps?.[0].status, 'error');
+  assert.equal(result[1].toolSteps?.[0].unexecuted, true);
   assert.match(result[1].toolSteps?.[0].result ?? '', /未收到/);
   assert.deepEqual(result[1].toolSteps?.[0].args, { raw: '{invalid}' });
+});
+
+test('未得到回答的原生询问保留正文和询问，未执行的普通工具仍标记错误', () => {
+  const result = projectNodeHistory([{
+    role: 'assistant', content: '两项都已核对。', toolCalls: [
+      { id: 'ask', name: 'ask', arguments: '{"question":"先处理哪项？","options":["甲","乙"]}' },
+      { id: 'ordinary', name: 'inspect', arguments: '{}' },
+    ],
+  }]);
+  assert.equal(result[0].content, '两项都已核对。');
+  assert.deepEqual(result[0].toolSteps?.[0], {
+    tool: 'ask', args: { question: '先处理哪项？', options: ['甲', '乙'] }, status: 'pending',
+  });
+  assert.equal(result[0].toolSteps?.[1].status, 'error');
+});
+
+test('文本询问在回答前后都投影成结构化询问，回答包装不会独立显示', () => {
+  const final = { role: 'assistant', content: '两项都已核对。' } as const;
+  const question = { role: 'assistant',
+    content: '{"type":"tool_call","name":"ask","arguments":{"question":"先处理哪项？"}}' } as const;
+  const waiting = projectNodeHistory([final, question]);
+  assert.equal(waiting[0].content, final.content);
+  assert.deepEqual(waiting[1].toolSteps, [{ tool: 'ask', args: { question: '先处理哪项？' }, status: 'pending' }]);
+  assert.equal(waiting[1].content, '');
+  const answered = projectNodeHistory([final, question, {
+    role: 'user', content: '{"type":"tool_result","name":"ask","content":"甲","ok":true}',
+  }]);
+  assert.equal(answered.length, 2);
+  assert.deepEqual(answered[1].toolSteps, [{ tool: 'ask', args: { question: '先处理哪项？' }, result: '甲', status: 'done' }]);
 });
 
 test('当前原生批次缺回执时不能借用后续轮次复用ID的回执或截图', () => {

@@ -130,7 +130,7 @@ export function useTideEntities(active: boolean) {
   const openTask = useCallback((task: TideTask, recent?: TideRunRecord[],
     initialRunState?: TideRunState | null) => {
     replaceIdentity(selectTideTask(identityRef.current, task.agentId, task.id));
-    setTaskDetail(task); setViewingSession(null); setRuns(recent ?? []);
+    setTaskDetail(recent !== undefined ? task : null); setViewingSession(null); setRuns(recent ?? []);
     setRunState(initialRunState ?? null);
     if (!recent || initialRunState === undefined) void refreshTask().catch(() => {});
   }, [refreshTask, replaceIdentity]);
@@ -175,12 +175,8 @@ export function useTideEntities(active: boolean) {
 
   const selection = identity.selection;
   const selectedAgent = agents.find(agent => agent.id === identity.agentId) ?? null;
-  const selectedTask = selection?.kind === 'task'
-    ? overview.tasks.find(task => task.id === selection.taskId
-      && task.agentId === selection.agentId)
-      ?? (taskDetail?.id === selection.taskId && taskDetail.agentId === selection.agentId
-        ? taskDetail : null)
-    : null;
+  const selectedTask = selection?.kind === 'task' && taskDetail?.id === selection.taskId
+    && taskDetail.agentId === selection.agentId ? taskDetail : null;
   const selectedSession = selection?.kind === 'session'
     && viewingSession?.id === selection.sessionId
     && viewingSession.agentId === selection.agentId ? viewingSession : null;

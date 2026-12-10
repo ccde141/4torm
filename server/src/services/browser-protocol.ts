@@ -17,7 +17,12 @@ export interface BrowserTarget {
 }
 
 export interface BrowserSnapshot {
-  frame: Buffer;
+  frame?: Buffer;
+  frameFresh?: boolean;
+  frameError?: string;
+  pageStatus?: 'loading' | 'ready' | 'crashed' | 'failed';
+  generation?: number;
+  viewport?: { width: number; height: number; scrollX: number; scrollY: number; dpr?: number };
   title: string;
   url: string;
   text: string;

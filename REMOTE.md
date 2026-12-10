@@ -33,24 +33,6 @@ bash scripts/linux/backend.sh
 
 后端只信任 `FOURTORM_PUBLIC_ORIGIN` 配置的远程网页来源；推荐直接使用后端提供的网页，使 API、SSE 和文件请求保持同源。不要把未配置访问口令的本机后端通过其他转发工具直接公开。
 
-## Docker
-
-仓库提供 `Dockerfile` 和 `compose.yaml`。构建上下文只包含源码、文档站和内置素材，不包含本机的会话、模型密钥或运行记录。容器以非 root 用户运行，首次使用的数据目录会补齐内置工具和技能，已有文件不会被覆盖。
-
-先在仓库之外准备配置目录，其中包含 `access-token`、`cert.pem`、`key.pem`。文件需要让容器用户 UID 1000 可读。在 Linux 上设置：
-
-```sh
-export FOURTORM_CONFIG_DIR=/absolute/config/4torm
-export FOURTORM_PUBLIC_ORIGIN=https://4torm.example:3001
-export FOURTORM_TLS_SERVERNAME=4torm.example
-export FOURTORM_BIND_ADDRESS=0.0.0.0
-docker compose up --build -d
-```
-
-默认端口映射仅绑定宿主机 `127.0.0.1`；上面的 `FOURTORM_BIND_ADDRESS` 才会让其他设备连接。`FOURTORM_PORT` 可修改宿主机端口，并同步修改公开 HTTPS 地址。数据保存在 `4torm-data` 命名卷，更新镜像不会删除它；不要用 `docker compose down -v` 清理正在使用的数据卷。查看后端日志使用 `docker compose logs -f backend`。
-
-默认镜像不下载浏览器工具的 Chromium。需要浏览器自动化时，在首次构建前设置 `FOURTORM_INSTALL_BROWSER=1`；这会增加镜像体积并安装对应系统依赖。容器中的浏览器运行在后端，不能在远程 Electron 中嵌入为本机执行窗口。
-
 ## Windows 或 Linux 桌面连接远程后端
 
 浏览器直接打开 `FOURTORM_PUBLIC_ORIGIN` 配置的地址即可。需要沿用 Electron 窗口时，先设置远程地址，再启动桌面程序。Windows PowerShell：
@@ -70,6 +52,4 @@ FOURTORM_BACKEND_URL=https://4torm.example:3001 bash scripts/linux/start.sh
 
 ## 模型服务地址指向哪里
 
-模型列表、能力检测、对话和压缩都由后端请求。界面中填写的 `127.0.0.1` 指向后端所在环境：独立 Linux 后端指向那台 Linux；Docker 后端则指向容器本身。
-
-模型引擎部署在另一个容器时，使用同一 Docker 网络中的服务名，例如 `http://inference:8080/v1`。模型引擎部署在 Docker 宿主机时，可使用 Compose 提供的 `host.docker.internal`；引擎必须监听容器能够访问的地址，单纯绑定宿主机 `127.0.0.1` 的服务不能通过宿主机网关访问。模型服务在另一台机器时，填写那台机器的可达地址。无需为模型引擎配置浏览器 CORS。
+模型列表、能力检测、对话和压缩都由后端请求。界面中填写的 `127.0.0.1` 指向运行后端的 Linux 主机。模型服务在另一台机器时，填写后端可访问的模型服务地址。无需为模型引擎配置浏览器 CORS。

@@ -5,8 +5,10 @@ import type { ConvectionSessionService } from './session-service.js';
 import type { ResolvedOutputBudget } from '../../../engine/collaboration/contracts.js';
 import type { ConvectionSessionData } from '../infrastructure/session-store.js';
 import type { ConvectionRoundKind } from '../domain/session-snapshot.js';
+import { publicConvectionSpeech } from '../execution/compaction-context.js';
 import type { ConvectionRunRepository } from '../infrastructure/run-repository.js';
 import { readDiscussionRounds, type DiscussionScope, type DiscussionRound } from './discussion-round-reader.js';
+import { convectionDisplayMessages, convectionChairDisplayMessages } from './display-history.js';
 
 export interface LiveDiscussionView {
   session: ConvectionSessionData;
@@ -15,6 +17,8 @@ export interface LiveDiscussionView {
   speaker: string;
   draft: string;
   message?: string;
+  speakingAgentId?: string;
+  startedStep?: number;
 }
 
 export interface CreateDiscussionInput {
@@ -50,52 +54,65 @@ export class ConvectionDiscussionService {
   ) {}
 
   async listRounds(sessionId: string, scope: DiscussionScope,
-    budget: ResolvedOutputBudget, cursor?: string) {
-    const session = this.live?.(sessionId)?.session ?? await this.sessions.require(sessionId);
-    const rounds = await readDiscussionRounds(this.dataDir, session, scope);
+    budget: ResolvedOutputBudget, cursor?: string, publishedOnly = false) {
     const active = this.live?.(sessionId);
-    includeActive(rounds, active, scope);
+    const session = (!publishedOnly && active?.session) || await this.sessions.require(sessionId);
+    const rounds = await readDiscussionRounds(this.dataDir, session, scope, publishedOnly);
+    includeActive(rounds, active, scope, publishedOnly);
+    const records = new Map((await this.runs?.history() ?? [])
+      .filter(run => run.sessionId === sessionId && run.round === scope)
+      .map(run => [run.runId, run]));
+    const included = new Set(rounds.map(round => round.roundId));
+    const recordOnly = [...records.keys()].filter(id => !included.has(id));
     const ordered = rounds.reverse();
+    if (recordOnly.length) {
+      // A resumed or silent round can fail before any public message is written.
+      const startedAt = (round: DiscussionRound) => {
+        const run = records.get(round.roundId);
+        return run ? Date.parse(run.startedAt) : round.messages[0]?.timestamp ?? 0;
+      };
+      ordered.push(...recordOnly.map(id => emptyRecordedRound(id, scope)));
+      ordered.sort((left, right) => startedAt(right) - startedAt(left));
+    }
     const offset = cursor ? ordered.findIndex(round => round.roundId === cursor) + 1 : 0;
     if (cursor && offset === 0) throw discussionError('CONVECTION_ROUND_CURSOR_INVALID',
       '对流轮次游标无效或已过期');
     const page = ordered.slice(offset, offset + (budget.items ?? 20));
-    const statuses = new Map((await this.runs?.history() ?? [])
-      .filter(run => run.sessionId === sessionId && run.round === scope)
-      .map(run => [run.runId, run.status]));
-    return { sessionId, scope, items: page.map(round => ({
-      roundId: round.roundId, preciseIdentity: round.preciseIdentity,
-      archived: round.archived, messageCount: round.messages.length,
-      opening: round.messages[0]?.content.slice(0, 200) ?? '',
-      status: active?.round === scope && active.runId === round.roundId
-        ? 'running' : statuses.get(round.roundId) ?? 'unknown',
-      complete: completion(active?.round === scope && active.runId === round.roundId
-        ? 'running' : statuses.get(round.roundId) ?? 'unknown'),
-    })), truncated: offset + page.length < ordered.length,
+    return { sessionId, scope, items: page.map(round => {
+      const recorded = records.get(round.roundId);
+      const status = active?.round === scope && active.runId === round.roundId ? 'running' : recorded?.status ?? 'unknown';
+      return { roundId: round.roundId, preciseIdentity: round.preciseIdentity,
+        archived: round.archived, messageCount: round.messages.length,
+        opening: round.messages[0]?.content.slice(0, 200) ?? '', status, complete: completion(status),
+        ...(recorded?.seatResults ? { seatResults: recorded.seatResults } : {}) };
+    }), truncated: offset + page.length < ordered.length,
     ...(offset + page.length < ordered.length ? {
       nextCursor: page.at(-1)?.roundId,
     } : {}) };
   }
 
   async readRound(sessionId: string, roundId: string, scope: DiscussionScope,
-    budget: ResolvedOutputBudget) {
+    budget: ResolvedOutputBudget, publishedOnly = false) {
     const active = this.live?.(sessionId);
-    const session = active?.session ?? await this.sessions.require(sessionId);
-    const rounds = await readDiscussionRounds(this.dataDir, session, scope);
-    includeActive(rounds, active, scope);
-    const round = rounds.find(item => item.roundId === roundId);
+    const session = (!publishedOnly && active?.session) || await this.sessions.require(sessionId);
+    const rounds = await readDiscussionRounds(this.dataDir, session, scope, publishedOnly);
+    includeActive(rounds, active, scope, publishedOnly);
+    const candidate = await this.runs?.get(sessionId, roundId);
+    const record = candidate?.round === scope ? candidate : undefined;
+    const round = rounds.find(item => item.roundId === roundId)
+      ?? (record && emptyRecordedRound(roundId, scope));
     if (!round) throw discussionError('CONVECTION_ROUND_NOT_FOUND', '对流轮次不存在');
     const running = active?.round === scope && active.runId === roundId;
     const selected = round.messages.slice(-(budget.items ?? 20));
     const bounded = boundMessages(selected, budget.textChars ?? 8_000,
       budget.textLines ?? 160);
-    const record = await this.runs?.get(sessionId, roundId);
     const status = running ? 'running' : record?.status ?? 'unknown';
     return { sessionId, roundId, scope, preciseIdentity: round.preciseIdentity,
       archived: round.archived, status, complete: completion(status),
       messages: bounded.messages,
+      ...(record?.seatResults ? { seatResults: record.seatResults } : {}),
       truncated: round.messages.length > selected.length || bounded.truncated,
-      ...(running ? { notice: '本轮尚未完成；末条发言可能是未落盘草稿。' } : {}),
+      ...(running ? { notice: publishedOnly ? '本轮仍在进行，当前仅含已发布的发言。' : '本轮尚未完成；末条发言可能是未落盘草稿。' } : {}),
     };
   }
 
@@ -136,19 +153,61 @@ export class ConvectionDiscussionService {
   }
 
   async read(sessionId: string, budget: ResolvedOutputBudget,
-    scope: 'public' | 'chair' = 'public'): Promise<DiscussionView> {
+    scope: 'public' | 'chair' = 'public', publishedOnly = false): Promise<DiscussionView> {
     const active = this.live?.(sessionId);
-    const session = active?.session ?? await this.sessions.require(sessionId);
+    const session = (!publishedOnly && active?.session) || await this.sessions.require(sessionId);
+    return this.project(session, budget, scope, publishedOnly, active);
+  }
+
+  /** Human conference SSE starts buffering at this synchronous read, before catalog or disk IO. */
+  captureActiveConference(sessionId: string) {
+    const active = this.live?.(sessionId);
+    if (!active) return undefined;
+    const { session } = active;
+    const budget = { items: 30, textChars: 16_000, textLines: 320 };
+    const live = this.project(session, budget, 'public', false, active, true);
+    const publicMessages = convectionDisplayMessages(session);
+    const lastPublic = publicMessages.at(-1);
+    // A completed public reply is appended before its save and agent-done frame. Keep that row
+    // addressable by the pending done frame, including repeated seats of the same participant.
+    if (active.round === 'public' && active.startedStep !== undefined && session.runPlan
+      && session.runPlan.currentStepIndex > active.startedStep && lastPublic?.runId === active.runId
+      && lastPublic.agentId === active.speakingAgentId && !lastPublic.execution) {
+      publicMessages[publicMessages.length - 1] = { ...lastPublic, execution: { status: 'running' } };
+    }
+    const chairMessages = convectionChairDisplayMessages(session);
+    const lastChair = chairMessages.at(-1);
+    const chairWriting = active.round === 'chair' && active.speakingAgentId
+      && lastChair?.role === 'assistant' && lastChair.runId === active.runId;
+    const chairLive = active.round === 'chair' ? this.project(session, budget, 'chair', false,
+      chairWriting ? { ...active, draft: '' } : active, true) : undefined;
+    return structuredClone({ live, chairLive, runPlan: session.runPlan,
+      activeTranscript: { publicMessages, chairMessages: chairWriting
+        ? [...chairMessages.slice(0, -1), { ...lastChair, streaming: true }] : chairMessages,
+        compactionNotice: session.compactionNotice, chairCompactionNotice: session.chairCompactionNotice },
+      compactionProgress: session.compactionProgress, chairCompactionProgress: session.chairCompactionProgress });
+  }
+
+  savedConference(session: ConvectionSessionData) {
+    return this.project(session, { items: 30, textChars: 16_000, textLines: 320 }, 'public', false);
+  }
+
+  private project(session: ConvectionSessionData, budget: ResolvedOutputBudget,
+    scope: 'public' | 'chair', publishedOnly: boolean, active?: LiveDiscussionView | null, completeDraft = false): DiscussionView {
     const limit = budget.items ?? 20;
     const source: DiscussionView['messages'] = scope === 'chair'
       ? session.chairMessages.map(message => ({ speaker: message.role, content: message.content }))
-      : session.publicMessages.map(message => ({ speaker: message.speaker,
-        content: message.content, timestamp: message.timestamp }));
-    if (active?.round === scope && active.draft) source.push({
-      speaker: active.speaker, content: active.draft, complete: false,
-    });
+      : session.publicMessages.flatMap(message => {
+        const content = publishedOnly ? publicConvectionSpeech(message) : message.content;
+        return content === undefined ? [] : [{ speaker: message.speaker, content, timestamp: message.timestamp }];
+      });
+    const draft = !publishedOnly && active?.round === scope && active.draft
+      ? { speaker: active.speaker, content: active.draft, complete: false } : undefined;
+    if (draft && !completeDraft) source.push(draft);
     const selected = source.slice(-limit);
     const bounded = boundMessages(selected, budget.textChars ?? 8_000, budget.textLines ?? 160);
+    // Feed deltas append to the entire current text. Budgeting this draft would discard its prefix on refresh.
+    if (draft && completeDraft) bounded.messages.push(draft);
     return {
       sessionId: session.id, title: session.title, topic: session.topic,
       chairAgentId: session.chairAgentId,
@@ -156,8 +215,8 @@ export class ConvectionDiscussionService {
       messages: bounded.messages,
       truncated: source.length > selected.length || bounded.truncated,
       ...(scope === 'chair' ? { empty: source.length === 0 } : {}),
-      ...(active ? { activeRound: { round: active.round, runId: active.runId },
-        notice: '会议成员尚未完全回复完成；以上是当前快照，末条发言可能被截断。' } : {}),
+      ...(active && (!publishedOnly || active.round === scope) ? { activeRound: { round: active.round, runId: active.runId },
+        notice: publishedOnly ? '本轮仍在进行，当前仅含已发布的发言。' : '会议成员尚未完全回复完成；以上是当前快照，末条发言可能被截断。' } : {}),
     };
   }
 
@@ -174,22 +233,26 @@ export class ConvectionDiscussionService {
   }
 }
 
+function emptyRecordedRound(roundId: string, scope: DiscussionScope): DiscussionRound {
+  return { roundId, scope, preciseIdentity: true, archived: false, messages: [] };
+}
+
 function completion(status: string): boolean | null {
   if (status === 'unknown') return null;
   return status === 'completed';
 }
 
 function includeActive(rounds: DiscussionRound[], active: LiveDiscussionView | null | undefined,
-  scope: DiscussionScope): void {
+  scope: DiscussionScope, publishedOnly: boolean): void {
   if (!active || active.round !== scope) return;
   let round = rounds.find(item => item.roundId === active.runId);
   if (!round) {
     round = { roundId: active.runId, scope, preciseIdentity: true,
-      archived: false, messages: active.message
+      archived: false, messages: !publishedOnly && active.message
         ? [{ speaker: '人类', content: active.message }] : [] };
     rounds.push(round);
   }
-  if (active.draft) round.messages.push({ speaker: active.speaker,
+  if (!publishedOnly && active.draft) round.messages.push({ speaker: active.speaker,
     content: active.draft, complete: false });
 }
 

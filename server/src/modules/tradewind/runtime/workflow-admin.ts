@@ -2,9 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { frameworkError, FrameworkError } from '../../../engine/shared/framework-error.js';
-import { isTradewindExecutionRunning } from '../../../services/tradewind-execution.js';
-import { forgetTradewindExecution } from '../../../services/tradewind-execution-registry.js';
-import { tradewindRunsDir, tradewindWorkflowDir } from '../../../services/data-paths.js';
+import { forgetTradewindExecution, withTradewindWorkflowDeletion } from '../../../services/tradewind-execution-registry.js';
+import { tradewindRunsDir, tradewindWorkspaceDir } from '../../../services/data-paths.js';
 import { openHostDirectory } from '../../../services/host-directory-opener.js';
 import { loadProfiles as readProfiles, saveProfiles } from '../../../engine/tradewind/foundation/profile-store.js';
 import type { AutoProfile } from '../../../engine/tradewind/foundation/types/index.js';
@@ -29,7 +28,8 @@ export function createTradewindWorkflowAdmin(
     list: () => store.list(),
     save: input => withLock(locks, input.workflowId, () => save(writes, input)),
     delete: (workflowId, expectedRevision) => withLock(locks, workflowId,
-      () => remove(writes, dataDir, workflowId, expectedRevision)),
+      () => withTradewindWorkflowDeletion(dataDir, workflowId,
+        () => remove(writes, dataDir, workflowId, expectedRevision))),
     openWorkspace: workflowId => withLock(locks, workflowId,
       () => openWorkspace(store, dataDir, workflowId, launcher)),
     loadProfiles: async workflowId => {
@@ -43,22 +43,21 @@ export function createTradewindWorkflowAdmin(
       return { workflowId, revision: profileRevision(profiles), profiles };
     },
     saveProfile: (workflowId, profile, expectedRevision) => withLock(locks, workflowId, async () => {
-      await store.read(workflowId);
-      const profiles = await validatedProfiles(dataDir, workflowId);
-      if (profileRevision(profiles) !== expectedRevision) throw workflowError(
-        'TRADEWIND_PROFILES_CONFLICT', 'conflict', '循环档案已变化，请重新读取后再保存');
+      const profiles = await profilesAtRevision(store, dataDir, workflowId, expectedRevision);
       const parsed = parseWorkflowProfile(profile);
       if (parsed.cadence.kind !== 'relative') throw workflowError(
         'TRADEWIND_PROFILE_CADENCE_UNSUPPORTED', 'validation', '当前循环执行仅支持相对间隔档案');
       const next = profiles.filter(item => item.id !== parsed.id);
       next.push(parsed);
-      await replaceProfiles(store, dataDir, workflowId, next);
-      return { saved: true as const, workflowId, profileId: parsed.id, revision: profileRevision(next) };
+      const { revision } = await replaceProfiles(dataDir, workflowId, next);
+      return { saved: true as const, workflowId, profileId: parsed.id, revision };
     }),
-    saveProfiles: (workflowId, profiles) => withLock(locks, workflowId,
-      () => replaceProfiles(store, dataDir, workflowId, profiles)),
-    deleteProfile: (workflowId, profileId) => withLock(locks, workflowId,
-      () => removeProfile(store, dataDir, workflowId, profileId)),
+    saveProfiles: (workflowId, profiles, expectedRevision) => withLock(locks, workflowId, async () => {
+      await profilesAtRevision(store, dataDir, workflowId, expectedRevision);
+      return replaceProfiles(dataDir, workflowId, profiles);
+    }),
+    deleteProfile: (workflowId, profileId, expectedRevision) => withLock(locks, workflowId,
+      () => removeProfile(store, dataDir, workflowId, profileId, expectedRevision)),
   };
 }
 
@@ -74,34 +73,37 @@ function profileRevision(profiles: AutoProfile[]): string {
   return createHash('sha256').update(JSON.stringify(profiles)).digest('hex');
 }
 
-async function replaceProfiles(
-  store: TradewindWorkflowStore, dataDir: string, workflowId: string, profiles: AutoProfile[],
-) {
+async function profilesAtRevision(store: TradewindWorkflowStore, dataDir: string, workflowId: string,
+  expectedRevision: string): Promise<AutoProfile[]> {
   requireWorkflowId(workflowId);
   await store.read(workflowId);
+  const profiles = await validatedProfiles(dataDir, workflowId);
+  if (profileRevision(profiles) !== expectedRevision) throw workflowError(
+    'TRADEWIND_PROFILES_CONFLICT', 'conflict', '循环档案已变化，请刷新后重试');
+  return profiles;
+}
+
+async function replaceProfiles(dataDir: string, workflowId: string, profiles: AutoProfile[]) {
   try {
     await saveProfiles(dataDir, workflowId, profiles);
-    return { saved: true as const, count: profiles.length };
+    return { saved: true as const, count: profiles.length, revision: profileRevision(profiles) };
   } catch (error) {
     throw ioError('TRADEWIND_PROFILES_SAVE_FAILED', '保存循环档案失败', error);
   }
 }
 
 async function removeProfile(
-  store: TradewindWorkflowStore, dataDir: string, workflowId: string, profileId: string,
+  store: TradewindWorkflowStore, dataDir: string, workflowId: string, profileId: string, expectedRevision: string,
 ) {
-  requireWorkflowId(workflowId); requireProfileId(profileId);
-  await store.read(workflowId);
-  const profiles = await readProfiles(dataDir, workflowId).catch(error => {
-    throw ioError('TRADEWIND_PROFILES_READ_FAILED', '读取循环档案失败', error);
-  });
+  requireProfileId(profileId);
+  const profiles = await profilesAtRevision(store, dataDir, workflowId, expectedRevision);
   const next = profiles.filter(profile => profile.id !== profileId);
   if (next.length === profiles.length) {
     throw workflowError('TRADEWIND_PROFILE_NOT_FOUND', 'not_found', `档案不存在：${profileId}`);
   }
   try {
     await saveProfiles(dataDir, workflowId, next);
-    return { deleted: true as const, profileId };
+    return { deleted: true as const, profileId, revision: profileRevision(next) };
   } catch (error) {
     throw ioError('TRADEWIND_PROFILE_DELETE_FAILED', '删除循环档案失败', error);
   }
@@ -124,9 +126,6 @@ async function remove(
   writes: TradewindWorkflowWrites, dataDir: string, workflowId: string, expectedRevision: string,
 ) {
   requireWorkflowId(workflowId);
-  if (isTradewindExecutionRunning({ workflowId, dataDir })) {
-    throw workflowError('TRADEWIND_WORKFLOW_RUNNING', 'conflict', '当前工作流正在运行，请先停止后再删除');
-  }
   try {
     if (!await writes.remove(workflowId, expectedRevision)) {
       throw workflowError('TRADEWIND_WORKFLOW_NOT_FOUND', 'not_found', '工作流不存在');
@@ -144,9 +143,8 @@ async function openWorkspace(
   store: TradewindWorkflowStore, dataDir: string, workflowId: string, launcher: WorkspaceLauncher,
 ) {
   requireWorkflowId(workflowId);
-  const workflowDir = tradewindWorkflowDir(dataDir, workflowId);
   await store.read(workflowId);
-  const workspacePath = path.join(workflowDir, 'workspace');
+  const workspacePath = tradewindWorkspaceDir(dataDir, workflowId);
   try {
     await fs.mkdir(workspacePath, { recursive: true });
     await launcher.open(workspacePath);

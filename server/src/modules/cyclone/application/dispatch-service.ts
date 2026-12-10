@@ -45,8 +45,13 @@ export class CycloneDispatchService {
       .filter(item => isDispatchVisibleInRoom(item, room));
   }
 
-  async markSeatRead(workshopId: string, seatId: string): Promise<CycloneDispatch[]> {
-    await this.workshops.require(workshopId);
+  async markSeatRead(workshopId: string, seatId: string,
+    options: { requireExistingSeat?: boolean } = {}): Promise<CycloneDispatch[]> {
+    const workshop = await this.workshops.require(workshopId);
+    if (options.requireExistingSeat && !workshop.seatIds.includes(seatId)) throw frameworkError({
+      code: 'CYCLONE_SEAT_NOT_FOUND', kind: 'not_found', message: '工作室内没有该工位',
+      source: 'cyclone.dispatches', retryable: false,
+    });
     return markSeatDispatchesRead(this.dataDir, workshopId, seatId);
   }
 

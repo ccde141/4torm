@@ -24,8 +24,7 @@ export async function buildCycloneCompactionContext(dataDir: string, agent: Load
   if (target.kind === 'supervisor') {
     const supervisor = await loadSupervisor(dataDir, target.workshopId);
     const native = (await resolveNativeMode(dataDir, agent.model)).native;
-    const hint = [...supervisor.messages].reverse().find(message => message.role === 'user')?.content ?? '';
-    const built = await buildSupervisorRequestContext(dataDir, target.workshopId, supervisor, agent, native, hint);
+    const built = await buildSupervisorRequestContext(dataDir, target.workshopId, supervisor, agent, native);
     return { messages: built.messages.slice(0, 1), ...(native ? { tools: built.tools } : {}),
       historyToolTransport: native ? 'native' : 'text' };
   }

@@ -12,8 +12,6 @@ When an error appears, read its full message before relying on the HTTP status. 
 
 If a new screen reports `Route ... not found`, check which backend the client uses and whether that backend has been updated. Reloading the page does not update an older server process. In source development, `tsx watch` restarts when server source changes. For a production service, stop the old process and start the updated version, then reload the client.
 
-Remote Electron loads the webpage served by the backend, so update and build that backend's source checkout. See [Independent Backend and Remote Clients](https://github.com/ccde141/4torm/blob/master/REMOTE.md) (Chinese) for deployment and address configuration.
-
 ## Check the Error Details
 
 | Status or message | Common cause | Check first |

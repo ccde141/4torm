@@ -52,3 +52,24 @@ test('活动状态不可用时不把空闲统计为已确认可用', async () =>
   assert.equal(snapshot.stats.onlineAgents, 0);
   assert.equal(snapshot.activityAvailable, false);
 });
+
+test('保存、刷新及新增 Agent 后，控制台仍按创建顺序排列', async () => {
+  const legacy = { id: 'agent-legacy' } as Agent;
+  const first = { id: 'agent-a', createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z' } as Agent;
+  const second = { ...first, id: 'agent-b', updatedAt: '2026-12-03T11:00:00.000Z' };
+  const newest = { ...first, id: 'agent-new', createdAt: '2026-12-05T10:00:00.000Z' };
+  for (const [incoming, expected] of [
+    [[second, first, legacy], [legacy, first, second]],
+    [[{ ...second, name: '已编辑', updatedAt: '2026-12-06T10:00:00.000Z' }, newest, first, legacy],
+      [legacy, first, second, newest]],
+  ] as const) {
+    const input = [...incoming];
+    const expectedIds = expected.map(agent => agent.id);
+    const snapshot = await loadDashboardSnapshot({
+      getAgentsWithActivity: async () => ({ agents: input, activityAvailable: true }),
+      getAllSessions: async () => [],
+    }, ready => assert.deepEqual(ready.map(agent => agent.id), expectedIds));
+    assert.deepEqual(snapshot.agents.map(agent => agent.id), expectedIds);
+    assert.deepEqual(input, incoming);
+  }
+});

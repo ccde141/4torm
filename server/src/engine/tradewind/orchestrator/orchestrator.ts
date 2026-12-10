@@ -10,7 +10,7 @@ import { InputBuffer } from '../foundation/input-buffer';
 import { EventBus } from '../foundation/event-bus';
 import { TokenStreamBus } from '../foundation/token-stream';
 import { activeNodeRunners } from '../nodes/agent';
-import { ArchiveManager } from './archive-manager';
+import { ArchiveManager, type ExecutionMeta } from './archive-manager';
 import { clearExecution as clearNodeContextStore } from '../foundation/node-context-store';
 import { clearExecution as clearNodeStatusStore } from '../foundation/node-status-store';
 import type { AgentActivityHandle } from '../../shared/agent-activity.js';
@@ -18,6 +18,12 @@ import { clearContactRegistry } from '../execution/contact-registry';
 import { FrameworkError } from '../../shared/framework-error.js';
 import { prepareWorkflowExecution } from './workflow-bootstrap';
 import type { HandoffRuntime } from './handoff-runtime.js';
+import type { QueuedHandoffCheckpoint } from './handoff-checkpoint.js';
+
+export interface OrchestratorResume {
+  meta: ExecutionMeta;
+  checkpoint: QueuedHandoffCheckpoint;
+}
 
 export interface OrchestratorOptions {
   graph: WorkflowGraph;
@@ -34,6 +40,7 @@ export interface OrchestratorOptions {
    */
   loopContext?: LoopContext;
   trigger?: { source: 'user' | 'conversation'; sessionId?: string; agentId?: string };
+  resume?: OrchestratorResume;
 }
 
 /** 循环上下文：单圈在循环中的位置与续跑框定 */
@@ -63,6 +70,7 @@ export class Orchestrator {
   private readonly mode: WorkflowMode;
   private readonly loopContext?: LoopContext;
   private readonly trigger?: OrchestratorOptions['trigger'];
+  private readonly resume?: OrchestratorResume;
 
   private archive!: ArchiveManager;
   private handoff?: HandoffRuntime;
@@ -84,7 +92,7 @@ export class Orchestrator {
   });
 
   constructor(options: OrchestratorOptions) {
-    this.executionId = randomUUID();
+    this.executionId = options.resume?.meta.executionId ?? randomUUID();
     this.graph = options.graph;
     this.dataDir = options.dataDir;
     this.workflowId = options.workflowId;
@@ -93,6 +101,7 @@ export class Orchestrator {
     this.mode = options.mode ?? 'manual';
     this.loopContext = options.loopContext;
     this.trigger = options.trigger;
+    this.resume = options.resume;
 
     this.runDir = path.join(
       options.dataDir, 'tradewind', 'runs',
@@ -110,6 +119,10 @@ export class Orchestrator {
 
   getExecutionId(): string { return this.executionId; }
   getWorkflowId(): string { return this.workflowId; }
+  getNodeLabel(nodeId: string): string | undefined {
+    const label = this.nodeMap.get(nodeId)?.label;
+    return typeof label === 'string' ? label.trim() || undefined : undefined;
+  }
   getEventBus(): EventBus { return this.eventBus; }
   getTokenStream(): TokenStreamBus { return this.tokenStream; }
   getRunDir(): string { return this.runDir; }
@@ -139,7 +152,7 @@ export class Orchestrator {
       executionId: this.executionId, workflowId: this.workflowId,
       runDir: this.runDir, dataDir: this.dataDir, graph: this.graph,
       mode: this.mode, initialInput: this.initialInput,
-      loopContext: this.loopContext, trigger: this.trigger, executors: this.executors,
+      loopContext: this.loopContext, trigger: this.trigger, resume: this.resume, executors: this.executors,
       nodes: this.nodeMap, inputBuffers: this.inputBuffers, agentActivities: this.agentActivities,
       eventBus: this.eventBus, signal: this.abortController.signal,
       onToken: (nodeId, chunk) => this.tokenStream.pushChunk(nodeId, chunk),
@@ -191,7 +204,7 @@ export class Orchestrator {
     let archiveError: unknown;
     try {
       if (this.handoff) await this.eventBus.flush();
-      await this.archive?.writeEnd(this.outcome);
+      if (this.archive?.hasStarted()) await this.archive.writeEnd(this.outcome);
       if (this.outcome === 'done') await this.emitCompletion();
     }
     catch (error) {
@@ -199,10 +212,10 @@ export class Orchestrator {
       this.failure = this.executionFailure(error);
       this.outcome = 'error';
       if (this.handoff) await this.archive?.recordFailure(this.failure).catch(() => undefined);
-      this.eventBus.emit({ timestamp: new Date().toISOString(), nodeId: '',
+      void this.eventBus.emit({ timestamp: new Date().toISOString(), nodeId: '',
         eventTypeId: 'node-error', payload: {
           message: this.failure.message, code: this.failure.data.code,
-        } });
+        } }).catch(() => undefined);
     }
     try { await this.releaseExecutionResources(); }
     catch (error) {
@@ -288,12 +301,12 @@ export class Orchestrator {
     this.failure = this.executionFailure(error);
 
     console.error(`[orchestrator] Node ${nodeId} failed:`, error.message);
-    this.eventBus.emit({
+    void this.eventBus.emit({
       timestamp: new Date().toISOString(),
       nodeId,
       eventTypeId: 'node-error',
       payload: { message: error.message },
-    });
+    }).catch(() => undefined);
     this.stopInBackground();
   }
 }

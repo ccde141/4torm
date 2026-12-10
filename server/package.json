@@ -6,21 +6,24 @@
     "dev": "tsx watch src/index.ts",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc",
+    "build": "npm run clean && tsc && npm run build:journal-projection && node scripts/finalize-build.mjs",
+    "build:journal-projection": "esbuild src/modules/monsoon/infrastructure/journal-projection.js --bundle --platform=node --target=node22 --format=esm --outfile=dist/modules/monsoon/infrastructure/journal-projection.js",
+    "test:compiled-start": "node --test scripts/compiled-start.test.mjs",
     "start": "node dist/index.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.1",
-    "@fastify/static": "^9.1.3",
-    "cross-spawn": "^7.0.6",
-    "fastify": "^5.3.3",
+    "@fastify/static": "^11.0.0",
+    "cross-spawn": "^7.1.2",
+    "fastify": "^5.12.8",
     "selfsigned": "^5.5.0",
     "sharp": "^0.35.5",
-    "undici": "^6.29.0"
+    "undici": "^6.29.2"
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "^22.15.18",
+    "esbuild": "^0.28.1",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"
   }

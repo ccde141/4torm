@@ -32,6 +32,8 @@ export interface ProviderImage {
   name: string;
   mimeType: string;
   dataUrl: string;
+  /** Request-only binding; never inferred from image order. */
+  toolIdentity?: string;
 }
 
 /** 工具图片的持久引用；原始图片不写进消息、工具事件或归档 JSON。 */
@@ -42,12 +44,17 @@ export interface ToolImageRef {
   size: number;
 }
 
+export const INCOMPLETE_TOOL_RESULT = '[Not completed in this execution segment; await explicit human continuation.]';
+
 /** 单条上下文消息 */
 export interface ContextMessage {
+  modelHistoryState?: import('../../model-runtime/contracts/reasoning-state.js').ModelHistoryState;
   role: ContextRole;
   content: string;
   /** Context ownership only; never sent as a provider message field. */
   origin?: 'human' | 'framework';
+  /** Local identity for editing a previously delivered human input. */
+  humanInputId?: string;
   /** Framework reference placement at request compilation; canonical history remains append-only. */
   placement?: 'before-human';
   /** 已解析的图片；工具图片仅在构造供应商请求时临时填入，不写回历史。 */

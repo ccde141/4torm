@@ -4,9 +4,11 @@
  */
 
 .bg-config-inline {
+  position: relative;
   margin-top: var(--space-3);
   padding: var(--space-4);
-  background: rgba(0, 0, 0, 0.25);
+  --panel-backing-surface: rgb(0 0 0 / .25);
+  --panel-backing-filter: var(--glass-inset-filter);
   border: 1px solid var(--glass-border);
   border-radius: var(--border-radius-md);
   animation: fadeIn 0.15s var(--ease-out-expo);
@@ -73,37 +75,6 @@
   font-weight: var(--font-bold);
 }
 
-.bg-config-inline__slider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: var(--border-radius-full);
-  outline: none;
-  cursor: pointer;
-}
-
-.bg-config-inline__slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  background: var(--color-accent);
-  border-radius: 50%;
-  cursor: pointer;
-  box-shadow: 0 0 6px var(--color-accent-glow);
-}
-
-.bg-config-inline__slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  background: var(--color-accent);
-  border: none;
-  border-radius: 50%;
-  cursor: pointer;
-}
-
 .bg-config-inline__footer {
   display: flex;
   justify-content: center;
@@ -114,6 +85,8 @@
 }
 
 .bg-config-inline__btn {
+  -webkit-backdrop-filter: var(--glass-control-filter);
+  backdrop-filter: var(--glass-control-filter);
   padding: var(--space-1) var(--space-3);
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--glass-border);

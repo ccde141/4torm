@@ -3,6 +3,7 @@ import { getAgentsWithActivity, deleteAgent } from '../../store/agent';
 import { getAllSessions } from '../../store/chat';
 import { SYSTEM_STATUSES } from '../../store/statuses';
 import type { Agent, DashboardStats } from '../../types';
+import { DEFAULT_AGENT_PROMPT_PROFILE, type AgentPromptProfile } from '../../../server/src/shared/agent-prompt-profile';
 import AgentCard from './AgentCard';
 import AgentConfigModal from './AgentConfigModal';
 import { loadDashboardSnapshot } from './dashboard-data';
@@ -15,7 +16,8 @@ import { useDashboardRecentRecords } from './useDashboardRecentRecords';
 import AgentDetailDialog from './AgentDetailDialog';
 import { PresenceItems } from '../common/PresenceItems';
 import { useLocale } from '../../i18n/LocaleContext';
-import { DashboardStatusFilters, DashboardStatusSummary } from './DashboardStatusControls';
+import { DashboardStatusFilters, DashboardStatusSummary, DashboardStyleFilters,
+  type DashboardStyleFilter } from './DashboardStatusControls';
 import '../../styles/components/dashboard.css';
 
 export default function DashboardPage({ active = true, onNavigate }: {
@@ -28,6 +30,7 @@ export default function DashboardPage({ active = true, onNavigate }: {
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<string>('all');
+  const [styleFilter, setStyleFilter] = useState<DashboardStyleFilter>('all');
   const [activityAvailable, setActivityAvailable] = useState(false);
   const [probeSnapshot, setProbeSnapshot] = useState<CollaborationSnapshot | null>(null);
   const [probeError, setProbeError] = useState('');
@@ -103,7 +106,15 @@ export default function DashboardPage({ active = true, onNavigate }: {
     refresh();
   };
 
+  const handleSaveWorkStyle = (agentId: string, profile: AgentPromptProfile) => {
+    refreshGuard.current.cancel();
+    setAgents(current => current.map(agent => agent.id === agentId
+      ? { ...agent, config: { ...agent.config, promptProfile: profile } } : agent));
+    void refresh();
+  };
+
   function matchesFilter(agent: Agent): boolean {
+    if (styleFilter !== 'all' && (agent.config?.promptProfile ?? DEFAULT_AGENT_PROMPT_PROFILE) !== styleFilter) return false;
     const activity = agentActivity(agent);
     if (filter === 'all') return true;
     if (filter === 'idle' || filter === 'offline' || filter === 'waiting'
@@ -125,24 +136,28 @@ export default function DashboardPage({ active = true, onNavigate }: {
 
   if (loading) {
     return (
-      <div className="dashboard__skeleton-grid">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="skeleton skeleton__card" />
-        ))}
+      <div className="dashboard">
+        <div key="agent-grid" className="dashboard__agent-grid">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="skeleton skeleton__card" />
+          ))}
+        </div>
       </div>
     );
   }
 
   return (
     <div className="dashboard">
-      {stats && <DashboardStatusSummary totalAgents={stats.totalAgents}
-        idleAgents={agents.filter(agent => projectAgentActivity(agent, activityAvailable,
-          probeSnapshot).kind === 'idle').length}
+      {stats && <DashboardStatusSummary
+        activityKinds={agents.map(agent => projectAgentActivity(agent, activityAvailable, probeSnapshot).kind)}
         totalSessions={stats.totalSessions} />}
 
       <div className="dashboard__toolbar">
-        <DashboardStatusFilters statuses={SYSTEM_STATUSES} filter={filter} onSelect={setFilter} />
-        <button className="dashboard__create-btn primary-cta-btn" onClick={() => setCreating(true)}>
+        <div className="dashboard__filters">
+          <DashboardStatusFilters statuses={SYSTEM_STATUSES} filter={filter} onSelect={setFilter} />
+          <DashboardStyleFilters filter={styleFilter} onSelect={setStyleFilter} />
+        </div>
+        <button className="dashboard__create-btn work-control" onClick={() => setCreating(true)}>
           {t('dashboard.createAgent')}
         </button>
       </div>
@@ -153,7 +168,7 @@ export default function DashboardPage({ active = true, onNavigate }: {
       {recent.failureCount > 0 && <p className="dashboard__probe-warning" role="status">
         {t('dashboard.card.historyUnavailable')}</p>}
 
-      <div className="dashboard__agent-grid">
+      <div key="agent-grid" className="dashboard__agent-grid">
         <PresenceItems items={agents.filter(matchesFilter)} getKey={agent => agent.id}
           scope="agents" render={agent => (
             <AgentCard
@@ -171,6 +186,7 @@ export default function DashboardPage({ active = true, onNavigate }: {
         agent={selectedAgent} activity={selectedActivity} origin={detail.origin}
         onClose={() => setDetail(null)} onNavigate={onNavigate}
         onSaveConfig={() => { void refresh(); }}
+        onSaveWorkStyle={handleSaveWorkStyle}
         onDelete={() => handleDelete(selectedAgent.id)} />}
 
       {creating && (

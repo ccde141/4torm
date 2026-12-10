@@ -160,6 +160,49 @@ test('推理开始前的中止也留下同一 runId 的记录，且不进入模�
   assert.equal(detail.task.consecutiveErrors, 0);
 });
 
+test('停机立即中止已运行任务，并等待正在落盘的执行登记后收口', async t => {
+  const running = deferred<AbortSignal>();
+  const registering = deferred<void>();
+  const proceed = deferred<void>();
+  let modelCalls = 0;
+  const { feature } = await setup(t, { execute: async ({ runControl }) => {
+    modelCalls++;
+    const signal = runControl!.signal;
+    return new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      running.resolve(signal);
+    });
+  } });
+  const createTask = (name: string) => feature.tasks.create({ name, agentId: 'worker',
+    schedule: 'every 5m', prompt: name });
+  const active = await createTask('执行中');
+  const inAdmission = await createTask('登记中');
+  const activeRunId = await feature.tasks.runNow(active.id);
+  const activeSignal = await running.promise;
+  const createRun = feature.runStates.create.bind(feature.runStates);
+  t.mock.method(feature.runStates, 'create', async (...args: Parameters<typeof createRun>) => {
+    if (args[0] === inAdmission.id) { registering.resolve(); await proceed.promise; }
+    return createRun(...args);
+  });
+  const admission = feature.tasks.runNow(inAdmission.id);
+  await registering.promise;
+  let drained = false;
+  try {
+    feature.scheduler.beginShutdown();
+    const drain = feature.scheduler.drain().then(() => { drained = true; });
+    assert.equal(activeSignal.aborted, true);
+    assert.throws(() => feature.scheduler.start(), /正在关闭/);
+    await assert.rejects(feature.tasks.runNow(inAdmission.id), /正在关闭/);
+    assert.equal(drained, false);
+    proceed.resolve();
+    const registeredRunId = await admission;
+    await drain;
+    assert.equal((await feature.runStates.getRun(active.id, activeRunId))?.status, 'aborted');
+    assert.equal((await feature.runStates.getRun(inAdmission.id, registeredRunId))?.status, 'aborted');
+    assert.equal(modelCalls, 1);
+  } finally { proceed.resolve(); await admission; }
+});
+
 async function setup(t: test.TestContext, options: Omit<TideFeatureOptions, 'dataDir'> = {}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-tide-abort-'));
   const registry = agentRegistryFile(dataDir);

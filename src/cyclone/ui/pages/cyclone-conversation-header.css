@@ -6,7 +6,8 @@
   flex-shrink: 0;
   padding: var(--space-3) var(--space-5);
   border-bottom: 1px solid var(--border-color);
-  background: var(--glass-bg);
+  background: transparent;
+  text-shadow: var(--glass-small-text-shadow);
 }
 
 .cyclone-conversation-header__identity {
@@ -35,7 +36,7 @@
 
 .cyclone-conversation-header__topic {
   flex: 1 1 14rem;
-  color: var(--color-text-secondary);
+  color: var(--glass-text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
 }

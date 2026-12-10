@@ -1,5 +1,5 @@
 import { frameworkError } from '../shared/framework-error.js';
-import { COLLABORATION_FEATURES, type CollaborationContext,
+import { type CollaborationContext,
   type CollaborationFeature, type FeatureModule,
   type OperationRecordSummary } from './contracts.js';
 import { validateSummary } from './record-router.js';
@@ -22,7 +22,7 @@ export async function latestAgentRecords(
     message: 'Agent 记录索引参数无效', source: 'collaboration.records', retryable: false,
   });
   const wanted = new Set(agentIds);
-  const features = COLLABORATION_FEATURES.filter(feature => context.enabledFeatures.has(feature));
+  const features = [...modules.keys()].filter(feature => context.enabledFeatures.has(feature));
   const settled = await Promise.allSettled(features.map(async feature => {
     assertPermission('observe', context, feature);
     const records = modules.get(feature)?.records;

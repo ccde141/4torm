@@ -12,6 +12,9 @@ test('派发进度只记录阶段和工具，不保存模型正文或工具参�
 });
 
 test('模型输出和工具参数准备有明确的可观察状态', () => {
+  assert.deepEqual(reduceDispatchActivity(undefined, { type: 'reasoning', content: '中间推演' }), {
+    phase: 'reasoning',
+  });
   assert.deepEqual(reduceDispatchActivity(undefined, { type: 'token', content: '正文' }), {
     phase: 'model-output',
   });

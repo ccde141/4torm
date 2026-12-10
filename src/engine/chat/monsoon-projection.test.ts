@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatMessage } from '../../types';
 import { MonsoonMessageProjection } from './monsoon-projection';
+import { executionSegments } from './execution-segments';
 
 const placeholder: ChatMessage = {
   id: 'run-a', inputRunId: 'run-a', role: 'assistant', content: '',
@@ -56,6 +57,22 @@ test('one projection handles output, tools and the final answer in order', () =>
   assert.equal(projection.content, '答');
 });
 
+test('reasoning and formal output have distinct start times that later chunks preserve', t => {
+  const projection = new MonsoonMessageProjection([placeholder], 'run-a', 'agent-a', () => 'next');
+  t.mock.method(Date, 'now', () => 10_000);
+  projection.apply({ type: 'reasoning', content: '核对' });
+  assert.equal(projection.messages[0].streamingPhase, 'reasoning');
+  assert.equal(projection.messages[0].phaseStartedAt, 10_000);
+  t.mock.method(Date, 'now', () => 12_000);
+  projection.apply({ type: 'reasoning', content: '资料' });
+  assert.equal(projection.messages[0].phaseStartedAt, 10_000);
+  projection.apply({ type: 'token', content: '结论' });
+  assert.equal(projection.messages[0].streamingPhase, 'model-output');
+  assert.equal(projection.messages[0].phaseStartedAt, 12_000);
+  projection.apply({ type: 'done', status: 'completed' });
+  assert.equal(projection.messages[0].phaseStartedAt, undefined);
+});
+
 test('tool preparation is visible before complete arguments arrive', () => {
   const projection = new MonsoonMessageProjection([placeholder], 'run-a', 'agent-a', () => 'next');
   assert.deepEqual(projection.apply({ type: 'tool-progress', tool: 'write_file', argumentChars: 2400, elapsed: 1500 }),
@@ -67,6 +84,25 @@ test('tool preparation is visible before complete arguments arrive', () => {
   projection.apply({ type: 'tool-call', tool: 'write_file', args: { path: 'a', content: 'full content' } });
   assert.equal(projection.messages[0].streamingPhase, 'tool-exec');
   assert.equal(projection.messages[0].toolSteps?.[0].args.content, 'full content');
+});
+
+test('an explicit answer without a trailing token keeps the final prose after its tool when reloaded', () => {
+  for (const { content, visibleAnswer, native } of [
+    { content: '检查通过', visibleAnswer: '检查通过' },
+    { content: '检查通过\n\n全部用例已通过', visibleAnswer: '全部用例已通过', native: true },
+    { content: '检查通过\n\n全部用例已通过', visibleAnswer: '检查通过\n\n全部用例已通过', native: false },
+  ]) {
+    const projection = new MonsoonMessageProjection([placeholder], 'run-a', 'agent-a', () => 'next');
+    projection.apply({ type: 'token', content: '检查通过' });
+    projection.apply({ type: 'tool-call', tool: 'fixture', args: {} });
+    projection.apply({ type: 'tool-result', result: 'ok', ok: true });
+    projection.apply({ type: 'answer', content, native });
+    const reloaded = JSON.parse(JSON.stringify(projection.messages[0])) as ChatMessage;
+    const { answer, segments } = executionSegments(reloaded);
+    assert.equal(answer, visibleAnswer);
+    assert.deepEqual(segments[0].work, [{ kind: 'text', content: '检查通过' }, { kind: 'tool', index: 0 }]);
+    assert.equal(reloaded.content, content);
+  }
 });
 
 test('text, tools and team reports retain received order across saving', () => {

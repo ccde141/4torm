@@ -23,4 +23,5 @@ export interface WorkflowRunItem {
   workflowType?: WorkflowType;
   detail?: string;
   startedAt?: string;
+  needsAttention?: boolean;
 }

@@ -41,6 +41,8 @@ export interface NativeSubAgentParams {
   task: string;
   context: string;
   dataDir: string;
+  /** Optional workspace selected by the owning feature for this execution. */
+  workspaceDir?: string;
   sandboxSection: string;
   escalationNote: string;
   constraintsSection: string;
@@ -130,7 +132,7 @@ async function executeRuntimeTool(
   try {
     const { executeToolOutcome } = await import('../../services/tool-executor.js');
     const outcome = await executeToolOutcome(
-      runtime.params.dataDir, tool, args, runtime.params.agent.id, undefined,
+      runtime.params.dataDir, tool, args, runtime.params.agent.id, runtime.params.workspaceDir,
       runtime.params.parentSandboxLevel, undefined, runtime.mainAbort.signal, undefined,
       runtime.params.executionOwner,
     );

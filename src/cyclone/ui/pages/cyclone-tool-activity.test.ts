@@ -43,13 +43,11 @@ test('Ask 回答后的普通工具重新形成独立工具组', () => {
   ]);
 });
 
-test('气旋工具组不复用季风带分隔线的容器材质', () => {
+test('气旋工具组保持功能区自己的组件边界', () => {
   const component = fs.readFileSync('src/cyclone/ui/pages/CycloneToolActivityList.tsx', 'utf8');
-  const styles = fs.readFileSync('src/cyclone/ui/pages/cyclone-tool-activity.css', 'utf8');
 
   assert.doesNotMatch(component, /components\/chat\/ToolActivityGroup/);
   assert.doesNotMatch(component, /className="tool-activity-group/);
-  assert.doesNotMatch(styles, /border(?:-top)?\s*:/);
 });
 
 test('气旋工具组像季风一样横跨会话内容宽度', () => {

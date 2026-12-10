@@ -2,6 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MonsoonTeamQuery } from './team-query.js';
 
+test('team text budgets keep emoji and combining sequences whole and reuse saved space', async () => {
+  const family = '👨‍👩‍👧‍👦';
+  const state = { revision: 1, reports: [], members: [{
+    id: 'member', name: 'N', mission: 'a'.repeat(12) + family + 'remaining',
+    rolePrompt: 'e\u0301', taskContext: 'tail', constraints: '', lifecycle: 'active' as const, context: [],
+  }] };
+  const query = new MonsoonTeamQuery({ recover: async () => state, read: async () => state });
+  const snapshot = await query.summary('agent', 'session', { items: 1, textChars: 16 });
+  const member = snapshot.members[0];
+  assert.equal(member.mission, 'a'.repeat(12));
+  assert.equal(member.rolePrompt, 'e\u0301');
+  const texts = [member.name, member.mission, member.rolePrompt, member.taskContext, member.constraints];
+  assert.ok(texts.reduce((sum, text) => sum + text.length, 0) <= 16);
+  assert.ok(texts.every(text => text.isWellFormed()));
+  assert.equal(snapshot.truncated, true);
+  assert.ok(state.members[0].mission.includes(family));
+});
+
 test('team query exposes bounded collaboration facts without member model context or permissions', async () => {
   const query = new MonsoonTeamQuery({
     recover: async () => ({ revision: 7, members: [{
@@ -37,6 +55,20 @@ test('team query context removes system and private reasoning fields', async () 
   });
   const detail = await query.context('agent-a', 'session-a', 'member-a');
   assert.deepEqual(detail.messages, [{ role: 'assistant', content: 'answer' }]);
+});
+
+test('team query exposes current tool activity without exposing private execution fields', async () => {
+  const state = { revision: 1, reports: [], members: [{
+    id: 'member-a', name: 'A', mission: '', rolePrompt: '', taskContext: '', constraints: '', context: [],
+    lifecycle: 'active' as const, run: { id: 'run-a', status: 'running', task: 'Task', phase: 'tool-exec',
+      tool: 'read_file', runtimeId: 'private-runtime', recentResult: 'private-result' },
+  }] };
+  const query = new MonsoonTeamQuery({ recover: async () => state, read: async () => state });
+  const view = await query.summary('agent', 'session', { items: 10, textChars: 400 });
+  assert.deepEqual(view.members[0].run, { id: 'run-a', status: 'running', task: 'Task', phase: 'tool-exec', tool: 'read_file' });
+  state.members[0].run.status = 'completed';
+  const completed = await query.summary('agent', 'session', { items: 10, textChars: 400 });
+  assert.deepEqual(completed.members[0].run, { id: 'run-a', status: 'completed', task: 'Task' });
 });
 
 test('历史成员不挤占活动视图，解散页按版本续读且保留时间与上下文入口', async () => {

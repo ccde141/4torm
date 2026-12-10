@@ -7,7 +7,7 @@ export type PrivateChatKind = 'seat' | 'chair' | 'supervisor';
 export interface ExternalPrivateActivityResponse {
   operationId: string;
   runId: string;
-  phase: 'seat-chat' | 'chair-chat' | 'supervisor-chat' | 'supervisor-resume';
+  phase: 'seat-chat' | 'seat-resume' | 'chair-chat' | 'supervisor-chat' | 'supervisor-resume';
   message: string;
   running: boolean;
   latestSeq: number;
@@ -16,6 +16,7 @@ export interface ExternalPrivateActivityResponse {
 }
 
 export interface ExternalPrivateActivity {
+  timestamp?: string;
   operationId: string;
   runId: string;
   phase: ExternalPrivateActivityResponse['phase'];
@@ -34,7 +35,8 @@ export function privateChatFact(
 
 export function privateChatPhaseMatches(phase: unknown, kind: PrivateChatKind): boolean {
   if (kind === 'supervisor') return phase === 'supervisor-chat' || phase === 'supervisor-resume';
-  return phase === (kind === 'seat' ? 'seat-chat' : 'chair-chat');
+  if (kind === 'seat') return phase === 'seat-chat' || phase === 'seat-resume';
+  return phase === 'chair-chat';
 }
 
 export function applyExternalPrivateActivity(
@@ -53,6 +55,9 @@ export function applyExternalPrivateActivity(
   for (const entry of payload.events) {
     if (entry.seq <= next.latestSeq) continue;
     if (entry.seq !== next.latestSeq + 1) next.incomplete = true;
+    if (entry.event.type === 'input-accepted' && typeof entry.event.timestamp === 'string') {
+      next.timestamp = entry.event.timestamp;
+    }
     applySeatEvent(entry.event, next.live, locale);
     next.latestSeq = entry.seq;
   }

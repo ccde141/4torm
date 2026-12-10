@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import BoundedText from '../../../engine/text-display/BoundedText';
+import { StreamGlyph } from '../../../components/common/StreamGlyph';
 import type { ChatMessage } from '../../../types';
 import { computeDiffView, type DiffLine } from '../../../utils/diff';
 import { useLocale } from '../../../i18n/LocaleContext';
+import type { TradewindMessageMotion } from './useTradewindMessageEntrance';
 
 const MAX_LINES = 400;
 
@@ -58,9 +60,10 @@ function DiffRows({ lines }: { lines: DiffLine[] }) {
   );
 }
 
-export default function FileDiffCard({ toolCall, edit }: {
+export default function FileDiffCard({ toolCall, edit, motion }: {
   toolCall: ToolCall;
   edit: NonNullable<ReturnType<typeof parseFileEdit>>;
+  motion?: TradewindMessageMotion;
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(edit.kind === 'edit');
@@ -72,7 +75,7 @@ export default function FileDiffCard({ toolCall, edit }: {
   const status = toolCall.status === 'error' ? 'error' : toolCall.result ? 'success' : 'pending';
 
   return (
-    <div className="tw-chat-row tw-chat-row--assistant">
+    <div className="tw-chat-row tw-chat-row--assistant" {...motion}>
       <div className="tw-chat-avatar tw-chat-avatar--tool">{edit.kind === 'edit' ? 'E' : 'W'}</div>
       <div className={`tw-chat-bubble tw-tool-card--${status}`} style={{ padding: 0, overflow: 'hidden' }}>
         <button className="tw-tool-card__header" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
@@ -83,7 +86,7 @@ export default function FileDiffCard({ toolCall, edit }: {
           </span>
           {add > 0 && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: '#2ea043' }}>+{add}</span>}
           {del > 0 && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: '#f85149' }}>-{del}</span>}
-          {toolCall.status === 'pending' && <span className="tw-tool-card__spinner" />}
+          {toolCall.status === 'pending' && <StreamGlyph kind="tool" tool={toolCall.toolName} />}
         </button>
 
         {expanded && (
@@ -96,7 +99,8 @@ export default function FileDiffCard({ toolCall, edit }: {
               <DiffRows lines={view.lines} />
             )}
             {toolCall.result && (
-              <div style={{ marginTop: 'var(--space-1)', fontSize: 'var(--text-xs)', color: toolCall.status === 'error' ? '#f85149' : 'var(--color-text-tertiary)', fontFamily: 'var(--font-mono)' }}>
+              <div data-tw-stream-part={`${motion?.['data-tw-stream-part'] ?? 'tool'}/result`}
+                style={{ marginTop: 'var(--space-1)', fontSize: 'var(--text-xs)', color: toolCall.status === 'error' ? '#f85149' : 'var(--color-text-tertiary)', fontFamily: 'var(--font-mono)' }}>
                 <BoundedText text={toolCall.result} />
               </div>
             )}

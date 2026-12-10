@@ -1,4 +1,4 @@
-import type { MonsoonEvent, MonsoonTurn } from './turn-contract.js';
+import type { MonsoonEventSink, MonsoonTurn } from './turn-contract.js';
 
 export interface MonsoonExecutionPosition {
   runId: string;
@@ -29,8 +29,8 @@ export class MonsoonExecutionTrace {
     };
   }
 
-  private async execute<T>(runId: string | undefined, emit: (event: MonsoonEvent) => void,
-    work: (observed: (event: MonsoonEvent) => void) => Promise<T>): Promise<T> {
+  private async execute<T>(runId: string | undefined, emit: MonsoonEventSink,
+    work: (observed: MonsoonEventSink) => Promise<T>): Promise<T> {
     // A concurrent rejected call must not replace the active execution's position.
     if (this.current) throw new Error('会话正在执行中');
     const position = runId ? { runId, toolOffset: 0, textOffset: 0, reasoningOffset: 0, eventOffset: 0 } : undefined;
@@ -41,7 +41,7 @@ export class MonsoonExecutionTrace {
         if (position && event.type === 'token') position.textOffset += event.content.length;
         if (position && event.type === 'reasoning') position.reasoningOffset += event.content.length;
         if (position) position.eventOffset++;
-        emit(event);
+        return emit(event);
       });
     } finally { if (this.current === position) this.current = undefined; }
   }

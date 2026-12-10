@@ -98,6 +98,16 @@ test('convection and cyclone list cards expose a real primary button', () => {
   assert.match(convection, /conv__sidebar-title">\{translate\('convection\.page\.rooms'\)\}</);
 });
 
+test('convection connects both public reading edges to the shared backdrop', () => {
+  const app = read('src/App.tsx');
+  const viewport = read('src/convection/ui/pages/ConvectionReadingViewport.tsx');
+  const styles = read('src/styles/components/convection.css');
+
+  assert.match(app, /<BackdropSourceContext\.Provider value=\{[^}]*activePage === 'convection'[^}]*\? backgroundLayers : null\}/);
+  assert.match(viewport, /<BackdropFadeEdges\s*\/>/);
+  assert.match(styles, /\.conv__reading-viewport > \.conv__messages \{[^}]*z-index: 0/);
+});
+
 test('approved modal controls avoid broad transitions and name icon actions', () => {
   for (const file of [
     'src/styles/components/config-modal.css',
@@ -108,7 +118,8 @@ test('approved modal controls avoid broad transitions and name icon actions', ()
   ]) assert.doesNotMatch(read(file), /transition:\s*all/, file);
 
   assert.match(read('src/components/agents/AgentConfigModal.tsx'), /aria-label=\{t\('config\.close'\)\}/);
-  assert.match(read('src/components/agents/AgentDetailDialog.tsx'), /aria-label=\{t\('dashboard\.detail\.close'\)\}/);
+  assert.match(read('src/components/agents/AgentDetailDialog.tsx'), /closeLabel=\{t\('dashboard\.detail\.close'\)\}/);
+  assert.match(read('src/components/common/SecondaryPanelHeader.tsx'), /aria-label=\{closeLabel\}/);
   assert.match(read('src/components/chat/MessageItem.tsx'), /aria-label=\{t\('chat\.editMessage'\)\}/);
   assert.match(read('src/cyclone/ui/pages/ChairDrawer.tsx'), /aria-label=\{t\('cyclone\.chair\.collapse'\)\}/);
 });

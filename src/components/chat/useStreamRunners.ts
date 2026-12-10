@@ -1,6 +1,7 @@
 import { useRef, useCallback, useState } from 'react';
 import type { ChatMessage } from '../../types';
 import type { MonsoonBrowserEvent } from '../../engine/chat/sse-events';
+import type { CurrentInputEstimate } from '../../lib/model-usage';
 import { reduceCompactionActivity, type CompactionActivity } from '../common/compaction-activity';
 
 /** 单条流的运行态。归属 sessionId，不归属当前界面。 */
@@ -35,18 +36,33 @@ export function useStreamRunners(
   getActiveId: () => string | null,
   setMessages: (m: ChatMessage[]) => void,
   setStreaming: (v: boolean) => void,
+  onCurrentInput?: (sessionId: string, estimate: CurrentInputEstimate) => void,
 ) {
   const runners = useRef(new Map<string, Runner>());
+  const [liveRunIds, setLiveRunIds] = useState<ReadonlyMap<string, string | undefined>>(() => new Map());
   const [compactions, setCompactions] = useState<Record<string, CompactionActivity | undefined>>({});
   const isRunning = useCallback((sessionId: string) => runners.current.has(sessionId), []);
+  const isCurrentRun = useCallback((sessionId: string, runId: string) => {
+    const runner = runners.current.get(sessionId);
+    return !!runner && !runner.abandoned && runner.runId === runId;
+  }, []);
   const onCompaction = useCallback((sessionId: string, event: MonsoonBrowserEvent) => {
+    if (event.type === 'current-input') {
+      const estimate = event.estimate as CurrentInputEstimate | undefined;
+      if (estimate?.active && estimate.runId && isCurrentRun(sessionId, estimate.runId)
+        && Number.isSafeInteger(estimate.tokens) && estimate.tokens >= 0
+        && typeof estimate.model === 'string' && Number.isFinite(Date.parse(estimate.estimatedAt))) {
+        onCurrentInput?.(sessionId, estimate);
+      }
+      return;
+    }
     if (!['compact-start', 'compact-done', 'compact-failed', 'input-ready', 'input-accepted', 'error', 'aborted'].includes(event.type)) return;
     setCompactions(current => {
       const next = reduceCompactionActivity(current[sessionId], event.type === 'input-ready'
         ? { type: 'input-accepted' } : event);
       return next === current[sessionId] ? current : { ...current, [sessionId]: next };
     });
-  }, []);
+  }, [isCurrentRun, onCurrentInput]);
 
   /** 流的每次更新：写进 runner 缓冲；仅当它正是当前激活会话时才刷新界面。 */
   const emit = useCallback((sessionId: string, msgs: ChatMessage[]) => {
@@ -54,7 +70,11 @@ export function useStreamRunners(
     if (r) {
       r.messages = msgs;
       const active = msgs.findLast(message => message.streamingPhase && message.inputRunId);
-      if (active?.inputRunId) r.runId = active.inputRunId;
+      if (active?.inputRunId && r.runId !== active.inputRunId) {
+        r.runId = active.inputRunId;
+        const runId = active.inputRunId;
+        setLiveRunIds(previous => new Map(previous).set(sessionId, runId));
+      }
       if (msgs.at(-1)?.inputReady) r.markReady();
     }
     if (sessionId === getActiveId()) setMessages(msgs);
@@ -79,12 +99,18 @@ export function useStreamRunners(
       settled, settle,
       messages: initial, streaming: true, abort, backgroundedAt: 0, abandoned: false, userStopped: false,
     });
+    setLiveRunIds(previous => new Map(previous).set(sessionId, undefined));
   }, []);
 
   /** 流结束（自然/abort/淘汰）→ 清出注册表。返回该 runner 是否被弃用（删会话）。 */
   const finalize = useCallback((sessionId: string, completed = false): boolean => {
     const r = runners.current.get(sessionId);
     runners.current.delete(sessionId);
+    setLiveRunIds(previous => {
+      const next = new Map(previous);
+      next.delete(sessionId);
+      return next;
+    });
     r?.markReady();
     r?.settle(completed && !r.abandoned && !r.userStopped);
     onCompaction(sessionId, { type: 'aborted' });
@@ -117,5 +143,5 @@ export function useStreamRunners(
     r.abort();
   }, []);
 
-  return { runners, emit, register, finalize, background, reconnect, kill, isRunning, compactions, onCompaction };
+  return { runners, liveRunIds, emit, register, finalize, background, reconnect, kill, isRunning, isCurrentRun, compactions, onCompaction };
 }

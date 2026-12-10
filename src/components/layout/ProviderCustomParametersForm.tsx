@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useLocale } from '../../i18n/LocaleContext';
 import { useConfirm } from '../common/ConfirmDialog';
+import { GlassOptionPicker } from '../common/GlassOptionPicker';
 import {
   customParameterText,
   defineCustomParameter,
@@ -114,7 +115,11 @@ export function ProviderCustomParametersForm({ provider, onRefresh }: {
     <div className="provider-custom-builder">
       <label><span>{t('model.provider.customPath')}</span><input value={path} onChange={event => setPath(event.target.value)} placeholder="reasoning_effort" /></label>
       <label><span>{t('model.provider.customLabel')}</span><input value={label} onChange={event => setLabel(event.target.value)} placeholder={t('model.provider.customLabelPlaceholder')} /></label>
-      <label><span>{t('model.provider.customType')}</span><select value={kind} onChange={event => setKind(event.target.value as ProviderCustomParameterKind)}>{CUSTOM_KINDS.map(item => <option key={item} value={item}>{t(CUSTOM_KIND_LABELS[item])}</option>)}</select></label>
+      <div className="provider-custom-choice">
+        <span>{t('model.provider.customType')}</span>
+        <GlassOptionPicker<ProviderCustomParameterKind> label={t('model.provider.customType')} value={kind} onChange={setKind}
+          options={CUSTOM_KINDS.map(value => ({ value, label: t(CUSTOM_KIND_LABELS[value]) }))} />
+      </div>
       {kind === 'select' && <label className="provider-custom-options"><span>{t('model.provider.customOptions')}</span><input value={options} onChange={event => setOptions(event.target.value)} placeholder="low, medium, high" /></label>}
       <button type="button" className="capability-button capability-button--secondary" onClick={addDefinition}>{t('model.provider.customAdd')}</button>
     </div>
@@ -130,16 +135,21 @@ function CustomParameterField({ definition, initialValue, removing, onSave, onRe
   onRemove: (definition: ProviderCustomParameterDefinition) => void;
 }) {
   const { t } = useLocale();
+  const fieldId = useId();
   const [value, setValue] = useState(initialValue);
   const save = () => { if (value !== initialValue) onSave(definition, value); };
+  const choices = definition.kind === 'boolean' ? ['true', 'false']
+    : definition.kind === 'select' ? definition.options ?? [] : null;
+  const caption = <><strong>{definition.label}</strong><code>{definition.path}</code></>;
   return <div className="provider-custom-field">
-    <label><span><strong>{definition.label}</strong><code>{definition.path}</code></span>
-      {definition.kind === 'boolean'
-        ? <select disabled={removing} value={value} onChange={event => { setValue(event.target.value); onSave(definition, event.target.value); }}><option value="">—</option><option value="true">true</option><option value="false">false</option></select>
-        : definition.kind === 'select'
-          ? <select disabled={removing} value={value} onChange={event => { setValue(event.target.value); onSave(definition, event.target.value); }}><option value="">—</option>{definition.options?.map(option => <option key={option} value={option}>{option}</option>)}</select>
-          : <input disabled={removing} type={definition.kind === 'number' ? 'number' : 'text'} value={value} onChange={event => setValue(event.target.value)} onBlur={save} placeholder={definition.kind === 'json' ? '{"key":"value"}' : ''} />}
-    </label>
+    <div className="provider-custom-choice">
+      {choices ? <span>{caption}</span> : <label htmlFor={fieldId}>{caption}</label>}
+      {choices ? <GlassOptionPicker disabled={removing} label={definition.label} value={value}
+        options={[{ value: '', label: '—' }, ...choices.map(item => ({ value: item, label: item }))]}
+        onChange={next => { setValue(next); onSave(definition, next); }} />
+        : <input id={fieldId} disabled={removing} type={definition.kind === 'number' ? 'number' : 'text'} value={value}
+          onChange={event => setValue(event.target.value)} onBlur={save} placeholder={definition.kind === 'json' ? '{"key":"value"}' : ''} />}
+    </div>
     <button type="button" className="provider-custom-remove" disabled={removing} onMouseDown={event => event.preventDefault()} onClick={() => onRemove(definition)} aria-label={t('model.provider.customRemove')}>×</button>
   </div>;
 }

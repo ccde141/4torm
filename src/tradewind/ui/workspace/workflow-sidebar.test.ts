@@ -12,11 +12,18 @@ const items = ['A', 'B'].map(name => ({ workflowId: name, name, nodeCount: 3,
   revision: 'r1', updatedAt: '2026-10-16T00:00:00Z', workflowType: 'strict' as const }));
 function render(overrides: Partial<WorkflowSidebarProps> = {}) {
   return renderToStaticMarkup(createElement(LocaleProvider, null, createElement(WorkflowSidebar, {
-    items, selectedId: 'A', selectedType: 'strict', onSelect() {}, onTypeChange() {}, onCreate() {},
+    items, selectedId: 'A', selectedType: 'strict', overview: false, onOverview() {}, onSelect() {}, onTypeChange() {}, onCreate() {},
     onDelete: async () => {}, onRefresh() {}, ...overrides,
   })));
 }
 const body = (html: string) => html.slice(html.indexOf('class="tw-workflow-sidebar__body"'));
+
+test('overview is a persistent destination even when the workflow filter is empty', () => {
+  const html = render({ items: [], overview: true, selectedId: '' });
+  assert.match(html, /class="tw-workflow-sidebar__overview work-control work-tile"[^>]*aria-current="page"/);
+  assert.match(html, /<small id="[^"]+-overview-context">信风统筹 · 工作流<\/small>/);
+  assert.ok(html.indexOf('tw-workflow-sidebar__overview') < html.indexOf('tw-workflow-sidebar__body'));
+});
 
 test('switching or refreshing an existing list keeps status outside the card flow', () => {
   const html = render({ loading: true });
@@ -48,6 +55,8 @@ test('selected cards retain their runtime state and selection alone does not con
   const html = render({ items: runtimeItems, selectedId: 'A' });
   assert.match(html, /data-state="completed" class="tw-workflow-card is-active"/);
   assert.match(html, /data-state="running" class="tw-workflow-card"/);
+  assert.match(html, /tw-workflow-card__status">运行中/);
+  assert.match(html, /tw-workflow-card__meta"><time dateTime="2026-10-16T00:00:00Z"/);
 });
 
 test('本地草稿没有持久删除入口，已保存工作流保留命名删除按钮', () => {

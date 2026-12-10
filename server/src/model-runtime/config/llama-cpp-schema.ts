@@ -88,7 +88,7 @@ const generationFields: ProviderConfigurationField[] = [
   selectField(
     'generationDefaults.thinkingMode',
     text('思考模式', 'Thinking mode'),
-    text('自动沿用模型模板；开启或关闭会覆盖本次请求。', 'Auto inherits the model template; enabled or disabled overrides each request.'),
+    text('默认开启模型模板的思考模式，可显式关闭。', 'Thinking is enabled by default for the model template and can be turned off explicitly.'),
     [
       { value: 'auto', label: text('自动', 'Auto') },
       { value: 'enabled', label: text('开启', 'Enabled') },

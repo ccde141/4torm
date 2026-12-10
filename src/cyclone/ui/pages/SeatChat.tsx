@@ -1,3 +1,4 @@
+import { CycloneMessageTime } from './CycloneMessageTime';
 import { formatCurrentInput, formatModelUsage, mergeModelUsage, type ModelUsageProgress, type CurrentInputEstimate } from '../../../lib/model-usage';
 import { CompactionStatus } from '../../../components/common/CompactionStatus';
 import { compactionActivity } from '../../../components/common/compaction-activity';
@@ -14,7 +15,7 @@ import { useCycloneContextOperation } from './useCycloneContextOperation';
  */
 
 import { backendFetch } from '../../../lib/backend-client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { renderTextWithCode } from '../../../engine/markdown';
@@ -32,21 +33,22 @@ import {
 import type { DisplayMessage } from './messageDisplay';
 import type { SeatStreamRunners } from './useSeatStreamRunners';
 import { useDroppedPathInput } from '../../../lib/useDroppedPathInput';
-import ExecutionStatusBar from '../../../components/chat/ExecutionStatusBar';
+import CycloneStreamFeedback from './CycloneStreamFeedback';
 import SeatDispatchActivity from './SeatDispatchActivity';
 import { selectOrphanedSeatDispatches, type CycloneDispatch } from './dispatch-timeline';
 import {
   dispatchesRequiringSeatReload,
   findActiveSeatDispatch,
-  formatSeatDispatchActivity,
   hasStoredDispatchInput,
   seatReceiptsRequiringReload,
 } from './seat-dispatch-activity';
 import { SeatDispatchReceipt, SeatOutboundDispatch } from './SeatDispatchCard';
 import { useSmartChatScroll } from './useSmartChatScroll';
 import { buildSeatDisplayHistory, hasUnansweredAsk } from './cyclone-reply-sequence';
+import { seatHistoryBeforeLive } from './seat-live-history';
 import SeatTurnCard from './SeatTurnCard';
-import { createLiveSeatTurn, projectSeatTimeline } from './seat-turn-projection';
+import { useCycloneMessageEntrance } from './useCycloneMessageEntrance';
+import { createLiveSeatTurn, hasSeatQuestion, projectSeatTimeline, seatReplyId } from './seat-turn-projection';
 import { projectSeatDisplayHistory, type SeatDisplayHistory } from './seat-display-history';
 import { useSeatExternalActivity } from './useSeatExternalActivity';
 import { usePrivateChatActivity } from './usePrivateChatActivity';
@@ -63,9 +65,14 @@ import {
   type CyclonePrivateTarget,
 } from './cyclone-control-client';
 import { loadSupervisorTaskboard, saveSupervisorTaskboard, supervisorBase,
-  reconcileSupervisorTaskboard, SUPERVISOR_STREAM_KEY } from './supervisor-client';
+  reconcileSupervisorTaskboard, supervisorStreamKey } from './supervisor-client';
 import { ContactActivityScope } from './ContactActivityScope';
 import CycloneConversationHeader, { CycloneTokenBadge } from './CycloneConversationHeader';
+import { CycloneComposerFields } from './CycloneComposerFields';
+import { CycloneReadingViewport } from './CycloneReadingViewport';
+import { useCycloneComposerDraft, type CycloneComposerDrafts, type CycloneDraftSubmission,
+  type CycloneDraftTarget } from './cyclone-composer-drafts';
+import { settleRoomRun } from './settle-room-run';
 
 interface SeatStatus {
   displayHistory?: SeatDisplayHistory;
@@ -81,9 +88,9 @@ interface SeatStatus {
   compaction?: unknown;
 }
 
-export default function SeatChat({ workshopId, seatId, runners, dispatches = [], onReloaded,
+export default function SeatChat({ workshopId, seatId, runners, drafts, dispatches = [], onReloaded,
   chairBase, chairRoomId, active = false, tokenContainer }: {
-  workshopId: string; seatId: string; runners: SeatStreamRunners; onReloaded?: () => void;
+  workshopId: string; seatId: string; runners: SeatStreamRunners; drafts: CycloneComposerDrafts; onReloaded?: () => void;
   dispatches?: CycloneDispatch[];
   /** 会议助理模式下覆盖端点前缀（如 /api/cyclone/workshop/{wid}/room/{rid}/chair）。普通工位不传。 */
   chairBase?: string;
@@ -95,11 +102,13 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
 }) {
   const { t, locale } = useLocale();
   const isChair = seatId.startsWith('__chair__');
-  const isSupervisor = seatId === SUPERVISOR_STREAM_KEY;
+  const isSupervisor = seatId === supervisorStreamKey(workshopId);
   const base = isSupervisor ? supervisorBase(workshopId) : isChair ? chairBase!
     : `/api/cyclone/workshop/${workshopId}/seat/${seatId}`;
   const activityTargetId = isSupervisor ? 'supervisor' : isChair
     ? (chairRoomId ?? seatId.slice('__chair__:'.length)) : seatId;
+  const draftTarget: CycloneDraftTarget = isSupervisor ? 'supervisor' : isChair ? `chair:${activityTargetId}` : `seat:${seatId}`;
+  const { draft, input, setInput } = useCycloneComposerDraft(drafts, workshopId, draftTarget);
   const tRef = useRef(t);
   tRef.current = t;
   const confirm = useConfirm();
@@ -108,8 +117,6 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
   const [editingMessageIndex, setEditingMessageIndex] = useState<number | null>(null);
   const [editMessageContent, setEditMessageContent] = useState('');
   const optimisticSequence = useRef(0);
-  // 草稿初值取自注册表：切走/重挂回来未发文本还在（内存级，硬退出不留）
-  const [input, setInputRaw] = useState(() => runners.getDraft(seatId));
   const [loadError, setLoadError] = useState<string | null>(null);
   /** 订阅 tick：runner 每次 notify 自增，触发本组件重渲染读取最新 live 缓冲 */
   const [, forceTick] = useState(0);
@@ -119,24 +126,29 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
   const reloadSeq = useRef(0);
   const settlingPrivateRun = useRef('');
   onReloadedRef.current = onReloaded;
-  // 写穿草稿：每次改动同步进注册表，组件卸载/重挂不丢
-  const setInput = useCallback((v: string | ((p: string) => string)) => {
-    setInputRaw(prev => {
-      const next = typeof v === 'function' ? v(prev) : v;
-      runners.setDraft(seatId, next);
-      return next;
-    });
-  }, [runners, seatId]);
   // 桌面端：拖入文件 → 路径进工位主对话框；会议助理实例(chairBase)始终绕开
   useDroppedPathInput(setInput, inputRef, active && !chairBase);
-  useEffect(() => {
-    if (!input) inputRef.current?.style.removeProperty('height');
-  }, [input]);
-
+  useEffect(() => { if (!input) inputRef.current?.style.removeProperty('height'); }, [input]);
   const privateTarget: CyclonePrivateTarget = isSupervisor ? { kind: 'supervisor' } : isChair
     ? { kind: 'chair', roomId: chairRoomId ?? seatId.slice('__chair__:'.length) }
     : { kind: 'seat', seatId };
   const runner = runners.getRunner(seatId);
+  const submittingDraft = !!draft && runner?.pendingDraft?.draft === draft;
+  // Keep the same React row when a locally sent input is acknowledged and saved.
+  const localKeys = useMemo(() => new Map<string, string>(), [workshopId, seatId]);
+  const pendingInput = runner?.pendingUser;
+  const acceptedId = pendingInput?.inputMessageId;
+  const draftId = pendingInput?.id;
+  useLayoutEffect(() => {
+    if (acceptedId && draftId) localKeys.set(acceptedId, draftId);
+  }, [acceptedId, draftId, localKeys]);
+  function rowKey(id: string) {
+    const reply = id.startsWith('reply/');
+    const inputId = reply ? id.slice('reply/'.length) : id;
+    const local = inputId === acceptedId ? draftId : localKeys.get(inputId);
+    return local ? (reply ? 'reply/' + local : local) : id;
+  }
+
   const externalView = useSeatExternalActivity(workshopId, seatId, active && !isChair && !isSupervisor);
   const externalActivity = externalView.activity;
   const externalError = externalView.error;
@@ -156,12 +168,18 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
   });
   const queue = runners.getQueue(seatId);
   const activeDispatch = isChair || isSupervisor ? null : findActiveSeatDispatch(dispatches, seatId);
-  const dispatchActivity = activeDispatch ? formatSeatDispatchActivity(activeDispatch, t) : null;
   const taskboardObservations = useTaskboardObservations('cyclone', `${workshopId}:${activityTargetId}`, streaming && !isChair);
   const dispatchStatuses = useRef(new Map<string, CycloneDispatch['status']>());
   const receiptStates = useRef(new Map<string, CycloneDispatch['receiptState']>());
   const externalStateRef = useRef('');
-  const dispatchTextRef = useRef<(text: string) => void>(() => {});
+  const dispatchTextRef = useRef<(text: string, submission: CycloneDraftSubmission) => void>(() => {});
+  const sendNext = useCallback(() => {
+    if (runners.getRunner(seatId)) return;
+    const text = runners.dequeue(seatId);
+    if (text === null) return;
+    dispatchTextRef.current(text, drafts.submitQueued(workshopId, draftTarget, text,
+      () => runners.takeAllQueued(seatId)));
+  }, [drafts, draftTarget, runners, seatId, workshopId]);
   const seatLiveSignal = [
     ...(live?.segments.map(segment => `${segment.content.length}:${segment.blocks.length}`) ?? []),
     live?.reasoning?.length ?? 0,
@@ -176,6 +194,7 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     content: history,
     liveContent: seatLiveSignal,
   });
+  useCycloneMessageEntrance(scrollRef, active && seat?.scope === `${workshopId}:${seatId}` ? seat.scope : null);
 
   // ── 任务板（工位=会话，与季风同构；会议助理无工具，不挂板） ──
   const [board, setBoard] = useState<TaskBoard | null>(null);
@@ -190,10 +209,23 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     setTbUnseen(false);
     if (isChair || isSupervisor) { setBoard(null); return; }
     let alive = true;
-    const request = loadSeatTaskboard(workshopId, seatId);
-    request.then(b => { if (alive) setBoard(b); })
-      .catch(error => { if (alive) setLoadError((error as Error).message); });
-    return () => { alive = false; };
+    let requestId = 0;
+    const refresh = (changed = false) => {
+      const id = ++requestId;
+      void loadSeatTaskboard(workshopId, seatId).then(current => {
+        if (!alive || id !== requestId) return;
+        setBoard(previous => reconcileSupervisorTaskboard(previous, current));
+        if (changed && !tbOpenRef.current && current?.tasks.length) setTbUnseen(true);
+      }).catch(error => { if (alive && id === requestId) setLoadError((error as Error).message); });
+    };
+    setBoard(null);
+    refresh();
+    const unsubscribe = subscribeCycloneChanges(event => {
+      if (event.type === 'sync') refresh();
+      else if (event.type === 'change' && event.scope === 'taskboard'
+        && event.workshopId === workshopId && event.id === seatId) refresh(true);
+    });
+    return () => { alive = false; unsubscribe(); };
   }, [workshopId, seatId, isChair, isSupervisor]);
   // agent 通过 meta 侧通道更新板子（applyEvent 写进 live.taskboard）→ 刷新 + 收起时点亮未看
   const liveBoard = live?.taskboard;
@@ -271,6 +303,7 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     seat?.scope === `${workshopId}:${seatId}` ? seat.tokenUsage : undefined, busy);
   const compaction = contextOperation.busy ? contextOperation.activity
     : visibleCycloneCompaction(live?.compaction, storedCompaction, contextOperation.activity);
+  const liveFeedback = streaming && compaction?.phase !== 'running' ? live?.streamFeedback : undefined;
 
   useEffect(() => {
     if (isChair || isSupervisor) return;
@@ -292,13 +325,12 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
       }
     }
     if (settled.length === 0 && !delivered && !receiptReady) return;
-    void reload(true).then(() => {
-      if (settled.length === 0) return;
+    void reload(true).then(loaded => {
+      if (!loaded || settled.length === 0) return;
       if (findActiveSeatDispatch(dispatches, seatId)) return;
-      const next = runners.dequeue(seatId);
-      if (next != null) dispatchTextRef.current(next);
+      sendNext();
     });
-  }, [dispatches, isChair, isSupervisor, reload, runners, seatId]);
+  }, [dispatches, isChair, isSupervisor, reload, seatId, sendNext]);
 
   // 挂载：标回前台 + 订阅 runner 通知 + 首次拉历史
   useEffect(() => {
@@ -337,12 +369,10 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     const state = `${externalActivityId}:${externalRunning ? 'running' : 'done'}`;
     if (externalStateRef.current === state) return;
     externalStateRef.current = state;
-    void reload(!externalRunning).then(() => {
-      if (externalRunning) return;
-      const next = runners.dequeue(seatId);
-      if (next != null) dispatchTextRef.current(next);
+    void reload(!externalRunning).then(loaded => {
+      if (loaded && !externalRunning) sendNext();
     });
-  }, [externalActivityId, externalError, externalRunning, reload, runners, seatId]);
+  }, [externalActivityId, externalError, externalRunning, reload, sendNext]);
 
   useEffect(() => {
     if (!active || !agentActivity || agentActivity.running || settlingPrivateRun.current === agentActivity.runId) return;
@@ -351,59 +381,59 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     void reload(true).then(loaded => {
       if (!loaded) return;
       clearAgentActivity(runId);
-      const next = runners.dequeue(seatId);
-      if (next != null) dispatchTextRef.current(next);
+      sendNext();
     }).finally(() => { if (settlingPrivateRun.current === runId) settlingPrivateRun.current = ''; });
-  }, [active, agentActivity, clearAgentActivity, reload, runners, seatId]);
+  }, [active, agentActivity, clearAgentActivity, reload, sendNext]);
 
   // runner 结束后：reload 落库历史，再清出 runner 释放 live 缓冲
   const doneRunner = runner?.done ? runner : null;
   const doneSeatId = doneRunner ? seatId : null;
   useEffect(() => {
     if (!doneSeatId || !doneRunner) return;
-    const wasStopped = doneRunner.userStopped;
-    (async () => {
-      await reload(true);
-      // Ask 的旧回合结束后，用户可能已经点击回答并启动了 resume runner。
-      // 旧 effect 此时才完成 reload，不能清理或出队新 runner 的状态。
-      if (runners.getRunner(doneSeatId) !== doneRunner) return;
-      runners.clearIfDone(doneSeatId);   // runner 删除后 streaming 归零，下条可发
-      if (wasStopped) {
-        // 用户「停止」：不续发，把排队项 + 当前草稿合并退回输入框，交回用户
-        const items = runners.takeAllQueued(doneSeatId);
-        if (items.length) {
-          const merged = [...items, runners.getDraft(doneSeatId)].filter(s => s.trim()).join('\n');
-          setInput(merged);
-        }
-      } else {
-        const next = runners.dequeue(doneSeatId);
-        if (next != null) dispatchTextRef.current(next);  // 自然结束：逐条出队续发
-      }
-      forceTick(t => t + 1);
-    })();
-  }, [doneRunner, doneSeatId, reload, runners, setInput]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = async () => {
+      const result = await settleRoomRun(doneRunner, {
+        reload: () => reload(true), current: () => cancelled ? undefined : runners.getRunner(doneSeatId),
+        finish: () => {
+          runners.clearIfDone(doneSeatId);
+          if (doneRunner.userStopped) {
+            const items = runners.takeAllQueued(doneSeatId);
+            if (items.length) setInput(current => [...items, current].filter(text => text.trim()).join('\n'));
+          } else sendNext();
+          forceTick(t => t + 1);
+        },
+      });
+      if (result === 'retry' && !cancelled) timer = setTimeout(() => void settle(), 1_500);
+    };
+    void settle();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [doneRunner, doneSeatId, reload, runners, sendNext, setInput]);
 
   /** 统一发送：chat（新消息）/ resume（回答挂起的 ask） */
-  function run(action: 'chat' | 'resume', text: string) {
+  function run(action: 'chat' | 'resume', text: string, submission?: CycloneDraftSubmission) {
     // 读 registry 实时态而非组件闭包 streaming —— 出队续发时本轮 runner 已被 clearIfDone 删除，可继续
-    if (runners.getRunner(seatId)?.streaming) return;
+    if (runners.getRunner(seatId)?.streaming) { submission?.reject?.(); return; }
     let optimisticUser: DisplayMessage | null = null;
     if (action === 'chat') {
-      optimisticUser = { id: `u-${seatId}-${++optimisticSequence.current}`, role: 'user', content: text };
+      optimisticUser = { id: `u-${seatId}-${++optimisticSequence.current}`, role: 'user', content: text, timestamp: new Date().toISOString() };
     } else if (seat?.pending) {
       const p = seat.pending;
+      const question = history.findLast(message => message.blocks?.some(block => block.kind === 'ask'
+        && !block.answered && block.question === p.question));
       optimisticUser = { id: `ask-${seatId}-${++optimisticSequence.current}`, role: 'assistant', content: '',
+        replyToQuestionMessageId: question?.id,
         blocks: [{ kind: 'ask', question: p.question, options: p.options, answered: true, reply: text }] };
     }
     runners.startStream({
-      workshopId, seatId, action, text, optimisticUser,
+      workshopId, seatId, action, text, optimisticUser, submission,
       pathOverride: isChair || isSupervisor ? `${base}/${action}` : undefined,
     });
   }
 
-  async function resetContext(mode: 'clear' | 'summary') {
+  async function resetContext(mode: 'clear' | 'summary', submission?: CycloneDraftSubmission) {
     // The request ref inside run is the context-operation gate; React's last busy render may lag queue handoff.
-    if (streaming || activeDispatch) return;
+    if (streaming || activeDispatch) { submission?.reject?.(); return; }
     const label = isSupervisor ? (locale === 'en-US' ? 'supervisor conversation' : '主管会话')
       : t(isChair ? 'cyclone.seatChat.chairScope' : 'cyclone.seatChat.seatScope');
     const action = t(mode === 'summary' ? 'cyclone.seatChat.resetSummary' : 'cyclone.seatChat.resetClear');
@@ -411,16 +441,18 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
       title: t('cyclone.seatChat.resetTitle', { action, scope: label }),
       message: t('cyclone.seatChat.resetMessage'),
       confirmText: t('cyclone.seatChat.confirmClear'), danger: true,
-    }))) return;
+    }))) { submission?.reject?.(); return; }
     const result = await contextOperation.run(mode === 'summary' ? 'compact' : 'reset', signal => mode === 'summary'
       ? compactCyclonePrivateContext(workshopId, privateTarget, signal)
-      : resetCyclonePrivateContext(workshopId, privateTarget, mode, false, signal));
+      : resetCyclonePrivateContext(workshopId, privateTarget, mode, false, signal), submission?.accept);
     if (result === 'completed') {
-      const next = runners.dequeue(seatId);
-      if (next != null) dispatchTextRef.current(next);
-    } else if (result === 'stopped') {
-      const items = runners.takeAllQueued(seatId);
-      if (items.length) setInput([...items, runners.getDraft(seatId)].filter(item => item.trim()).join('\n'));
+      sendNext();
+    } else {
+      submission?.reject?.();
+      if (result === 'stopped') {
+        const items = runners.takeAllQueued(seatId);
+        if (items.length) setInput(current => [...items, current].filter(item => item.trim()).join('\n'));
+      }
     }
   }
 
@@ -457,24 +489,24 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
   }
 
   /** 实际派发一条文本：slash 指令优先，否则发起 chat 流。出队续发与即时发送共用。 */
-  function dispatchText(text: string) {
-    if (text === '/reset' || text === '/reset clear') { resetContext('clear'); return; }
-    if (text === '/compact' || text === '/reset summary') { resetContext('summary'); return; }
-    run(pending ? 'resume' : 'chat', text);
+  function dispatchText(text: string, submission?: CycloneDraftSubmission) {
+    if (text === '/reset' || text === '/reset clear') { resetContext('clear', submission); return; }
+    if (text === '/compact' || text === '/reset summary') { resetContext('summary', submission); return; }
+    run(pending ? 'resume' : 'chat', text, submission);
   }
   dispatchTextRef.current = dispatchText;
 
   function sendInput() {
-    if (contextBusy) return;
+    if (contextBusy || !draft || runners.getRunner(seatId)?.pendingDraft?.draft === draft) return;
     const text = input.trim();
     if (!text) return;
+    const submission = drafts.submit(workshopId, draftTarget, draft, () => runners.takeAllQueued(seatId));
     if (busy) {                            // 前台流或后台派发运行期：入队，不撞工位锁
-      if (runners.enqueue(seatId, text)) setInput('');
+      if (runners.enqueue(seatId, text)) submission.accept();
       return;
     }
     contextOperation.clear();
-    setInput('');
-    dispatchText(text);
+    dispatchText(text, submission);
   }
 
   function stop() {
@@ -498,11 +530,13 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     && (!isSupervisor || privateActivity.activity.message.trim()) ? {
     id: `external-${privateActivity.activity.runId}`, role: 'user',
     inputMessageId: privateActivity.activity.runId,
+    timestamp: privateActivity.activity.timestamp,
     content: privateActivity.activity.message,
   } : null;
   const optimistic = localStreaming ? runner?.pendingUser ?? null
     : externalOptimistic ?? runner?.pendingUser ?? null;
-  const visibleHistory = buildSeatDisplayHistory(history, optimistic);
+  const visibleHistory = seatHistoryBeforeLive(buildSeatDisplayHistory(history, optimistic), optimistic,
+    !!live && ((!!runner && live === runner.live) || (!!agentActivity && !privateActivity.error && !agentActivity.incomplete)));
   const timeline = projectSeatTimeline(visibleHistory);
   const orphanedDispatches = isChair || isSupervisor ? [] : selectOrphanedSeatDispatches(
     dispatches, seatId, [...visibleHistory, ...(live?.segments ?? [])],
@@ -511,6 +545,34 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
   const token = formatCurrentInput(seat?.scope === `${workshopId}:${seatId}` ? seat.currentInput : undefined, locale, modelUsage)
     ?? formatModelUsage(modelUsage, locale, tokenUsage)
     ?? formatCycloneUsage(tokenUsage, locale);
+
+  const rows = timeline.map(item => item.kind === 'message' ? <DisplayRow
+    key={rowKey(item.message.inputMessageId ?? item.message.id)} msg={item.message}
+    editing={editingMessageIndex === item.message.sourceIndex}
+    editContent={editMessageContent} onEditContent={setEditMessageContent}
+    onStartEdit={() => startEditMessage(item.message)} onSaveEdit={saveEditMessage}
+    onCancelEdit={cancelEditMessage} onDelete={() => deleteMessage(item.message)}
+  /> : <SeatTurnCard key={rowKey(item.turn.id)} turn={item.turn} dispatches={dispatches}
+    mediaScope={{ feature: 'cyclone', workshopId, kind: isSupervisor ? 'supervisor' : isChair ? 'chair' : 'seat', targetId: activityTargetId }}
+    editing={editingMessageIndex === item.turn.actionMessage?.sourceIndex}
+    editContent={editMessageContent} onEditContent={setEditMessageContent}
+    onStartEdit={startEditMessage} onSaveEdit={saveEditMessage} onCancelEdit={cancelEditMessage}
+    onDelete={deleteMessage} onAskReply={answer => run('resume', answer)} />);
+  rows.push(...orphanedDispatches.map(item => <SeatOutboundDispatch key={item.id} item={item} />));
+  if (activeDispatch) rows.push(<SeatDispatchActivity key={`active/${activeDispatch.id}`} item={activeDispatch}
+    showInput={!hasStoredDispatchInput(visibleHistory, activeDispatch.id)} />);
+  if (live) {
+    const inputIndex = visibleHistory.findLastIndex(message => message.role !== 'assistant');
+    const precedingQuestion = visibleHistory.slice(inputIndex + 1).findLast(hasSeatQuestion);
+    const replyId = seatReplyId(visibleHistory[inputIndex], precedingQuestion?.id);
+    const last = timeline.at(-1);
+    const continuation = last?.kind === 'turn' && last.turn.id === replyId;
+    rows.push(<SeatTurnCard turn={createLiveSeatTurn(live.segments, live.reasoning)}
+      key={continuation ? `continued/${rowKey(replyId)}` : rowKey(replyId)} arrivalId={replyId}
+      mediaScope={{ feature: 'cyclone', workshopId, kind: isSupervisor ? 'supervisor' : isChair ? 'chair' : 'seat', targetId: activityTargetId }}
+      dispatches={dispatches} streaming={streaming} streamFeedback={liveFeedback}
+      onAskReply={answer => run('resume', answer)} />);
+  }
 
   return (
     <ContactActivityScope workshopId={workshopId} targetId={seatId} active={active}>
@@ -528,28 +590,10 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
         </div>
       )}
       {/* 有任务板且收起时：让出竖条宽度，滚动条落在竖条左侧可点可拖；展开态抽屉浮层覆盖，无需让位 */}
-      <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginRight: (!isChair && !tbOpen) ? RAIL_W : 0 }}>
-      <div className="chat__messages" ref={scrollRef} style={{ flex: 1, overflowY: 'auto', padding: 'var(--space-4)', ...(!isChair && tbOpen ? { paddingRight: 'calc(var(--space-4) + 30px)' } : {}) }}>
+      <CycloneReadingViewport insideDrawer={isChair} style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginRight: (!isChair && !tbOpen) ? RAIL_W : 0 }}>
+      <div className="chat__messages cyclone-transcript" ref={scrollRef} style={{ flex: 1, overflowY: 'auto', paddingInline: 'var(--space-4)', ...(!isChair && tbOpen ? { paddingRight: 'calc(var(--space-4) + 30px)' } : {}) }}>
         <CompactionNotice message={visibleCompactionFeedback(live?.compactionNotice, seat.compactionNotice)} />
-        {timeline.map(item => item.kind === 'message' ? <DisplayRow
-          key={item.message.id} msg={item.message}
-          editing={editingMessageIndex === item.message.sourceIndex}
-          editContent={editMessageContent} onEditContent={setEditMessageContent}
-          onStartEdit={() => startEditMessage(item.message)} onSaveEdit={saveEditMessage}
-          onCancelEdit={cancelEditMessage} onDelete={() => deleteMessage(item.message)}
-        /> : <SeatTurnCard key={item.turn.id} turn={item.turn} dispatches={dispatches}
-          mediaScope={{ feature: 'cyclone', workshopId, kind: isSupervisor ? 'supervisor' : isChair ? 'chair' : 'seat', targetId: activityTargetId }}
-          editing={editingMessageIndex === item.turn.actionMessage?.sourceIndex}
-          editContent={editMessageContent} onEditContent={setEditMessageContent}
-          onStartEdit={startEditMessage} onSaveEdit={saveEditMessage} onCancelEdit={cancelEditMessage}
-          onDelete={deleteMessage} onAskReply={answer => run('resume', answer)} />)}
-        {orphanedDispatches.map(item => <SeatOutboundDispatch key={item.id} item={item} />)}
-        {activeDispatch && <SeatDispatchActivity item={activeDispatch}
-          showInput={!hasStoredDispatchInput(visibleHistory, activeDispatch.id)} />}
-        {live && <SeatTurnCard turn={createLiveSeatTurn(live.segments, live.reasoning)}
-          mediaScope={{ feature: 'cyclone', workshopId, kind: isSupervisor ? 'supervisor' : isChair ? 'chair' : 'seat', targetId: activityTargetId }}
-          dispatches={dispatches} streaming={streaming} phase={live.phase}
-          onAskReply={answer => run('resume', answer)} />}
+        {rows}
         {pending && !runner && !hasUnansweredAsk(visibleHistory) && (
           <AskCard question={pending.question} options={pending.options} answered={false} onReply={(a) => run('resume', a)} />
         )}
@@ -558,29 +602,20 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
         <button className="chat__jump-bottom" onClick={() => scrollToBottom('smooth')}
           aria-label={t('cyclone.seatChat.jumpBottom')} title={t('cyclone.seatChat.jumpLatest')}>↓</button>
       )}
-      </div>
+      </CycloneReadingViewport>
 
-      <div className="chat__input-area">
+      <div className="chat__input-area cyclone-composer conversation-composer-surface">
         <CompactionStatus activity={compaction} />
-        <ExecutionStatusBar
-          label={compaction?.phase === 'running' ? undefined : localStreaming ? live?.phase : agentRunning ? live?.phase
-            : externalRunning ? (live?.phase || externalActivity?.label) : dispatchActivity?.label}
-          target={localStreaming || agentRunning || externalRunning ? live?.activityTarget : dispatchActivity?.target}
-        />
+        <CycloneStreamFeedback label={!liveFeedback && externalRunning && compaction?.phase !== 'running' ? externalActivity?.label : undefined} floating />
         <QueuedChips items={queue} onRemove={i => runners.removeQueued(seatId, i)} />
-        <div className="chat__input-wrapper">
-          <textarea ref={inputRef} className="chat__input"
-            value={input}
-            onChange={e => { setInput(e.target.value); e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px'; }}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendInput(); } }}
+        <CycloneComposerFields inputRef={inputRef} input={input} onInput={setInput} onSend={sendInput} onCommand={dispatchText} busy={busy} allowFiles={!isChair}
             placeholder={busy ? t('cyclone.seatChat.busyPlaceholder') : pending ? t('cyclone.seatChat.pendingPlaceholder')
               : isSupervisor ? (locale === 'en-US' ? 'Say something to the supervisor…' : '对主管说点什么…') : t('cyclone.seatChat.placeholder')}
-            rows={1}
-            aria-label={isSupervisor ? (locale === 'en-US' ? 'Supervisor message' : '主管消息') : t('cyclone.seatChat.inputLabel')} />
-          {busy ? (
+            label={isSupervisor ? (locale === 'en-US' ? 'Supervisor message' : '主管消息') : t('cyclone.seatChat.inputLabel')}>
+          {submit => busy ? (
             <>
-              <button className="chat__send-btn" onClick={sendInput}
-                disabled={contextBusy || !input.trim() || queue.length >= MAX_QUEUE}
+              <button className="chat__send-btn" onClick={submit}
+                disabled={contextBusy || submittingDraft || !input.trim() || queue.length >= MAX_QUEUE}
                 title={queue.length >= MAX_QUEUE ? t('cyclone.composer.queueFull') : t('cyclone.composer.enqueue')}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg>
               </button>
@@ -591,18 +626,11 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
               )}
             </>
           ) : (
-            <button className="chat__send-btn" onClick={sendInput} disabled={!input.trim()} title={pending ? t('cyclone.seatChat.answer') : t('cyclone.composer.send')}>
+            <button className="chat__send-btn" onClick={submit} disabled={!input.trim()} title={pending ? t('cyclone.seatChat.answer') : t('cyclone.composer.send')}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg>
             </button>
           )}
-        </div>
-        <div style={inputHintStyle}>
-          <span>{t('cyclone.seatChat.commands')}</span>
-          <code>/reset</code>
-          <span>{t('cyclone.seatChat.clear')}</span>
-          <code>/compact</code>
-          <span>{t('cyclone.seatChat.summary')}</span>
-        </div>
+        </CycloneComposerFields>
       </div>
       {/* 任务板挂在整列层：竖条/抽屉贯穿全高，输入栏 z-index 高于抽屉→展开也不挡发送按钮（与季风同构） */}
       {!isChair && <TaskBoardDrawer board={board} onChange={onTbChange} expanded={tbOpen} onToggle={toggleTb} glow={tbUnseen} observations={taskboardObservations} observationScope="cyclone" observationOwnerId={`${workshopId}:${activityTargetId}`} />}
@@ -610,13 +638,6 @@ export default function SeatChat({ workshopId, seatId, runners, dispatches = [],
     </ContactActivityScope>
   );
 }
-
-const inputHintStyle: React.CSSProperties = {
-  fontSize: 'var(--text-xs)',
-  color: 'var(--color-text-tertiary)',
-  paddingTop: 'var(--space-2)',
-  textShadow: 'var(--text-halo)',
-};
 
 /** 单条已落库展示消息 */
 function DisplayRow({ msg, editing, editContent, onEditContent, onStartEdit, onSaveEdit, onCancelEdit, onDelete }: {
@@ -635,7 +656,7 @@ function DisplayRow({ msg, editing, editContent, onEditContent, onStartEdit, onS
   }
   if (editing) {
     return (
-      <div className={`chat__message chat__message--${msg.role === 'user' ? 'user' : 'assistant'}`}>
+      <div data-cyclone-message={msg.dispatchId ? `dispatch-input/${msg.dispatchId}` : msg.inputMessageId ?? msg.id} className={`chat__message chat__message--${msg.role === 'user' ? 'user' : 'assistant'}`}>
         <div className="chat__avatar">{msg.kind === 'supervisor-information' ? '↗'
           : msg.role === 'user' ? t('chat.you') : msg.role === 'system' ? t('cyclone.roomFeed.archiveAvatar') : 'AI'}</div>
         <div className="chat__bubble chat__bubble--editing">
@@ -652,7 +673,7 @@ function DisplayRow({ msg, editing, editContent, onEditContent, onStartEdit, onS
     </div>
   );
   if (msg.kind === 'supervisor-information') {
-    return <div className="chat__message chat__message--assistant">
+    return <div data-cyclone-message={msg.id} className="chat__message chat__message--assistant">
       <div className="chat__avatar">↗</div>
       <div className="chat__bubble">
         <div className="conv__speaker-label">{msg.sourceTitle
@@ -664,14 +685,14 @@ function DisplayRow({ msg, editing, editContent, onEditContent, onStartEdit, onS
   }
   if (msg.role === 'user') {
     return (
-      <div className="chat__message chat__message--user">
+      <div data-cyclone-message={msg.dispatchId ? `dispatch-input/${msg.dispatchId}` : msg.inputMessageId ?? msg.id} className="chat__message chat__message--user">
         <div className="chat__avatar">{t('chat.you')}</div>
-        <div className="chat__bubble"><div className="md-bubble">{renderTextWithCode(msg.content, msg.id)}</div>{actions}</div>
+        <div className="chat__bubble"><div className="md-bubble">{renderTextWithCode(msg.content, msg.id)}</div><CycloneMessageTime timestamp={msg.timestamp} />{actions}</div>
       </div>
     );
   }
   if (msg.role === 'system') {
-    return <CompactionHistory content={msg.content} handoff={!!msg.compactionId}>{actions}</CompactionHistory>;
+    return <CompactionHistory data-cyclone-message={msg.id} content={msg.content} handoff={!!msg.compactionId}>{actions}</CompactionHistory>;
   }
   return null;
 }

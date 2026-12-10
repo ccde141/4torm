@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { CollaborationRouter } from '../../../engine/collaboration/router.js';
 import { COLLABORATION_PERMISSIONS, type CollaborationContext } from '../../../engine/collaboration/contracts.js';
@@ -114,8 +115,20 @@ for (const native of [true, false]) {
     assert.equal(pending.pending?.question, '选哪种方案？');
     assert.equal(events.filter(event => event.type === 'ask').length, 1);
     assert.equal(f.requests.length, 1);
+    const original = { operationId: first.execution.operationId, runId: first.execution.runId };
+    const inspect = () => f.router.inspectOperation('cyclone', original, f.context);
+    assert.equal((await inspect()).status, 'waiting');
+    let changes = 0;
+    const release = f.router.subscribeOperation('cyclone', original, f.context, () => { changes++; });
     const second = await f.feature.supervisor.prepare({ workshopId: f.workshop.id, mode: 'resume', text: '方案A' });
+    assert.equal((await inspect()).status, 'running');
     await second.run();
+    release();
+    const resumed = await inspect();
+    assert.equal(resumed.status, 'completed');
+    assert.equal(resumed.runId, original.runId);
+    assert.match(resumed.resultSummary!, new RegExp(second.execution.runId));
+    assert.equal(changes, 2);
     assert.equal(f.requests.length, 2);
     if (native) assert.ok(f.requests[1].messages.some(message => message.role === 'tool'
       && message.tool_call_id === 'call-ask' && message.content === '方案A'));
@@ -126,6 +139,53 @@ for (const native of [true, false]) {
     assert.equal(f.feature.executions.list().length, 0);
   });
 }
+
+test('主管工具按可信委托授权显示，挂起续跑保留权限，人类新目标恢复完整工具', async t => {
+  const f = await fixture(t);
+  await f.feature.supervisor.configure(f.workshop.id, { agentId: 'agent', rolePrompt: '' });
+  const delegated = (allowAdminister: boolean, extraInput?: Record<string, unknown>) => f.router.invoke({ feature: 'cyclone',
+    method: 'startCollaborationSupervisorChat', input: { workshopId: f.workshop.id, text: '核对当前工作室', ...extraInput },
+  }, { ...f.context, actor: { type: 'agent', id: 'source', actingAs: 'human' }, audience: 'agent',
+    permissions: new Set(['observe', 'execute']), ...(allowAdminister ? { delegationAdminister: true } : {}),
+  });
+  const waitForTurn = async () => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (!f.feature.executions.list().length) return;
+      await delay(10);
+    }
+    assert.fail('主管回合未结束');
+  };
+  const adminTools = ['retire_collaboration_seat', 'delete_collaboration_room',
+    'reset_collaboration_seat', 'reset_collaboration_room'];
+  const assertTools = (index: number, enabled: boolean) => {
+    const tools = f.requests[index]?.tools as Array<{ function: { name: string } }>;
+    assert.ok(tools.some(tool => tool.function.name === 'update_collaboration_seat'));
+    for (const name of adminTools) assert.equal(tools.some(tool => tool.function.name === name), enabled, name);
+  };
+
+  await assert.rejects(delegated(false, { allowAdminister: true }), /主管操作参数无效/);
+  f.respond(() => response('', { name: 'ask', args: { question: '请确认核对方向？' } }));
+  await delegated(false);
+  await waitForTurn();
+  assertTools(0, false);
+  assert.ok((await f.feature.supervisor.status(f.workshop.id)).pending);
+  f.respond(() => response('已完成核对'));
+  await (await f.feature.supervisor.prepare({ workshopId: f.workshop.id, mode: 'resume', text: '继续核对' })).run();
+  assertTools(1, false);
+
+  await delegated(true);
+  await waitForTurn();
+  assertTools(2, true);
+  assert.deepEqual((await f.feature.supervisor.status(f.workshop.id)).goalOrigin,
+    { kind: 'agent', agentId: 'source', sessionId: 'fixture', allowAdminister: true });
+
+  await delegated(false);
+  await waitForTurn();
+  assertTools(3, false);
+  await (await f.feature.supervisor.prepare({ workshopId: f.workshop.id, mode: 'chat', text: '这是人类的新目标' })).run();
+  assertTools(4, true);
+  assert.deepEqual((await f.feature.supervisor.status(f.workshop.id)).goalOrigin, { kind: 'human' });
+});
 
 test('工位来信保留来源而非人类目标，重复派发回报仅进同一收件箱一次', async t => {
   const f = await fixture(t);

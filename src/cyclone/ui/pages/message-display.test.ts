@@ -105,6 +105,23 @@ test('缺少 Ask 问题时只本地化展示 fallback', () => {
   assert.equal(ask?.kind === 'ask' ? ask.question : undefined, 'Your confirmation is required');
 });
 
+test('文本协议的询问与答复还原成单张卡，下一轮真实输入的位置保持可编辑', () => {
+  const ask = { role: 'assistant', content: '```tool_call\n{"type":"tool_call","name":"ask","arguments":{"question":"继续吗？","options":["继续"]}}\n```' };
+  const fromSeat = { role: 'user', content: '{"type":"tool_result","name":"ask","ok":true,"content":"继续"}' };
+  const fromSupervisor = { role: 'user', content: '人类回答：继续', origin: 'human' };
+  for (const [response, supervisor] of [[fromSeat, false], [fromSupervisor, true]] as const) {
+    const [question, following] = contextToDisplay([ask, response, {
+      role: 'user', content: '人类回答：这是真实新输入', origin: 'human', inputMessageId: 'new',
+    }], undefined, { supervisor });
+
+    assert.equal(question.content, '');
+    assert.deepEqual(question.blocks, [{ kind: 'ask', question: '继续吗？', options: ['继续'], answered: true, reply: '继续' }]);
+    assert.equal(following.sourceIndex, 2);
+    assert.equal(following.content, '人类回答：这是真实新输入');
+  }
+  assert.equal(contextToDisplay([ask])[0].blocks?.[0]?.kind, 'ask');
+});
+
 test('联络恢复按投递事实区分处理中、忙线与真实完成，不靠回复关键词猜测', () => {
   for (const item of [
     { state: 'running', delivered: true, ok: true, expected: 'running', label: '已接收，处理中' },

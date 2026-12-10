@@ -41,7 +41,17 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
       const config = parseAgentConfig(body.config);
       const model = typeof body.model === 'string' ? body.model : '';
       const patch = parseAgentPatch(body.patch ?? {});
-      return reply.send(await repository.updateConfig(id, config, model, patch));
+      if (body.preserveToolGrants !== undefined && typeof body.preserveToolGrants !== 'boolean') {
+        throw new AgentValidationError('Agent 工具授权保留选项无效');
+      }
+      if (body.profileOnly !== undefined) {
+        if (body.profileOnly !== true || body.preserveToolGrants !== true || body.model !== undefined
+          || body.patch !== undefined || !config.promptProfile || Object.keys(record(body.config)).length !== 1) {
+          throw new AgentValidationError('仅更新 Agent 工作风格时须保留工具授权，且只提供工作风格');
+        }
+        return reply.send(await repository.updatePromptProfile(id, config.promptProfile));
+      }
+      return reply.send(await repository.updateConfig(id, config, model, patch, body.preserveToolGrants === true));
     } catch (error) {
       return agentError(reply, error);
     }

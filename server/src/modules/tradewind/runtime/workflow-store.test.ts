@@ -71,6 +71,25 @@ test('删除后旧 revision 无法复活工作流', async () => {
   }
 });
 
+test('工作流列表保留健康条目，残留空目录与坏定义仍可单独诊断', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tradewind-list-partial-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = createTradewindWorkflowStore(root);
+  await store.save({ workflowId: 'healthy', name: '健康工作流', graph, expectedRevision: null });
+  const workflows = path.join(root, 'tradewind', 'workflows');
+  await fs.mkdir(path.join(workflows, 'empty'));
+  await fs.mkdir(path.join(workflows, 'damaged'));
+  const damaged = path.join(workflows, 'damaged', 'definition.json');
+  await fs.writeFile(damaged, '{malformed');
+  const warn = t.mock.method(console, 'warn', () => {});
+
+  assert.deepEqual((await store.list()).map(item => item.workflowId), ['healthy']);
+  assert.equal(warn.mock.callCount(), 1);
+  await assert.rejects(store.read('empty'), errorCode('TRADEWIND_WORKFLOW_NOT_FOUND'));
+  await assert.rejects(store.read('damaged'), errorCode('TRADEWIND_WORKFLOW_DATA_INVALID'));
+  assert.equal(await fs.readFile(damaged, 'utf8'), '{malformed');
+});
+
 function errorCode(code: string): (error: unknown) => boolean {
   return error => error instanceof FrameworkError && error.data.code === code;
 }

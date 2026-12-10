@@ -4,10 +4,10 @@ import type { CurrentInputEstimate } from '../shared/model-request-usage.js';
 import { loadAgent, type LoadedAgent } from '../shared/agent-loader.js';
 import { loadAgentToolDefs } from '../shared/tool-defs-loader.js';
 import type { ContextMessage } from '../shared/types.js';
-import { buildCycloneMemoryPrompt, withCycloneMemoryTools } from './cyclone-memory.js';
+import { withCycloneMemoryTools } from './cyclone-memory.js';
 import { listOtherSeats, listWorkshopSeats } from './contact-registry.js';
 import { buildSeatToolCatalog } from './seat-tool-catalog.js';
-import { buildChairPrompt, buildSeatRoomSystemPrompt, buildSeatSystemPrompt } from './seat-prompt.js';
+import { buildChairPrompt, buildSeatRoomSystemPrompt, buildSeatSystemPrompt, loadRoomSeatRoster } from './seat-prompt.js';
 import { filterSeatCollaborationTools, seatCollaborationPolicy } from './seat-collaboration.js';
 import { buildSeatVirtualToolDefs } from './virtual-tools.js';
 import { withSeatFactTools } from './seat-fact-tools.js';
@@ -44,17 +44,16 @@ export async function estimateSeatCurrentInput(dataDir: string, workshopId: stri
 export async function buildSeatRequestContext(dataDir: string, workshopId: string, seat: SeatData,
   agent: LoadedAgent, providedHistory?: ContextMessage[]) {
   const history = providedHistory ?? await projectSeatDispatchReceiptContext(dataDir, workshopId, seat);
-  const hint = [...history].reverse().find(message => message.role === 'user')?.content ?? '';
   const base = await withSupervisorReporting(dataDir, workshopId, withCycloneMemoryTools(
     await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode), { workshopId, seatId: seat.id }));
-  const [contactTargets, dispatchTargets, memorySection, native] = await Promise.all([
+  const [contactTargets, dispatchTargets, native, workshop] = await Promise.all([
     listOtherSeats(dataDir, workshopId, seat.id), listWorkshopSeats(dataDir, workshopId, seat.id, false),
-    buildCycloneMemoryPrompt(dataDir, agent.id, hint, { workshopId, seatId: seat.id }),
     resolveNativeMode(dataDir, agent.model).then(mode => mode.native),
+    loadWorkshop(dataDir, workshopId),
   ]);
   const tools = buildSeatToolCatalog(base, contactTargets, dispatchTargets, seatCollaborationPolicy(seat));
   const messages = projectSeatContinuityContext([{ role: 'system', content: buildSeatSystemPrompt({
-    dataDir, workshopId, seat, agent, toolDefs: tools, native, contactTargets, memorySection,
+    dataDir, workshopId, workshopTitle: workshop?.title, seat, agent, toolDefs: tools, native, contactTargets,
     wsRelPath: workspace(dataDir, workshopId), bulletinSeenAt: seat.bulletinSeenAt,
   }) }, ...history], seat, 'solo');
   return { dataDir, fullModelKey: agent.model, messages, ...(native ? { tools } : {}),
@@ -62,6 +61,10 @@ export async function buildSeatRequestContext(dataDir: string, workshopId: strin
 }
 
 export async function estimateRoomCurrentInput(dataDir: string, workshopId: string, room: RoomData) {
+  const [participants, workshop] = await Promise.all([
+    loadRoomSeatRoster(dataDir, workshopId, room.participantSeatIds).catch(() => []),
+    loadWorkshop(dataDir, workshopId),
+  ]);
   const inputs = await Promise.all(room.participantSeatIds.map(async seatId => {
     const seat = await loadSeat(dataDir, workshopId, seatId).catch(() => null);
     if (!seat) return undefined;
@@ -73,9 +76,8 @@ export async function estimateRoomCurrentInput(dataDir: string, workshopId: stri
         await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode), { workshopId, seatId }));
       const effective = filterSeatCollaborationTools(withSeatFactTools(room.mode === 'plan'
         ? base.filter(tool => tool.dangerous !== true) : base), seatCollaborationPolicy(seat));
-      const [contactTargets, dispatchTargets, memorySection, native] = await Promise.all([
+      const [contactTargets, dispatchTargets, native] = await Promise.all([
         listOtherSeats(dataDir, workshopId, seatId), listWorkshopSeats(dataDir, workshopId, seatId),
-        buildCycloneMemoryPrompt(dataDir, agent.id, `${room.topic}\n${publicHint(room)}`, { workshopId, seatId }),
         nativeMode(dataDir, agent.model),
       ]);
       const virtual = filterSeatCollaborationTools(buildSeatVirtualToolDefs({ allowAsk: false,
@@ -83,8 +85,8 @@ export async function estimateRoomCurrentInput(dataDir: string, workshopId: stri
       seatCollaborationPolicy(seat));
       const tools = withSeatFactTools([...effective, ...virtual]);
       const messages = projectSeatContinuityContext([{ role: 'system', content: buildSeatRoomSystemPrompt({
-        dataDir, workshopId, seat, agent, native, toolDefs: [...effective, ...virtual],
-        wsRelPath: workspace(dataDir, workshopId), topic: room.topic, memorySection,
+        dataDir, workshopId, workshopTitle: workshop?.title, seat, agent, native, toolDefs: [...effective, ...virtual],
+        wsRelPath: workspace(dataDir, workshopId), roomTitle: room.title, mode: room.mode, topic: room.topic, participants,
         dispatchTargets: seatCollaborationPolicy(seat).dispatch ? dispatchTargets : [], bulletinSeenAt: seat.bulletinSeenAt,
       }) }, ...fallback], seat, 'room');
       return estimateCurrentInput({ dataDir, fullModelKey: agent.model, messages, ...(native ? { tools } : {}) });
@@ -115,8 +117,7 @@ export async function estimateSupervisorCurrentInput(dataDir: string, workshopId
   if (!agent) return canonical(dataDir, '', fallback);
   try {
     const native = await nativeMode(dataDir, agent.model);
-    const hint = [...supervisor.messages].reverse().find(message => message.role === 'user')?.content ?? '';
-    const { tools, messages } = await buildSupervisorRequestContext(dataDir, workshopId, supervisor, agent, native, hint);
+    const { tools, messages } = await buildSupervisorRequestContext(dataDir, workshopId, supervisor, agent, native);
     let added = 0;
     const known = new Set(messages.map(message => message.supervisorInboxId));
     for (const item of await readPendingSupervisorInformation(dataDir, workshopId)) {
@@ -136,8 +137,4 @@ async function nativeMode(dataDir: string, model: string) {
 async function canonical(dataDir: string, model: string, messages: ContextMessage[]): Promise<CurrentInputEstimate> {
   const estimate = await estimateCurrentInput({ dataDir, fullModelKey: model, messages } satisfies LLMCallParams);
   return { ...estimate, basis: 'canonical' };
-}
-function publicHint(room: RoomData) {
-  return room.publicMessages.length ? '以下是群聊记录：\n\n' + room.publicMessages
-    .map(message => `[${message.speaker}] ${message.content}`).join('\n\n') : '（暂无发言）';
 }

@@ -3,6 +3,7 @@ import { readToolImageRefs } from '../../../engine/shared/tool-media-store.js';
 import type { MonsoonMessage, MonsoonSession } from '../domain/session.js';
 import { persistMonsoonContext, readStoredMonsoonContext, textMonsoonContext,
   type StoredMonsoonContextMessage } from './context-images.js';
+import { projectMonsoonAttachments } from './attachment-context.js';
 
 /** Display records remain intact. Only this projection decides what enters a model. */
 type ContextSource = Pick<MonsoonSession, 'messages'> & Partial<Pick<MonsoonSession, 'historyRevision'>>;
@@ -22,7 +23,8 @@ export function projectMonsoonContext(session: ContextSource): ContextMessage[] 
 }
 
 export function storedMonsoonContext(session: ContextSource): StoredMonsoonContextMessage[] {
-  return activeMonsoonMessages(session).flatMap(message => projectMessage(message, session.historyRevision ?? 0));
+  const history = activeMonsoonMessages(session).flatMap(message => projectMessage(message, session.historyRevision ?? 0));
+  return projectMonsoonAttachments(history, session.messages, { latestUserIsCurrent: false });
 }
 
 function checkpointContext(message: MonsoonMessage, revision: number): StoredMonsoonContextMessage[] | undefined {
@@ -47,7 +49,7 @@ function projectMessage(message: MonsoonMessage, revision: number): StoredMonsoo
     context = assistantContext(message);
   } else context = readStoredMonsoonContext([{ role: message.role, content: message.content,
     ...(message.role === 'user' ? { origin: message.origin === 'framework' ? 'framework' : 'human' } : {}),
-    ...(Array.isArray(message.images) ? { images: message.images } : {}) }]);
+    ...(Array.isArray(message.images) ? { images: message.images, messageId: message.id } : {}) }]);
   if (message.streamStopped === true) context.push({ role: 'assistant',
     content: '上一轮执行被人类停止。已返回的工具结果和已经产生的文件改动仍然有效；没有结果的步骤不得视为完成，以上记录不代表任务完成。请结合人类的新消息判断是否继续。' });
   return context;
@@ -72,8 +74,11 @@ function assistantContext(message: MonsoonMessage): StoredMonsoonContextMessage[
     : isRecord(message.toolCall) ? [{ ...message.toolCall, tool: message.toolCall.toolName,
       args: message.toolCall.params }] : [];
   const context = steps.flatMap((step, index) => projectTool(step, `${message.id}-tool-${index}`));
-  if (message.content.trim() || !context.length) context.push({ role: 'assistant', content: message.content,
-    ...(typeof message.reasoningContent === 'string' ? { reasoningContent: message.reasoningContent } : {}) });
+  const reasoningContent = typeof message.reasoningContent === 'string' ? message.reasoningContent : undefined;
+  if (message.content.trim() || !context.length || (Array.isArray(message.toolSteps) && reasoningContent)) {
+    context.push({ role: 'assistant', content: message.content,
+      ...(reasoningContent !== undefined ? { reasoningContent } : {}) });
+  }
   return persistMonsoonContext(context);
 }
 

@@ -1,0 +1,33 @@
+.cy-overview .cy-coordinator-help__trigger {
+  position: absolute; top: 14px; right: 14px; z-index: 1; display: grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; border: 1px solid rgb(232 241 248 / 45%); border-radius: 50%;
+  background: rgb(18 29 38 / 68%); color: #f3f7fa; font-size: 16px; font-weight: 600; line-height: 1; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%), 0 2px 6px rgb(0 0 0 / 14%);
+}
+.cy-overview .cy-coordinator-help__trigger:hover, .cy-overview .cy-coordinator-help__trigger[aria-expanded='true'] {
+  background: rgb(30 46 59 / 88%); border-color: rgb(232 241 248 / 75%); color: #fff;
+}
+.cy-coordinator-help {
+  position: fixed; inset: auto; margin: 0; width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px); overflow: auto; padding: 18px 19px 16px;
+  border: 1px solid var(--glass-border-hover); border-radius: var(--work-frame-radius);
+  background: color-mix(in srgb, var(--color-bg-primary) 77%, transparent); color: var(--color-text-primary);
+  box-shadow: var(--glass-panel-edge), var(--glass-shadow); backdrop-filter: blur(var(--glass-blur));
+  opacity: 0; transform: translateY(4px);
+  transition: opacity 160ms var(--work-ease), transform 160ms var(--work-ease), display 160ms allow-discrete, overlay 160ms allow-discrete;
+}
+.cy-coordinator-help:popover-open { opacity: 1; transform: none; }
+@starting-style { .cy-coordinator-help:popover-open { opacity: 0; transform: translateY(4px); } }
+.cy-coordinator-help header { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.cy-coordinator-help h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.cy-coordinator-help header button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.cy-coordinator-help header button:hover { background: var(--glass-bg-hover); color: var(--color-text-primary); }
+.cy-coordinator-help header svg { width: 16px; height: 16px; }
+.cy-coordinator-help section { padding-top: 14px; }
+.cy-coordinator-help section + section { border-top: 1px solid var(--glass-border); margin-top: 14px; }
+.cy-coordinator-help h4 { margin: 0 0 7px; font-size: 12px; font-weight: 600; }
+.cy-coordinator-help p { margin: 0; font-size: 12px; line-height: 1.85; color: var(--color-text-secondary); }
+.cy-coordinator-help small { display: block; margin-top: 7px; font-size: 11px; line-height: 1.8; color: var(--color-text-tertiary); }
+.cy-coordinator-help button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .cy-coordinator-help { transition: none; } }

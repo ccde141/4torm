@@ -9,7 +9,8 @@ import { resolveNativeMode } from '../../../engine/shared/llm-bridge.js';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { contextOrigin } from '../../../engine/shared/context-origin.js';
 import { readToolImageRefs } from '../../../engine/shared/tool-media-store.js';
-import { buildMemoryToolDefs } from '../../../engine/shared/agent-memory.js';
+import { assembleSessionToolDefs } from '../../../engine/conversation/session-tool-assembly.js';
+import { projectMonsoonAttachments } from '../application/attachment-context.js';
 import type {
   MonsoonChatMessage, MonsoonChatPorts, MonsoonContextRequest, MonsoonPreparedContext,
 } from '../application/chat-preparation.js';
@@ -50,7 +51,8 @@ async function compileContext(
   ports: ContextDependencies,
 ): Promise<MonsoonPreparedContext> {
   const { systemPrompt } = await buildMonsoonInputPrompt(request, ports);
-  const history = await Promise.all(request.input.messages.map(message =>
+  const messages = projectMonsoonAttachments(request.input.messages, request.storedMessages ?? []);
+  const history = await Promise.all(messages.map(message =>
     resolveMessage(request, message, ports)));
   return { systemPrompt, chatMessages: ports.prependPrompt(systemPrompt, history) };
 }
@@ -64,17 +66,20 @@ export async function buildMonsoonInputPrompt(
   const workspaceAbs = path.resolve(projectDir, agent.workspace);
   const toolDefs = await ports.loadToolDefs(dataDir, spec.toolNames, spec.skillIds, spec.toolMode);
   const collaborationTools = await ports.loadCollaborationTools({
-    agentId: agent.id, sessionId: input.sessionId,
+    agentId: agent.id, sessionId: input.sessionId, role: 'monsoon',
   });
   const lastUser = input.messages.filter(message => message.role === 'user').pop();
-  const allTools = [...toolDefs, ...collaborationTools, ...ports.teamTools(), ...buildMemoryToolDefs()];
+  const promptProfile = spec.promptProfile ?? agent.promptProfile;
+  const allTools = assembleSessionToolDefs({ loaded: toolDefs, interactive: !!input.sessionId, mainAgent: true, promptProfile,
+    extensionTools: [...ports.teamTools(), ...collaborationTools] });
   const systemPrompt = await ports.buildPrompt({
-    mainAgent: true, rolePrompt: agent.rolePrompt || '',
+    mainAgent: true, rolePrompt: agent.rolePrompt || '', promptProfile, providedToolsOnly: true,
     toolDefs: allTools,
     workspace: spec.workspace, workspaceAbs, projectDir,
     sandboxLevel: agent.sandboxLevel, skillIds: spec.skillIds,
     dataDir, agentId: agent.id, sessionId: input.sessionId,
-    userMessage: lastUser?.content, native, allowDelegate: false,
+    userMessage: lastUser?.content, native,
+    ...(request.collaborationMode ? { collaborationMode: request.collaborationMode } : {}),
   });
   return { systemPrompt, toolDefs: allTools };
 }
@@ -94,11 +99,15 @@ async function resolveMessage(
     content: appendMissingAttachments(message.content, resolved?.missing ?? []),
     ...(message.origin ? { origin: message.origin } : message.role === 'user'
       ? { origin: contextOrigin({ role: 'user', content: message.content }) } : {}),
+    ...(message.role === 'user' && message.origin === 'framework' && message.placement === 'before-human'
+      ? { placement: message.placement } : {}),
     ...(resolved?.images.length ? { images: resolved.images } : {}),
+    ...(message.humanInputId ? { humanInputId: message.humanInputId } : {}),
     ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
     ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
     ...(message.toolOk !== undefined ? { toolOk: message.toolOk } : {}),
     ...(message.toolImages !== undefined ? { toolImages: readToolImageRefs(message.toolImages) } : {}),
+    ...(message.modelHistoryState ? { modelHistoryState: message.modelHistoryState } : {}),
     ...(message.reasoningContent ? { reasoningContent: message.reasoningContent } : {}),
     ...(message.reasoningEnvelope ? { reasoningEnvelope: message.reasoningEnvelope } : {}),
   };

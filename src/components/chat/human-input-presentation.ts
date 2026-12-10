@@ -33,11 +33,12 @@ export function humanInputStatus(state: InputDeliveryState, runId: string, local
   if (current.phase === 'tool-exec') {
     return language ? 'Received · waiting for the current tool to finish' : '已接收 · 等待当前工具结束';
   }
-  if (current.phase === 'team-waiting') {
+  if (current.phase === 'team-waiting' || current.phase === 'delegation-waiting') {
     return language ? 'Received · waiting for the main Agent to continue' : '已接收 · 等待主 Agent 继续';
   }
   if (current.phase === 'queued') return language ? 'Received · waiting for execution to be ready' : '已接收 · 等待执行就绪';
-  if (current.phase === 'llm-waiting' || current.phase === 'model-output' || current.phase === 'tool-preparing') {
+  if (current.phase === 'llm-waiting' || current.phase === 'reasoning'
+    || current.phase === 'model-output' || current.phase === 'tool-preparing') {
     return language ? 'Received · waiting for the current model response' : '已接收 · 等待本次模型响应';
   }
   return INPUT_STATUS_LABELS.received[language];
@@ -53,7 +54,7 @@ export function unrepresentedHumanInputs(messages: readonly ChatMessage[], pendi
 
 export function pendingUserRecovery(message: ChatMessage, pending: readonly PendingInput[],
   messages: readonly ChatMessage[]): PendingInput | undefined {
-  if (message.role !== 'user' || messages.some(item => item.inputRunId === `followup-${message.id}`)) return undefined;
+  if (message.role !== 'user' || message.inputHistoryState === 'included' || messages.some(item => item.inputRunId === `followup-${message.id}`)) return undefined;
   return pending.find(entry => entry.input.id === message.id && entry.state === 'retained');
 }
 

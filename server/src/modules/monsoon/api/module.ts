@@ -19,6 +19,8 @@ import type { MonsoonTitleGenerator } from '../runtime/title-adapter.js';
 import { monsoonCompactionHandler, monsoonCompactionManifest } from './compaction-port.js';
 import type { MonsoonCompactionService } from '../application/compaction-service.js';
 import { workRecordHandlers, workRecordManifests } from './work-record-methods.js';
+import { monsoonCollaborationActivityHandler, monsoonCollaborationActivityManifest } from './collaboration-activity-port.js';
+import { canObserveMonsoonRun, projectMonsoonRunFact } from '../application/run-observation.js';
 
 interface MonsoonControlSource extends MonsoonSnapshotSource {
   abort(sessionId: string, runId?: string): Promise<boolean>;
@@ -39,13 +41,18 @@ export function createMonsoonModule(
   const catalog = new MonsoonCatalog(source, titles);
   const manifest = monsoonManifest(Boolean(runs), Boolean(sessionPorts), Boolean(input),
     Boolean(title), Boolean(teams.context));
+  const activity = sessionPorts?.collaborationActivity
+    ? monsoonCollaborationActivityHandler(sessionPorts.collaborationActivity,
+      async ({ agentId, sessionId }) => Boolean(await sessionPorts.sessions.get(agentId, sessionId)))
+    : undefined;
   return {
     manifest: { ...manifest,
       methods: [...manifest.methods,
         ...(sessionPorts?.workRecords ? workRecordManifests() : [])],
       transports: [...(turns ? monsoonStreamManifests() : []),
         ...(attachments ? monsoonAttachmentManifests() : []),
-        ...(compaction ? [monsoonCompactionManifest()] : [])] },
+        ...(compaction ? [monsoonCompactionManifest()] : []),
+        ...(activity ? [monsoonCollaborationActivityManifest] : [])] },
     handlers: { ...monsoonHandlers(source, teams, runs),
       ...(sessionPorts ? monsoonSessionHandlers(sessionPorts) : {}),
       ...(sessionPorts?.workRecords ? workRecordHandlers(sessionPorts.workRecords) : {}),
@@ -53,11 +60,15 @@ export function createMonsoonModule(
       ...monsoonAuxiliaryHandlers(title, teams.context ? { context: teams.context.bind(teams) } : undefined) },
     transports: { ...(turns ? monsoonStreamHandlers(turns) : {}),
       ...(attachments ? monsoonAttachmentHandlers(attachments) : {}),
-      ...(compaction ? { compaction: monsoonCompactionHandler(compaction) } : {}) },
-    observation: { query: async (context, query) => catalog.list(query, context.audience) },
+      ...(compaction ? { compaction: monsoonCompactionHandler(compaction) } : {}),
+      ...(activity ? { collaborationActivity: activity } : {}) },
+    observation: { query: async (context, query) => catalog.list(query, context) },
     operations: {
-      inspect: async identity => source.findRun(identity.operationId, identity.runId)
-        ?? (runs ? recordProbe(await runs.getRun(identity.operationId, identity.runId)) : null),
+      inspect: async (identity, _signal, context) => {
+        const fact = source.findRun(identity.operationId, identity.runId)
+          ?? (runs ? recordProbe(await runs.getRun(identity.operationId, identity.runId)) : null);
+        return fact && canObserveMonsoonRun(context, fact.agentId) ? projectMonsoonRunFact(context, fact) : null;
+      },
       subscribe: (identity, listener) => source.subscribeRun(
         identity.operationId, identity.runId, listener,
       ),

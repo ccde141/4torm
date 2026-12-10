@@ -10,9 +10,9 @@ import { cycloneBulletinEn, cycloneBulletinZh } from './cyclone-bulletin-message
 import { cycloneRoomEn, cycloneRoomZh } from './cyclone-room-messages';
 import { cycloneSeatChatEn, cycloneSeatChatZh } from './cyclone-seat-chat-messages';
 import { tradewindShellEn, tradewindShellZh } from './tradewind-shell-messages';
+import { tradewindOverviewEn, tradewindOverviewZh } from './tradewind-overview-messages';
 import { tradewindConfigEn, tradewindConfigZh } from './tradewind-config-messages';
 import { tradewindProfileEn, tradewindProfileZh } from './tradewind-profile-messages';
-import { tradewindInfoEn, tradewindInfoZh } from './tradewind-info-messages';
 import { tradewindChatEn, tradewindChatZh } from './tradewind-chat-messages';
 import { tradewindMeetingEn, tradewindMeetingZh } from './tradewind-meeting-messages';
 import { tradewindCanvasEn, tradewindCanvasZh } from './tradewind-canvas-messages';
@@ -23,6 +23,7 @@ import { mcpEn, mcpZh } from './mcp-messages';
 import { modelSettingsEn, modelSettingsZh } from './model-settings-messages';
 import { dashboardEn, dashboardZh } from './dashboard-messages';
 import { compactionEn, compactionZh } from './compaction-messages';
+import { delegationSettingsEn, delegationSettingsZh } from './delegation-settings-messages';
 import { memoryRecallEn, memoryRecallZh } from './memory-recall-messages';
 import { workRecordEn, workRecordZh } from './work-record-messages';
 
@@ -46,6 +47,7 @@ const coreZh = {
   'nav.skills': '技能',
   'nav.models': '模型',
   'nav.settings': '设置',
+  'nav.loadPageFailed': '无法加载「{page}」。请重新选择该页面。',
   'nav.expand': '展开功能区',
   'nav.collapse': '收起功能区',
   'nav.bugReport': 'Bug 反馈',
@@ -78,6 +80,7 @@ const coreZh = {
   'common.cancel': '取消',
   'common.confirm': '确定',
   'common.save': '保存',
+  'common.composerDraft': '[草稿]',
   'common.delete': '删除',
   'common.edit': '编辑',
   'common.loading': '加载中…',
@@ -93,7 +96,7 @@ const coreZh = {
   'agent.deleteFailed': '删除 Agent 失败：{detail}',
   'agent.tabBasic': '基本',
   'agent.tabPrompt': '提示词',
-  'agent.tabTools': '工具',
+  'agent.tabTools': '工具与授权',
   'agent.tabSkills': '技能',
   'agent.avatarLabel': '{name}的头像',
   'avatar.preview': '待保存的 Agent 头像',
@@ -140,6 +143,33 @@ const coreZh = {
   'skin.deleteImageMessage': '将移除当前自定义图片图层。用户上传的图片文件将一并删除。',
   'skin.deleteVideoTitle': '删除背景视频？',
   'skin.deleteVideoMessage': '将移除当前视频背景，并删除其存储文件。',
+  'skin.title': '主题',
+  'skin.reset': '恢复默认',
+  'skin.accent': '强调色',
+  'skin.accent.fog': '雾银',
+  'skin.accent.monsoon': '季风青',
+  'skin.accent.sky': '高空蓝',
+  'skin.accent.amber': '气旋珀',
+  'skin.accent.white': '纯白',
+  'skin.accent.custom': '自定义强调色',
+  'skin.background': '背景画面',
+  'skin.background.atmosphere': '环境光轨',
+  'skin.background.image': '图片壁纸',
+  'skin.background.video': '视频壁纸',
+  'skin.background.railClarity': '光轨清晰度',
+  'skin.background.railHint': '调整各工作区默认背景线条清晰度（100% 为默认）',
+  'skin.background.railReplaced': '当前已由下方「动态线场」接管背景线条',
+  'skin.overlays': '叠加层',
+  'skin.overlays.grid': '细线网格',
+  'skin.overlays.gridStrength': '网格强度',
+  'skin.overlays.field': '动态线场',
+  'skin.overlays.off': '关闭',
+  'skin.overlays.contour': '等高线',
+  'skin.overlays.wind': '风线',
+  'skin.overlays.adjust': '配置参数',
+  'skin.badge': '侧栏徽标',
+  'skin.badge.title': '主标题',
+  'skin.badge.subtitle': '副标题',
   'memory.pending': '待精炼',
   'memory.pendingTitle': '摘要待 Agent 精炼',
   'memory.source': '来源 {source} · 更新 {date}',
@@ -163,7 +193,7 @@ const coreZh = {
   'page.model.title': '模型',
   'page.model.subtitle': '模型提供商与 API 配置',
   'page.settings.title': '设置',
-  'page.settings.subtitle': '会话压缩与上下文管理',
+  'page.settings.subtitle': '记忆召回、会话压缩与统筹模型',
   'page.mcp.title': 'MCP',
   'page.mcp.subtitle': '外部工具服务管理',
 } as const;
@@ -183,6 +213,7 @@ const coreEn: Record<keyof typeof coreZh, string> = {
   'nav.skills': 'Skills',
   'nav.models': 'Models',
   'nav.settings': 'Settings',
+  'nav.loadPageFailed': 'Unable to load {page}. Select it again to retry.',
   'nav.expand': 'Expand navigation',
   'nav.collapse': 'Collapse navigation',
   'nav.bugReport': 'Report a bug',
@@ -215,6 +246,7 @@ const coreEn: Record<keyof typeof coreZh, string> = {
   'common.cancel': 'Cancel',
   'common.confirm': 'Confirm',
   'common.save': 'Save',
+  'common.composerDraft': '[Draft]',
   'common.delete': 'Delete',
   'common.edit': 'Edit',
   'common.loading': 'Loading…',
@@ -230,7 +262,7 @@ const coreEn: Record<keyof typeof coreZh, string> = {
   'agent.deleteFailed': 'Unable to delete Agent: {detail}',
   'agent.tabBasic': 'Basic',
   'agent.tabPrompt': 'Prompt',
-  'agent.tabTools': 'Tools',
+  'agent.tabTools': 'Tools and permissions',
   'agent.tabSkills': 'Skills',
   'agent.avatarLabel': "{name}'s avatar",
   'avatar.preview': 'Pending Agent avatar',
@@ -277,6 +309,33 @@ const coreEn: Record<keyof typeof coreZh, string> = {
   'skin.deleteImageMessage': 'Remove the current custom image layer. A user-uploaded image file will also be deleted.',
   'skin.deleteVideoTitle': 'Delete the background video?',
   'skin.deleteVideoMessage': 'Remove the current video background and delete its stored file.',
+  'skin.title': 'Theme',
+  'skin.reset': 'Reset',
+  'skin.accent': 'Accent color',
+  'skin.accent.fog': 'Mist Silver',
+  'skin.accent.monsoon': 'Monsoon Teal',
+  'skin.accent.sky': 'Sky Blue',
+  'skin.accent.amber': 'Cyclone Amber',
+  'skin.accent.white': 'Pure White',
+  'skin.accent.custom': 'Custom accent color',
+  'skin.background': 'Backdrop',
+  'skin.background.atmosphere': 'Ambient trails',
+  'skin.background.image': 'Image wallpaper',
+  'skin.background.video': 'Video wallpaper',
+  'skin.background.railClarity': 'Trail clarity',
+  'skin.background.railHint': 'Adjust the default trails across workspaces. Default: 100%.',
+  'skin.background.railReplaced': 'The motion lines below are providing the backdrop.',
+  'skin.overlays': 'Overlays',
+  'skin.overlays.grid': 'Grid overlay',
+  'skin.overlays.gridStrength': 'Grid strength',
+  'skin.overlays.field': 'Motion lines',
+  'skin.overlays.off': 'Off',
+  'skin.overlays.contour': 'Contours',
+  'skin.overlays.wind': 'Wind lines',
+  'skin.overlays.adjust': 'Adjust lines',
+  'skin.badge': 'Sidebar badge',
+  'skin.badge.title': 'Badge title',
+  'skin.badge.subtitle': 'Badge subtitle',
   'memory.pending': 'Pending refinement',
   'memory.pendingTitle': 'Summary awaiting Agent refinement',
   'memory.source': 'Source: {source} · Updated {date}',
@@ -300,7 +359,7 @@ const coreEn: Record<keyof typeof coreZh, string> = {
   'page.model.title': 'Models',
   'page.model.subtitle': 'Model providers and API settings',
   'page.settings.title': 'Settings',
-  'page.settings.subtitle': 'Conversation compaction and context management',
+  'page.settings.subtitle': 'Recall, compaction, and coordinator models',
   'page.mcp.title': 'MCP',
   'page.mcp.subtitle': 'Manage external tool services',
 };
@@ -319,8 +378,8 @@ export function writeStoredLocale(storage: Pick<Storage, 'setItem'>, locale: Loc
 
 export type MessageValues = Record<string, string | number>;
 
-const zh = { ...coreZh, ...workRecordZh, ...memoryRecallZh, ...compactionZh, ...dashboardZh, ...agentConfigZh, ...chatZh, ...taskboardZh, ...chatPageZh, ...convectionZh, ...cycloneZh, ...cycloneSeatZh, ...cycloneShellZh, ...cycloneBulletinZh, ...cycloneRoomZh, ...cycloneSeatChatZh, ...tradewindShellZh, ...tradewindConfigZh, ...tradewindProfileZh, ...tradewindInfoZh, ...tradewindChatZh, ...tradewindMeetingZh, ...tradewindCanvasZh, ...tideZh, ...toolsZh, ...skillsZh, ...mcpZh, ...modelSettingsZh } as const;
-const en: Record<keyof typeof zh, string> = { ...coreEn, ...workRecordEn, ...memoryRecallEn, ...compactionEn, ...dashboardEn, ...agentConfigEn, ...chatEn, ...taskboardEn, ...chatPageEn, ...convectionEn, ...cycloneEn, ...cycloneSeatEn, ...cycloneShellEn, ...cycloneBulletinEn, ...cycloneRoomEn, ...cycloneSeatChatEn, ...tradewindShellEn, ...tradewindConfigEn, ...tradewindProfileEn, ...tradewindInfoEn, ...tradewindChatEn, ...tradewindMeetingEn, ...tradewindCanvasEn, ...tideEn, ...toolsEn, ...skillsEn, ...mcpEn, ...modelSettingsEn };
+const zh = { ...coreZh, ...workRecordZh, ...memoryRecallZh, ...compactionZh, ...delegationSettingsZh, ...dashboardZh, ...agentConfigZh, ...chatZh, ...taskboardZh, ...chatPageZh, ...convectionZh, ...cycloneZh, ...cycloneSeatZh, ...cycloneShellZh, ...cycloneBulletinZh, ...cycloneRoomZh, ...cycloneSeatChatZh, ...tradewindShellZh, ...tradewindOverviewZh, ...tradewindConfigZh, ...tradewindProfileZh, ...tradewindChatZh, ...tradewindMeetingZh, ...tradewindCanvasZh, ...tideZh, ...toolsZh, ...skillsZh, ...mcpZh, ...modelSettingsZh } as const;
+const en: Record<keyof typeof zh, string> = { ...coreEn, ...workRecordEn, ...memoryRecallEn, ...compactionEn, ...delegationSettingsEn, ...dashboardEn, ...agentConfigEn, ...chatEn, ...taskboardEn, ...chatPageEn, ...convectionEn, ...cycloneEn, ...cycloneSeatEn, ...cycloneShellEn, ...cycloneBulletinEn, ...cycloneRoomEn, ...cycloneSeatChatEn, ...tradewindShellEn, ...tradewindOverviewEn, ...tradewindConfigEn, ...tradewindProfileEn, ...tradewindChatEn, ...tradewindMeetingEn, ...tradewindCanvasEn, ...tideEn, ...toolsEn, ...skillsEn, ...mcpEn, ...modelSettingsEn };
 export type MessageKey = keyof typeof zh;
 
 export function resolveMessage(locale: Locale, key: string, values?: MessageValues): string {

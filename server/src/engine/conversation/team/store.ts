@@ -126,6 +126,11 @@ export class TeamStore {
       throw teamError('TEAM_INVALID_OUTCOME');
     }
     return mutateTeam(this.dataDir, this.owner, state => {
+      const prior = state.reports.find(item => item.memberId === memberId && item.runId === runId && !item.branchHistory);
+      if (prior) {
+        if (prior.outcome !== outcome || prior.content !== content) throw teamError('TEAM_RUN_CONFLICT');
+        return prior;
+      }
       const member = runningMember(state, memberId, runId, this.runtimeId);
       report(state, member, outcome, content);
       return state.reports.at(-1)!;

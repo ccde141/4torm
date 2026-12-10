@@ -50,6 +50,14 @@ export function formatObservationStatus(status: string): string {
   return '失败';
 }
 
+export function observationTone(status: string): 'idle' | 'working' | 'success' | 'attention' | 'error' {
+  if (status === 'running') return 'working';
+  if (status === 'waiting' || status === 'cancelling') return 'attention';
+  if (status === 'completed') return 'success';
+  if (status === 'failed' || status === 'crashed') return 'error';
+  return 'idle';
+}
+
 function isActive(item: TaskboardObservation): boolean {
   return item.status === 'running' || item.status === 'waiting' || item.status === 'cancelling';
 }

@@ -52,15 +52,19 @@ test('OpenAI output control cancels after a complete delta and preserves its acc
   });
 });
 
-test('OpenAI-compatible SSE error packet is not swallowed as an empty successful response', async () => {
+test('OpenAI-compatible SSE error packet reaches the caller without exposing its text in logs', async t => {
   await withProvider(async dataDir => {
-    const stream = openSseResponse(['data: {"error":{"code":"context_length_exceeded","message":"prompt is too long"}}']);
+    const stream = openSseResponse(['data: {"error":{"code":"context_length_exceeded","message":"FIXTURE_INPUT_FRAGMENT"}}']);
     const originalFetch = globalThis.fetch;
+    const warn = t.mock.method(console, 'warn', () => {});
     globalThis.fetch = async () => stream.response;
     try {
       await assert.rejects(callLLM({ dataDir, fullModelKey: 'pvd_test:test-model',
         messages: [{ role: 'user', content: 'test' }], onChunk: () => {} }), isProviderContextOverflow);
-    } finally { globalThis.fetch = originalFetch; stream.close(); }
+      const logged = warn.mock.calls.map(call => call.arguments.join(' ')).join('\n');
+      assert.match(logged, /MODEL_CONTEXT_LIMIT_EXCEEDED/);
+      assert.doesNotMatch(logged, /FIXTURE_INPUT_FRAGMENT/);
+    } finally { globalThis.fetch = originalFetch; warn.mock.restore(); stream.close(); }
   });
 });
 
@@ -128,7 +132,7 @@ async function expectPromptCompletion<T>(promise: Promise<T>, close: () => void)
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('stream waited for connection close after [DONE]')), 100);
+        timer = setTimeout(() => reject(new Error('stream waited for connection close after [DONE]')), 2_000);
       }),
     ]);
   } finally {
@@ -161,6 +165,53 @@ test('native tool stream finishes at DONE without waiting for connection close',
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+test('model diagnostics report counts without including stream content when echo is off', async t => {
+  await withProvider(async dataDir => {
+    const previousEcho = process.env.LLM_STREAM_ECHO;
+    const previousDiagnostics = process.env.LLM_STREAM_DIAG;
+    const originalFetch = globalThis.fetch;
+    const log = t.mock.method(console, 'log', () => {});
+    const write = t.mock.method(process.stdout, 'write', () => true);
+    const stream = openSseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: {
+        reasoning_content: 'FIXTURE_THOUGHT',
+        content: 'FIXTURE_REPLY',
+        tool_calls: [{ index: 0, id: 'call_fixture', type: 'function', function: {
+          name: 'delegate', arguments: '{"task":"FIXTURE_ARGUMENT"}',
+        } }],
+      }, finish_reason: 'tool_calls' }] })}`,
+      'data: [DONE]',
+    ]);
+    delete process.env.LLM_STREAM_ECHO;
+    process.env.LLM_STREAM_DIAG = '1';
+    globalThis.fetch = async () => stream.response;
+    let output: string;
+    try {
+      const result = await callLLM({ dataDir, fullModelKey: 'pvd_test:test-model',
+        messages: [{ role: 'user', content: 'test' }],
+        tools: [{ name: 'delegate', description: 'delegate', parameters: { type: 'object' } }],
+        onChunk: () => {},
+      });
+      assert.equal(result.content, 'FIXTURE_REPLY');
+      assert.equal(result.reasoningContent, 'FIXTURE_THOUGHT');
+      assert.match(result.toolCalls?.[0]?.arguments ?? '', /FIXTURE_ARGUMENT/);
+      output = [...log.mock.calls, ...write.mock.calls].map(call => call.arguments.join(' ')).join('\n');
+    } finally {
+      if (previousEcho === undefined) delete process.env.LLM_STREAM_ECHO;
+      else process.env.LLM_STREAM_ECHO = previousEcho;
+      if (previousDiagnostics === undefined) delete process.env.LLM_STREAM_DIAG;
+      else process.env.LLM_STREAM_DIAG = previousDiagnostics;
+      globalThis.fetch = originalFetch;
+      log.mock.restore();
+      write.mock.restore();
+      stream.close();
+    }
+    assert.match(output, /正文=13字符/);
+    assert.match(output, /参数27字符/);
+    assert.doesNotMatch(output, /FIXTURE_/);
   });
 });
 

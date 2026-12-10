@@ -4,7 +4,7 @@ import { HANDOFF_PROMPT } from './prompts/base.js';
 import { COMPACTION_SCENES, MEETING_HANDOFF_PROMPT } from './prompts/scenes.js';
 
 export function compactionPrompt(options: Pick<CompactionOptions, 'kind' | 'area' | 'prompt'>): string {
-  return `${HANDOFF_PROMPT}\n当前场景：${COMPACTION_SCENES[options.area]}`
+  return HANDOFF_PROMPT + (options.area ? `\n当前场景：${COMPACTION_SCENES[options.area]}` : '')
     + (options.kind === 'meeting' ? `\n${MEETING_HANDOFF_PROMPT}` : '')
     + (options.prompt?.trim() ? `\n该场所的压缩要求：\n${options.prompt.trim()}` : '');
 }

@@ -1,10 +1,18 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { listMemory, readMemory, memoryTier } from '../agent-memory.js';
+import { listMemory, readMemorySnapshot, memoryTier } from '../agent-memory.js';
 import { agentMemoryDir } from '../../../services/data-paths.js';
-import { listWorkRecords, readWorkRecord } from './work-records.js';
 import { recallHash } from './storage.js';
-import type { RecallDocument, RecallRecord, RecallSources } from './contracts.js';
+import type { RecallDocument, RecallRecord, RecallSources, WorkRecallSource } from './contracts.js';
+
+const workSources = new Map<string, WorkRecallSource>();
+
+/** Binds the owner port for framework tools serving this data directory. */
+export function bindWorkRecallSource(dataDir: string, source: WorkRecallSource): () => void {
+  const key = path.resolve(dataDir);
+  workSources.set(key, source);
+  return () => { if (workSources.get(key) === source) workSources.delete(key); };
+}
 
 async function version(dataDir: string, agentId: string, slug: string) {
   if (!/^[\p{L}\p{N}_-]+$/u.test(slug)) throw new Error('RECALL_SOURCE_INVALID');
@@ -14,8 +22,10 @@ async function version(dataDir: string, agentId: string, slug: string) {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }
 /** Candidate scans read indexes and versions. Full text is opened only for selected sources. */
-export function createRecallCatalog(dataDir: string, sync: RecallSources['sync'] = async () => {}): RecallSources {
-  return { sync, list: async agentId => {
+export function createRecallCatalog(dataDir: string, work = workSources.get(path.resolve(dataDir))): RecallSources {
+  return { sync: (agentId, signal) => work?.sync(agentId, signal) ?? Promise.resolve(),
+    readOriginal: work?.readOriginal, sessionVersion: work?.sessionVersion, list: async (agentId, kind) => {
+    if (kind === 'work') return work?.list(agentId) ?? [];
     const memories = await listMemory(dataDir, agentId);
     const entries: RecallRecord[] = [];
     let cursor = 0;
@@ -27,16 +37,16 @@ export function createRecallCatalog(dataDir: string, sync: RecallSources['sync']
           archived: memoryTier(row) === 'archived', ...current });
       }
     }));
-    return [...entries, ...await listWorkRecords(dataDir, agentId)];
+    return kind === 'memory' || !work ? entries : [...entries, ...await work.list(agentId)];
   }, read: async (agentId, id): Promise<RecallDocument | null> => {
-    if (id.startsWith('work:')) return readWorkRecord(dataDir, agentId, id);
+    if (id.startsWith('work:')) return await work?.read(agentId, id) ?? null;
     if (!id.startsWith('memory:')) return null;
-    const before = await version(dataDir, agentId, id.slice(7));
-    const entry = before ? await readMemory(dataDir, agentId, id.slice(7)) : null;
-    const current = await version(dataDir, agentId, id.slice(7));
-    if (before?.revision !== current?.revision) throw new Error('RECALL_SOURCE_CHANGED');
-    return entry && current ? { id, kind: 'memory', agentId, title: entry.summary.slice(0, 200), summary: entry.summary.slice(0, 600),
-      ...current, scope: entry.scope, category: entry.category, archived: memoryTier(entry) === 'archived',
-      updated: entry.updated, slug: entry.slug, sessionId: entry.originSession, content: entry.detail } : null;
+    const snapshot = await readMemorySnapshot(dataDir, agentId, id.slice(7));
+    if (!snapshot) return null;
+    const { entry, mtime, mtimeMs, size } = snapshot;
+    return { id, kind: 'memory', agentId, title: entry.summary.slice(0, 200), summary: entry.summary.slice(0, 600),
+      revision: recallHash(`${mtimeMs}:${size}`), timestamp: mtime.toISOString(), scope: entry.scope,
+      category: entry.category, archived: memoryTier(entry) === 'archived', updated: entry.updated,
+      slug: entry.slug, sessionId: entry.originSession, content: entry.detail };
   } };
 }

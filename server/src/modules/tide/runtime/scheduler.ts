@@ -1,4 +1,4 @@
-import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { frameworkError, frameworkErrorFromUnknown } from '../../../engine/shared/framework-error.js';
 import { nextTideRun, parseTideSchedule } from '../domain/schedule.js';
 import type { TideTaskRepository } from '../infrastructure/task-repository.js';
 import type { TideRunRepository } from '../infrastructure/run-repository.js';
@@ -6,9 +6,10 @@ import type { TideRunStateRepository } from '../infrastructure/run-state-reposit
 import { PendingWorkTracker } from './pending-work.js';
 import type { TideRunRecord } from '../domain/run.js';
 import type { TideTask } from '../domain/task.js';
-import { recordAbortedTideRun, runTideTask, type TideRunnerDependencies } from './runner.js';
+import { recordAbortedTideRun, runTideTask, settleTideRun, type TideRunnerDependencies } from './runner.js';
 import { TideTaskRunGate } from './task-run-gate.js';
 import { isTideRunAborted, TideRunControl, type TideRunAbortReceipt } from './run-control.js';
+import { projectTideStreamActivity, type TideStreamActivity } from './stream-activity.js';
 
 const TICK_MS = 1_000;
 const DAILY_DUE_WINDOW_MS = 60_000;
@@ -33,6 +34,7 @@ export type TideTaskExecutor = (
 export class TideScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
+  private readonly shutdownController = new AbortController();
   private activeSince = Date.now();
   private timeZone = localTimeZone();
   private scanning: Promise<void> | null = null;
@@ -40,6 +42,7 @@ export class TideScheduler {
   private readonly pending = new PendingWorkTracker();
   private readonly gate = new TideTaskRunGate();
   private readonly activeRuns = new Map<string, TideRunControl>();
+  private readonly streamActivities = new Map<string, { runId: string; activity: TideStreamActivity }>();
   private scheduledTrigger: ((taskId: string) => Promise<unknown>) | null = null;
 
   constructor(private readonly dependencies: TideSchedulerDependencies) {}
@@ -50,6 +53,7 @@ export class TideScheduler {
   }
 
   start(): void {
+    this.assertOpen();
     if (this.timer) return;
     if (!this.scheduledTrigger) throw schedulerError('TIDE_TRIGGER_UNBOUND', '定时触发入口尚未绑定');
     this.stopping = false;
@@ -67,34 +71,58 @@ export class TideScheduler {
     this.timer = null;
   }
 
+  beginShutdown(): void {
+    this.stop();
+    this.shutdownController.abort(schedulerError('TIDE_SCHEDULER_CLOSING', '潮汐运行时正在关闭'));
+    for (const control of this.activeRuns.values()) control.abort();
+  }
+
+  get shutdownSignal(): AbortSignal { return this.shutdownController.signal; }
+
   async drain(): Promise<void> {
     await this.pending.drain();
+  }
+
+  async recoverRuns(): Promise<number> {
+    for (const task of (await this.dependencies.tasks.read()).tasks) {
+      try { await this.reconcileLastRun(task); }
+      catch (error) {
+        const { code } = frameworkErrorFromUnknown(error, 'tide.scheduler');
+        console.warn('[tide] 恢复运行结算失败', { taskId: task.id, code });
+      }
+    }
+    return this.dependencies.runStates.recoverCrashed();
   }
 
   isRunning(taskId: string): boolean {
     return this.gate.has(taskId);
   }
 
-  async runNow(taskId: string, acknowledgeNotice = false): Promise<string | null> {
-    const task = await this.dependencies.tasks.get(taskId);
-    if (!task) throw taskNotFound(taskId);
-    return this.startTask(task.id, true, acknowledgeNotice);
+  readStreamActivity(taskId: string, runId: string): TideStreamActivity | undefined {
+    const live = this.streamActivities.get(taskId);
+    return live?.runId === runId ? live.activity : undefined;
+  }
+
+  runNow(taskId: string, acknowledgeNotice = false): Promise<string | null> {
+    return this.trackAdmission(this.startTask(taskId, true, acknowledgeNotice));
   }
 
   async runScheduled(taskId: string): Promise<string> {
-    const task = await this.dependencies.tasks.get(taskId);
-    if (!task) throw taskNotFound(taskId);
-    if (!isDue(task, Date.now(), this.activeSince)) {
-      throw schedulerError('TIDE_TASK_NOT_DUE', '潮汐任务尚未到定时执行时间');
-    }
-    const runId = await this.startTask(taskId, false);
+    const runId = await this.trackAdmission(this.startTask(taskId, false));
     if (!runId) throw schedulerError('TIDE_TASK_BUSY', '潮汐任务正在执行');
     return runId;
   }
 
   async exclusive<T>(taskId: string, work: () => Promise<T>): Promise<T | undefined> {
+    this.assertOpen();
     const started = this.gate.start(taskId, work);
-    return started.accepted ? started.result : undefined;
+    return started.accepted ? this.trackAdmission(started.result) : undefined;
+  }
+
+  /** A configuration command holding the task reservation must apply an earlier outcome first. */
+  async reconcileTask(taskId: string): Promise<TideTask | undefined> {
+    const task = await this.dependencies.tasks.get(taskId);
+    return task ? this.reconcileLastRun(task) : undefined;
   }
 
   async abortRun(taskId: string, runId: string): Promise<TideRunAbortReceipt> {
@@ -140,27 +168,34 @@ export class TideScheduler {
     }
     for (const task of tasks) {
       if (this.stopping) return;
-      if (!task.enabled || task.repeatCount === 0) {
-        this.missedDailyRuns.delete(task.id);
-        continue;
-      }
-      const now = Date.now();
-      if (this.gate.has(task.id)) {
-        if (parseTideSchedule(task.schedule).kind === 'daily' && task.nextRun
-          && Date.parse(task.nextRun) <= now) {
-          this.missedDailyRuns.set(task.id, { schedule: task.schedule, nextRun: task.nextRun });
+      try {
+        if (!task.enabled || task.repeatCount === 0) {
+          this.missedDailyRuns.delete(task.id);
+          continue;
         }
-        continue;
-      }
-      const missed = this.missedDailyRuns.get(task.id);
-      this.missedDailyRuns.delete(task.id);
-      if ((missed?.schedule === task.schedule && missed.nextRun === task.nextRun)
-        || needsDailyReschedule(task, now, this.activeSince, zoneChanged)) {
-        await this.reschedule(task, now);
-      } else if (!task.nextRun) {
-        await this.reschedule(task, now);
-      } else if (Date.parse(task.nextRun) <= now) {
-        await trigger(task.id);
+        const now = Date.now();
+        if (this.gate.has(task.id)) {
+          if (parseTideSchedule(task.schedule).kind === 'daily' && task.nextRun
+            && Date.parse(task.nextRun) <= now) {
+            this.missedDailyRuns.set(task.id, { schedule: task.schedule, nextRun: task.nextRun });
+          }
+          continue;
+        }
+        const missed = this.missedDailyRuns.get(task.id);
+        if ((missed?.schedule === task.schedule && missed.nextRun === task.nextRun)
+          || needsDailyReschedule(task, now, this.activeSince, zoneChanged) || !task.nextRun) {
+          await this.reschedule(task, now);
+        } else if (Date.parse(task.nextRun) <= now) {
+          await trigger(task.id);
+        }
+        this.missedDailyRuns.delete(task.id);
+      } catch (error) {
+        // A changed task snapshot must not block the rest of this scan.
+        const { code } = frameworkErrorFromUnknown(error, 'tide.scheduler');
+        if (code !== 'TIDE_TASK_NOT_DUE' && code !== 'TIDE_TASK_NOT_FOUND'
+          && code !== 'TIDE_TASK_BUSY' && code !== 'TIDE_TASK_PLAN_CHANGED' && code !== 'TIDE_SCHEDULER_CLOSING') {
+          console.warn('[tide] 单任务调度失败', { taskId: task.id, code });
+        }
       }
     }
     this.timeZone = zone;
@@ -171,20 +206,43 @@ export class TideScheduler {
       { schedule: task.schedule, nextRun: task.nextRun }, nextTideRun(task.schedule, now));
   }
 
+  private async reconcileLastRun(task: TideTask): Promise<TideTask> {
+    const { tasks, runs, runStates } = this.dependencies;
+    const state = await runStates.get(task.id);
+    if (!state) return task;
+    const needsFinish = state.status === 'running' || state.status === 'queued' || state.status === 'crashed';
+    if (!state.pendingOutcome && !needsFinish && state.runId === task.lastSettledRunId) return task;
+    const record = state.pendingOutcome ?? await runs.get(task.id, state.runId);
+    if (!record) return task;
+    if (needsFinish) await this.finishRun(task.id, state.runId, record);
+    await settleTideRun(tasks, record);
+    if (state.pendingOutcome) {
+      if (!await runs.get(task.id, state.runId)) await runs.save(record);
+      await runStates.clearPendingOutcome(task.id, state.runId);
+    }
+    return (await tasks.get(task.id)) ?? task;
+  }
+
   private async startTask(taskId: string, manual: boolean, acknowledgeNotice = false): Promise<string | null> {
+    this.assertOpen();
     const reservation = this.gate.acquire(taskId);
     if (!reservation) return null;
     let runId: string;
     try {
-      const task = await this.dependencies.tasks.get(taskId);
+      const task = await this.reconcileTask(taskId);
       if (!task) throw taskNotFound(taskId);
+      this.assertOpen();
       if (!manual && (this.stopping || !isDue(task, Date.now(), this.activeSince))) {
         throw schedulerError('TIDE_TASK_NOT_DUE', '潮汐任务尚未到定时执行时间');
+      }
+      if (task.pendingSessionDeletion) {
+        throw schedulerError('TIDE_SESSION_DELETION_PENDING', '潮汐会话正在清理，请稍后重试');
       }
       runId = (await this.dependencies.runStates.create(
         taskId, manual ? 'manual' : 'schedule', task.agentId, acknowledgeNotice,
       )).runId;
-      if (!manual && parseTideSchedule(task.schedule).kind === 'daily') {
+      // Reserve this occurrence before executing anything with side effects.
+      if (!manual) {
         let consumed: boolean;
         try {
           consumed = await this.reschedule(task, Math.max(Date.now(), Date.parse(task.nextRun!)));
@@ -206,6 +264,8 @@ export class TideScheduler {
     }
     const control = new TideRunControl(taskId, runId);
     this.activeRuns.set(taskId, control);
+    // A shutdown during the queued-state write still owns this run's aborted terminal record.
+    if (this.shutdownSignal.aborted) control.abort();
     const execution = this.executeReserved(taskId, runId, manual, control)
       .finally(() => {
         if (this.activeRuns.get(taskId) === control) this.activeRuns.delete(taskId);
@@ -215,9 +275,21 @@ export class TideScheduler {
     return runId;
   }
 
+  private trackAdmission<T>(admission: Promise<T>): Promise<T> {
+    // Admission failures stay visible to their caller without interrupting the drain of other work.
+    void this.pending.track(admission.then(() => undefined, () => undefined));
+    return admission;
+  }
+
+  private assertOpen(): void {
+    this.shutdownSignal.throwIfAborted();
+  }
+
   private async executeReserved(taskId: string, runId: string, manual: boolean,
     control: TideRunControl): Promise<void> {
     let executingTask: TideTask | null = null;
+    let outcome: TideRunRecord | undefined;
+    let skip = false;
     try {
       const task = await this.dependencies.tasks.get(taskId);
       if (!task) throw taskNotFound(taskId);
@@ -225,26 +297,30 @@ export class TideScheduler {
       await this.dependencies.runStates.markRunning(taskId, runId, task.agentId);
       control.signal.throwIfAborted();
       if (!manual && (this.stopping || !task.enabled || task.repeatCount === 0)) {
-        await this.dependencies.runStates.finish(taskId, runId, 'aborted');
+        skip = true;
         return;
       }
       const execute = this.dependencies.execute ?? runTideTask;
-      const record = await execute({ ...this.dependencies, runControl: control }, task, manual, runId);
-      if (record.status === 'success') {
-        await this.dependencies.runStates.finish(taskId, runId, 'completed');
-      } else if (record.status === 'aborted') {
-        await this.dependencies.runStates.finish(taskId, runId, 'aborted');
-      } else {
-        await this.dependencies.runStates.finish(taskId, runId, 'failed', {
-          code: 'TIDE_RUN_FAILED', message: record.error ?? '潮汐运行失败',
-        });
-      }
+      let lastNoticeAt = 0;
+      outcome = await execute({ ...this.dependencies, runControl: control, observeStream: event => {
+        if (this.activeRuns.get(taskId) !== control || control.signal.aborted) return;
+        const previous = this.readStreamActivity(taskId, runId);
+        const now = Date.now();
+        const activity = projectTideStreamActivity(previous, event, now);
+        if (activity === previous) return;
+        if (activity) this.streamActivities.set(taskId, { runId, activity });
+        else this.streamActivities.delete(taskId);
+        const sameStage = activity?.phase === previous?.phase && activity?.tool === previous?.tool;
+        if (sameStage && now - lastNoticeAt < 1_000) return;
+        lastNoticeAt = now;
+        this.dependencies.changes?.publish({ scope: 'stream', taskId, runId, agentId: task.agentId,
+          sessionId: task.targetSessionId });
+      } }, task, manual, runId);
     } catch (error) {
       let failure = error;
       if (isTideRunAborted(error) && executingTask) {
         try {
-          await recordAbortedTideRun({ ...this.dependencies, runControl: control }, executingTask, runId);
-          await this.dependencies.runStates.finish(taskId, runId, 'aborted');
+          outcome = await recordAbortedTideRun({ ...this.dependencies, runControl: control }, executingTask, runId);
           return;
         } catch (persistError) { failure = persistError; }
       }
@@ -253,6 +329,22 @@ export class TideScheduler {
         message: failure instanceof Error ? failure.message : String(failure),
       });
       throw failure;
+    } finally {
+      if (this.readStreamActivity(taskId, runId)) this.streamActivities.delete(taskId);
+      if (outcome) await this.finishRun(taskId, runId, outcome);
+      else if (skip) await this.dependencies.runStates.finish(taskId, runId, 'aborted');
+    }
+  }
+
+  private async finishRun(taskId: string, runId: string, record: TideRunRecord): Promise<void> {
+    if (record.status === 'success') {
+      await this.dependencies.runStates.finish(taskId, runId, 'completed');
+    } else if (record.status === 'aborted') {
+      await this.dependencies.runStates.finish(taskId, runId, 'aborted');
+    } else {
+      await this.dependencies.runStates.finish(taskId, runId, 'failed', {
+        code: 'TIDE_RUN_FAILED', message: record.error ?? '潮汐运行失败',
+      });
     }
   }
 }

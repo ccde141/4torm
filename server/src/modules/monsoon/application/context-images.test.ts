@@ -46,6 +46,35 @@ test('hydration reads the original attachment; a missing file remains an honest 
   });
 });
 
+test('saved omission clips stored image history for hydrated and text projections', async () => {
+  await fixture(async dataDir => {
+    const [kept, omitted] = await Promise.all(['kept.png', 'omitted.png'].map(name =>
+      saveConversationAttachment(dataDir, 'agent-a', 'session-a', {
+        name, mimeType: 'image/png', dataUrl: PNG,
+      })));
+    const timestamp = new Date().toISOString();
+    const images = [kept, omitted];
+    const user = { id: 'source', role: 'user' as const, content: 'look', timestamp, images };
+    const answer = { id: 'answer', role: 'assistant' as const, content: 'done', timestamp,
+      imageOmission: { sourceMessageId: user.id, included: 1, omitted: 1 } };
+    const port = new MonsoonContextPort(dataDir);
+    await deleteConversationAttachment(dataDir, 'agent-a', 'session-a', omitted.id);
+
+    const checkpoint = { historyRevision: 0, messages: [
+      { role: 'user', content: 'look', images }, { role: 'assistant', content: 'done' },
+    ] };
+    for (const response of [answer, { ...answer, contextCheckpoint: checkpoint }]) {
+      const session = { id: 'session-a', agentId: 'agent-a', messages: [user, response] };
+      const hydrated = await port.modelContext(session);
+      assert.deepEqual(hydrated[0], { role: 'user', content: 'look',
+        ...(response === answer ? { origin: 'human' } : {}), images: [{ ...kept, dataUrl: PNG }] });
+      assert.match(port.activeContext(session)[0].content, /kept\.png/);
+      assert.doesNotMatch(port.activeContext(session)[0].content, /omitted\.png/);
+      assert.deepEqual(session.messages[0].images, [kept, omitted]);
+    }
+  });
+});
+
 test('context port archives and commits references, while its async model port hydrates the retained image', async () => {
   await fixture(async dataDir => {
     const image = await saveConversationAttachment(dataDir, 'agent-a', 'session-a',

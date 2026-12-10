@@ -2,7 +2,6 @@ import {
   buildMemoryToolDefs,
   execMemoryTool,
   MEMORY_TOOL_NAMES,
-  recallMemory,
 } from '../shared/agent-memory.js';
 import type { ToolDef } from '../shared/tool-defs-loader.js';
 import { readSeatMemory, saveSeatMemory } from './seat-memory.js';
@@ -10,13 +9,13 @@ import { readSeatMemory, saveSeatMemory } from './seat-memory.js';
 interface SeatMemoryScope { workshopId: string; seatId: string }
 const SEAT_MEMORY_TOOLS = ['seat_memory_read', 'seat_memory_write'];
 
-const MEMORY_GUIDANCE = `## 你的长期记忆
+export const CYCLONE_SEAT_MEMORY_GUIDANCE = `## 按需查询记忆
 
-你沿用绑定 Agent 的跨会话、跨功能区长期记忆。相关经验已在上方召回；需要检查时使用 recall_search、recall_read。
+需要了解当前岗位的项目约定、资料或经验时，用 seat_memory_read 查索引，再按 id 读正文。工位记忆由私聊、联络与群聊中的本工位共用，更换绑定 Agent 后仍保留。
+需要找回绑定 Agent 的跨项目偏好、方法或经验时，用 recall_search 查找，再用 recall_read 核对正文。
 
-- 本工作室的职责经验、资料索引、项目事实与纠正默认写入本工位记忆 seat_memory_write，不写到绑定 Agent 的通用记忆
-- 只有明确适合跨项目复用的偏好、方法或经验，才用 memory_manage(action=create) 写入绑定 Agent 的通用记忆
-- 保存或修改前先 recall_search(kind=memory) 查同主题或旧版本，再 recall_read(id) 核对正文和 updated。已有条目用 memory_manage(action=update) 合并或修正，没有合适条目才用 action=create；暂时不用用 action=archive，恢复用 action=restore，确认过时或合并后可用 action=delete。除create外携带原memory:ID和expectedUpdated，冲突后重新读取。`;
+- 项目事实、资料索引与纠正写入本工位记忆。调用 seat_memory_write 前先读最新 revision，冲突后重新读取并合并。
+- 通用经验才用 memory_manage 保存。先用 recall_search(kind=memory) 查是否已有条目，再用 recall_read 核对正文和 updated。修改、归档、恢复或删除时携带原 memory:ID 与 expectedUpdated。`;
 
 export function withCycloneMemoryTools(toolDefs: ToolDef[], scope?: SeatMemoryScope): ToolDef[] {
   const names = new Set(toolDefs.map(tool => tool.name));
@@ -41,19 +40,6 @@ export async function executeCycloneMemoryTool(
     return executeSeatMemoryTool(dataDir, scope, tool, args);
   }
   return execMemoryTool(dataDir, agentId, 'cyclone', tool, args);
-}
-
-export async function buildCycloneMemoryPrompt(
-  dataDir: string,
-  agentId: string,
-  taskHint: string,
-  scope?: SeatMemoryScope,
-): Promise<string> {
-  const recalled = await recallMemory(dataDir, agentId, taskHint);
-  const seatMemory = scope ? await readSeatMemory(dataDir, scope.workshopId, scope.seatId) : undefined;
-  const index = seatMemory?.entries.slice(-20).reverse().map(entry => `- ${entry.id}：${entry.title}`).join('\n');
-  const local = seatMemory ? `## 本工位记忆\n\n这些记忆属于当前工作室和工位，更换绑定 Agent 后仍保留。私聊、同事联络和群聊副本共享这份岗位记忆。用 seat_memory_read 按 id 读取正文；写入前先读最新 revision，发生冲突时重新读取后合并，不覆盖他人的修改。\n\n${index || '（尚无工位记忆）'}` : '';
-  return [recalled, MEMORY_GUIDANCE, local].filter(Boolean).join('\n\n');
 }
 
 function seatMemoryToolDefs(): ToolDef[] {

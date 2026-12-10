@@ -1,16 +1,16 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState, type HTMLAttributes, type ReactNode } from 'react';
 import BoundedText from '../../engine/text-display/BoundedText';
 import { useLocale } from '../../i18n/LocaleContext';
 import { compactionHistoryContent } from './compaction-history';
 
 /** Saved history shares one quiet divider; its potentially long body mounts only on request. */
-export function CompactionHistory({ content, children, handoff = false }: {
+export function CompactionHistory({ content, children, handoff = false, ...divProps }: {
   content: string; children?: ReactNode; handoff?: boolean;
-}) {
+} & Omit<HTMLAttributes<HTMLDivElement>, 'content'>) {
   const { t, locale } = useLocale();
   const [open, setOpen] = useState(false);
   const id = useId();
-  return <div className="compaction-history">
+  return <div {...divProps} className="compaction-history">
     <div className="compaction-history__divider">
       <span className="compaction-history__line" aria-hidden="true" />
       <button type="button" className="compaction-history__toggle" aria-expanded={open}

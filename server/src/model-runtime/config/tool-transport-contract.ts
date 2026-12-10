@@ -1,10 +1,11 @@
 import { resolveProviderSelection, type ProviderSelectionInput } from './provider-selection.js';
 import { createHash } from 'node:crypto';
 import type { TransportId } from '../contracts/provider-config.js';
+import type { EffectiveToolFormat, ProviderProtocol } from '../contracts/effective-model-runtime.js';
 
 const TOOL_TRANSPORT_PROBE_VERSION = 2;
 
-export type ProviderProtocol = 'openai-chat-completions' | 'anthropic-messages';
+export type { ProviderProtocol } from '../contracts/effective-model-runtime.js';
 
 export interface ToolTransportProvider extends ProviderSelectionInput {
   id: string;
@@ -13,6 +14,7 @@ export interface ToolTransportProvider extends ProviderSelectionInput {
   generationDefaults?: unknown;
   customRequestParameters?: unknown;
   runtimePolicy?: unknown;
+  toolTransports?: Record<string, { status: string; checkedAt: string; fingerprint: string }>;
 }
 
 export interface ToolTransportContract {
@@ -51,8 +53,8 @@ function normalizeBaseUrl(baseUrl: string): string {
 export function resolveToolTransportContract(
   provider: ToolTransportProvider,
   model: string,
+  selection = resolveProviderSelection(provider, model),
 ): ToolTransportContract {
-  const selection = resolveProviderSelection(provider, model);
   const protocol = selection.source === 'explicit'
     ? supportedProtocol(selection.transport)
     : resolveProviderProtocol(provider.baseUrl, provider.protocol);
@@ -63,6 +65,19 @@ export function resolveToolTransportContract(
     : [provider.id, normalizeBaseUrl(provider.baseUrl), protocol,
       model, profile, TOOL_TRANSPORT_PROBE_VERSION, ...settingsFingerprint(provider)]);
   return { protocol, fingerprint };
+}
+
+export function resolveEffectiveToolFormat(
+  provider: ToolTransportProvider | null | undefined,
+  model: string,
+  contract?: ToolTransportContract,
+): EffectiveToolFormat {
+  const evidence = provider?.toolTransports?.[model];
+  if (!provider || !evidence || evidence.fingerprint !== (contract ?? resolveToolTransportContract(provider, model)).fingerprint) {
+    return { toolFormat: 'native', toolEvidence: 'unverified' };
+  }
+  if (evidence.status === 'text-required') return { toolFormat: 'text', toolEvidence: evidence.status };
+  return { toolFormat: 'native', toolEvidence: evidence.status === 'native-confirmed' ? evidence.status : 'unverified' };
 }
 
 function settingsFingerprint(provider: ToolTransportProvider): string[] {

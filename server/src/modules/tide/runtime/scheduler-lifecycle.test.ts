@@ -21,7 +21,11 @@ test('手动运行只有写入 queued 后才确认接收，并记录真实终态
   const started = deferred<void>();
   const scheduler = new TideScheduler({
     dataDir, tasks, runs, runStates,
-    execute: async () => { started.resolve(); return execution.promise; },
+    execute: async ({ observeStream }) => {
+      observeStream?.({ type: 'reasoning', content: 'fixture' });
+      started.resolve();
+      return execution.promise;
+    },
   });
 
   const runId = await scheduler.runNow(task.id);
@@ -32,12 +36,16 @@ test('手动运行只有写入 queued 后才确认接收，并记录真实终态
   assert.equal(running?.trigger, 'manual');
   assert.equal(running?.runId, runId);
   assert.equal(running?.agentId, 'agent-a');
+  assert.equal(scheduler.readStreamActivity(task.id, runId)?.phase, 'reasoning');
+  assert.equal(scheduler.readStreamActivity(task.id, 'other-run'), undefined);
+  assert.equal(Object.hasOwn(running!, 'activity'), false);
 
   execution.resolve(runRecord(task, 'success'));
   await scheduler.drain();
   const completed = await runStates.get(task.id);
   assert.equal(completed?.status, 'completed');
   assert.equal(completed?.runId, running?.runId);
+  assert.equal(scheduler.readStreamActivity(task.id, runId), undefined);
 });
 
 test('模型失败结果映射为带原因的 failed 事实', async (t) => {

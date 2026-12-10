@@ -32,3 +32,7 @@ export function groupCatalogTools(tools: readonly ToolDef[]): GroupedCatalogTool
 export function canEditCatalogTool(tool: Pick<ToolDef, 'source' | 'readonly'>): boolean {
   return tool.source === 'custom' && tool.readonly === false;
 }
+
+export function isDelegationManagedTool(tool: Pick<ToolDef, 'source' | 'managedBy'>): boolean {
+  return tool.source === 'framework' && tool.managedBy === 'delegation';
+}

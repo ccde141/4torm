@@ -7,6 +7,7 @@ import { parseTextToolResponse } from '../../../engine/shared/text-tool-protocol
 export function convectionParticipantModelContext(caller: LLMCaller, messages: ContextMessage[],
   publicCount: () => number) {
   let latest = '';
+  let publicAnswer = '';
   let toolResponse = false;
   const llm: LLMCaller = { ...caller, call: async (history, options, onChunk, signal, tools, onReasoning, onToolProgress) => {
     latest = '';
@@ -15,9 +16,11 @@ export function convectionParticipantModelContext(caller: LLMCaller, messages: C
       signal, tools, onReasoning, onToolProgress);
     latest = result.content;
     toolResponse = !!result.toolCalls?.length || parseTextToolResponse(result.content).kind === 'tool-call';
+    if (toolResponse) publicAnswer = '';
+    else publicAnswer += latest;
     return result;
   } };
-  return { llm, project(enabled: boolean): string | undefined {
+  return { llm, finalAnswer: () => publicAnswer.trim(), project(enabled: boolean): string | undefined {
     if (!enabled) return undefined;
     const context = messages.slice(1 + publicCount());
     const last = context.at(-1);

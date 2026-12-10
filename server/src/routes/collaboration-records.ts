@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {
-  COLLABORATION_FEATURES, type CollaborationFeature,
+  isCollaborationFeatureId, type CollaborationFeature,
 } from '../engine/collaboration/contracts.js';
 import type { CollaborationRouter } from '../engine/collaboration/router.js';
 import type { RecordListInput, RecordReadInput } from '../engine/collaboration/record-router.js';
@@ -59,9 +59,8 @@ function parsed(value: unknown, keys: string[]): Record<string, unknown> {
 }
 
 function feature(value: unknown): CollaborationFeature {
-  if (typeof value !== 'string'
-    || !(COLLABORATION_FEATURES as readonly string[]).includes(value)) throw invalid();
-  return value as CollaborationFeature;
+  if (!isCollaborationFeatureId(value)) throw invalid();
+  return value;
 }
 
 function requiredText(value: unknown): string {

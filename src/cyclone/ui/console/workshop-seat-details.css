@@ -3,42 +3,51 @@
   width: min(1060px,calc(100vw - 32px)); height: min(705px,calc(100dvh - 32px));
   max-width: none; max-height: none; box-sizing: border-box; overflow: hidden;
   border: 0; border-radius: 16px; background: transparent;
+  clip-path: inset(0); backdrop-filter: var(--floating-filter); -webkit-backdrop-filter: var(--floating-filter);
 }
+.cy-seat-dialog:focus { outline: none; }
 /* Only the expanded detail layer owns this surface; the returning card stays glass. */
 .cy-seat-dialog::before { content: ''; position: absolute; inset: 0; z-index: 0;
   border: 1px solid var(--glass-border-hover); border-radius: inherit; box-sizing: border-box;
-  background: linear-gradient(145deg,color-mix(in srgb,var(--cy-accent) 8%,transparent),transparent 48%),
-    color-mix(in srgb,var(--color-bg-primary) 88%,transparent);
-  box-shadow: 0 30px 90px rgba(0,0,0,.48),inset 0 0 0 1px rgba(255,255,255,.04);
-  backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px);
-  pointer-events: none; opacity: 1; transition: opacity .22s ease;
+  background: var(--floating-surface);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .12),0 20px 64px rgb(0 0 0 / .24);
+  pointer-events: none; opacity: 1; transition: opacity var(--work-enter-time) var(--work-ease);
 }
-.cy-seat-dialog::backdrop { background: rgba(4,9,20,.48); backdrop-filter: blur(5px);
-  transition: background-color .35s,backdrop-filter .35s; }
+.cy-seat-dialog::backdrop { background: var(--floating-scrim); backdrop-filter: blur(calc(4px * var(--glass-blur-scale)));
+  transition: background-color var(--work-enter-time) var(--work-ease), backdrop-filter var(--work-enter-time) var(--work-ease); }
 @starting-style { .cy-seat-dialog[open]::backdrop { background: transparent; backdrop-filter: blur(0); } }
 .cy-seat-dialog[data-phase=closing]::backdrop { background: transparent; backdrop-filter: blur(0); }
 .cy-seat-detail__card-preview { position: absolute; inset: 0; z-index: 1; pointer-events: none;
-  opacity: 0; border-radius: inherit; transition: opacity .24s ease .05s; }
+  --cy-muted: var(--glass-text-secondary); --cy-quiet: var(--glass-text-muted); text-shadow: var(--text-halo);
+  opacity: 0; border-radius: inherit; transition: opacity var(--work-enter-time) var(--work-ease); }
 .cy-seat-detail__card-preview > .cy-seat-card { width: var(--cy-card-width,100%); height: var(--cy-card-height,100%);
   min-height: 0; box-sizing: border-box; border-radius: inherit; visibility: visible;
-  transform: none; animation: none; transition: none; box-shadow: none; }
+  transform: none; animation: none; transition: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; }
 .cy-seat-dialog[data-has-source=false] .cy-seat-detail__card-preview { display: none; }
 .cy-seat-detail { position: relative; z-index: 2; display: flex; flex-direction: column;
+  --cy-muted: var(--glass-text-secondary); --cy-quiet: var(--glass-text-muted);
+  --cy-border: var(--glass-border-hover); --cy-panel: rgb(255 255 255 / .045);
+  --cy-soft: rgb(255 255 255 / .035); --cy-accent: #8dbbff; --cy-hover: rgb(141 187 255 / .12);
+  text-shadow: var(--glass-small-text-shadow);
   width: var(--cy-detail-width,100%); height: var(--cy-detail-height,100%);
-  min-width: 0; opacity: 1; transition: opacity .22s,transform .22s; }
-.cy-seat-dialog[data-phase=opening]::before { animation: cy-seat-surface-arrive .28s .06s both; }
-.cy-seat-dialog[data-phase=opening] .cy-seat-detail__card-preview { animation: cy-seat-preview-depart .28s both; }
-.cy-seat-dialog[data-phase=opening] .cy-seat-detail { animation: cy-seat-detail-arrive .3s .12s both; }
+  min-width: 0; opacity: 1; transform: translateY(0);
+  transition: opacity var(--work-enter-time) var(--work-ease), transform var(--work-enter-time) var(--work-ease); }
+@starting-style {
+  .cy-seat-dialog[open]::before { opacity: 0; }
+  .cy-seat-dialog[open] .cy-seat-detail__card-preview { opacity: 1; }
+  .cy-seat-dialog[open] .cy-seat-detail { opacity: 0; transform: translateY(10px); }
+}
 .cy-seat-dialog[data-phase=closing]::before { opacity: 0; }
 .cy-seat-dialog[data-phase=closing] .cy-seat-detail__card-preview { opacity: 1; }
 .cy-seat-dialog[data-phase=closing] .cy-seat-detail { opacity: 0; transform: translateY(-5px); }
-.cy-seat-detail__head { display: flex; align-items: flex-start; gap: 18px; flex: none;
-  padding: 25px 29px 22px; border-bottom: 1px solid var(--cy-border); }
-.cy-seat-detail__head > .cy-console-avatar { width: 58px; height: 58px; border-radius: 14px; font-size: 22px; }
+.cy-seat-detail__head { display: flex; align-items: center; gap: 12px; flex: none;
+  padding: 12px 20px; border-bottom: 1px solid var(--cy-border); }
+.cy-seat-detail__head > .cy-console-avatar { width: 38px; height: 38px; border-radius: 10px; font-size: 18px; }
 .cy-seat-detail__identity { min-width: 0; flex: 1; }
-.cy-seat-detail__identity small { display: block; color: color-mix(in srgb,var(--cy-accent) 40%,var(--cy-text));
-  font: 600 10px var(--font-mono); letter-spacing: .12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cy-seat-detail__identity h2 { margin: 5px 0 0; font-size: 24px; letter-spacing: -.035em;
+.cy-seat-detail__identity small { display: block; color: var(--cy-muted);
+  font: 500 12px/1.45 var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cy-seat-detail__identity h2 { margin: 2px 0 0; font-size: 19px;
   line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cy-seat-detail__identity p { font-size: 12px; color: var(--cy-muted); margin: 5px 0 0; }
 .cy-seat-detail__head > .cy-console-badge { margin-top: 3px; padding: 7px 10px; }
@@ -47,9 +56,14 @@
   border-radius: 9px; cursor: pointer; transition: background-color var(--duration-fast),color var(--duration-fast); }
 .cy-console-icon-button:hover { background: var(--cy-hover); color: var(--cy-text); }
 .cy-seat-detail__close { width: 36px; height: 36px; flex: none; }
+.cy-seat-dialog :is(button,input,textarea,select) { text-shadow: inherit; }
+.cy-seat-dialog :is(.cy-console-button,.cy-console-icon-button,.cy-console-link) { transition: var(--work-control-transition); }
+.cy-seat-dialog .cy-console-link { padding: 6px 9px; border: 1px solid var(--cy-border); border-radius: 9px; background: var(--cy-panel); }
+.cy-seat-dialog :is(.cy-console-button,.cy-console-icon-button,.cy-console-link):enabled:hover { transform: none; translate: 0 -1px; background: rgb(255 255 255 / .09); }
+.cy-seat-dialog :is(.cy-console-button,.cy-console-icon-button,.cy-console-link):enabled:active { transform: none; translate: 0 1px; }
 .cy-seat-detail__body { display: grid; grid-template-columns: 172px minmax(0,1fr); flex: 1; min-height: 0; }
 .cy-seat-detail__sidebar { display: flex; flex-direction: column; min-height: 0; overflow: auto;
-  border-right: 1px solid var(--cy-border); background: var(--cy-soft); }
+  border-right: 1px solid var(--cy-border); background: rgb(7 14 27 / .18); }
 .cy-seat-detail__scope { border-top: 1px solid var(--cy-border); padding: 17px 20px;
   margin-top: auto; color: var(--cy-quiet); font-size: 11px; line-height: 1.7; }
 .cy-seat-detail__scope strong { display: block; font-size: 12px; font-weight: 500;
@@ -60,7 +74,7 @@
 .cy-seat-detail__right > header h3 { font-size: 17px; font-weight: 600; margin: 0; }
 .cy-seat-detail__scroll { padding: 23px 27px; overflow-y: auto; flex: 1; min-height: 0; }
 .cy-seat-detail__scroll [hidden] { display: none !important; }
-.cy-seat-detail__scroll > :not([hidden]) { animation: cy-seat-section-arrive .32s cubic-bezier(.2,.8,.2,1) both; }
+.cy-seat-detail__scroll > :not([hidden]) { animation: mo-content-rise var(--work-enter-time) var(--work-ease) backwards; }
 .cy-seat-intro { margin-bottom: 23px; }
 .cy-seat-intro h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
 .cy-seat-intro p { font-size: 13px; color: var(--cy-muted); line-height: 1.8; margin: 0; }
@@ -93,7 +107,7 @@
 .cy-seat-form label { display: flex; flex-direction: column; gap: 9px; margin-bottom: 18px;
   color: var(--cy-muted); font-size: 12px; min-width: 0; }
 .cy-seat-form input:not([type=checkbox]), .cy-seat-form textarea, .cy-seat-form select {
-  font: inherit; font-size: 13px; line-height: 1.8; color: var(--cy-text); background: var(--cy-soft);
+  font: inherit; font-size: 13px; line-height: 1.8; color: var(--cy-text); background: rgb(18 28 38 / .2);
   border: 1px solid var(--cy-border); border-radius: 9px; padding: 9px 11px; width: 100%;
   box-sizing: border-box; min-width: 0; transition: border-color var(--duration-fast),background-color var(--duration-fast); }
 .cy-seat-form input:hover, .cy-seat-form textarea:hover, .cy-seat-form select:hover { border-color: var(--glass-border-hover); }
@@ -151,10 +165,6 @@
 .cy-seat-detail__scroll .cy-console-event { grid-template-columns: 38px 95px minmax(0,1fr) 80px; gap: 8px; padding: 13px 10px; }
 .cy-seat-detail__scroll .cy-console-event__kind { white-space: nowrap; min-width: 0; }
 .cy-seat-detail__scroll .cy-console-event__seat, .cy-seat-detail__scroll .cy-console-event > svg { display: none; }
-@keyframes cy-seat-detail-arrive { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-@keyframes cy-seat-surface-arrive { from { opacity: 0; } to { opacity: 1; } }
-@keyframes cy-seat-preview-depart { from { opacity: 1; } to { opacity: 0; } }
-@keyframes cy-seat-section-arrive { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
 @media (max-width: 950px) {
   .cy-seat-detail__body { grid-template-columns: 165px minmax(0,1fr); }
   .cy-seat-detail__scroll { padding: 22px; }
@@ -187,8 +197,8 @@
   .cy-seat-detail__scroll .cy-console-event > .cy-console-badge { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .cy-seat-dialog :is(.cy-console-button,.cy-console-icon-button,.cy-console-link) { transition: none; translate: none !important; }
   .cy-seat-dialog::backdrop, .cy-seat-dialog::before, .cy-seat-detail__card-preview,
   .cy-seat-detail, .cy-seat-switch:before { transition: none; }
-  .cy-seat-dialog[data-phase=opening]::before, .cy-seat-dialog[data-phase=opening] .cy-seat-detail__card-preview,
-  .cy-seat-dialog[data-phase=opening] .cy-seat-detail, .cy-seat-detail__scroll > :not([hidden]) { animation: none; }
+  .cy-seat-detail__scroll > :not([hidden]) { animation: none; }
 }

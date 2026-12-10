@@ -40,6 +40,21 @@ export class CycloneAgentDispatchService {
     return summary(item);
   }
 
+  async dismiss(workshopId: string, roomId: string, dispatchId: string) {
+    const item = await this.dispatches.act(workshopId, roomId, dispatchId, 'dismiss');
+    return { status: 'completed' as const, dispatch: summary(item) };
+  }
+
+  async markRead(workshopId: string, roomId: string, dispatchId: string) {
+    const item = await this.dispatches.act(workshopId, roomId, dispatchId, 'read');
+    return { status: 'completed' as const, dispatch: summary(item) };
+  }
+
+  async markSeatRead(workshopId: string, seatId: string) {
+    const items = await this.dispatches.markSeatRead(workshopId, seatId, { requireExistingSeat: true });
+    return { status: 'completed' as const, seatId, acknowledgedIds: items.map(item => item.id) };
+  }
+
   private async sorted(workshopId: string): Promise<CycloneDispatch[]> {
     return (await this.dispatches.listWorkshop(workshopId)).sort((a, b) => (
       b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)

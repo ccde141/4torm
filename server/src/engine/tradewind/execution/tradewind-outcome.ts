@@ -1,13 +1,7 @@
 import { FrameworkError } from '../../shared/framework-error.js';
 import { throwForReActFailure, type ReActTermination } from '../../shared/react/outcome.js';
 
-export function resolveTradewindTermination(
-  termination: ReActTermination,
-  autoOutcome?: 'completed' | 'anomaly',
-): 'succeeded' | 'deliver-anomaly' {
-  if (termination.status === 'anomaly' && autoOutcome === 'anomaly') {
-    return 'deliver-anomaly';
-  }
+export function resolveTradewindTermination(termination: ReActTermination): 'succeeded' {
   throwForReActFailure(termination);
   if (termination.status === 'aborted') {
     const error = new Error('工作流已停止');

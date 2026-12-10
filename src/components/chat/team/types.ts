@@ -1,9 +1,16 @@
-export type MemberStatus = 'idle' | 'running' | 'completed' | 'failed' | 'aborted' | 'crashed' | 'dismissed' | 'accepted' | 'continue' | 'blocked';
+import type { TeamActivity } from '../../../types';
+
+export interface TeamDispatchSelection {
+  dispatch: Pick<TeamActivity, 'id' | 'memberId' | 'memberName' | 'runId' | 'reportId' | 'preview'>;
+  events: readonly TeamActivity[];
+}
+
+export type MemberStatus = 'idle' | 'running' | 'snapshot' | 'completed' | 'failed' | 'aborted' | 'crashed' | 'dismissed' | 'accepted' | 'continue' | 'blocked';
 export interface TeamMember {
   id: string; name: string; mission: string; rolePrompt: string; taskContext: string; constraints: string;
   lifecycle: 'active' | 'dismissed';
   recruitedAt?: string; dismissedAt?: string;
-  run?: { id: string; task: string; status: Exclude<MemberStatus, 'idle' | 'dismissed'> };
+  run?: { id: string; task: string; status: Exclude<MemberStatus, 'idle' | 'dismissed'>; phase?: string; tool?: string };
 }
 export interface TeamReport {
   id: string; memberId: string; runId?: string; task: string; outcome: string; content: string; acknowledged: boolean;

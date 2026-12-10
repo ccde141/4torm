@@ -12,3 +12,10 @@ test('Tradewind native adapter 保留 reasoning 事件', () => {
 test('Tradewind native adapter 不在终态消费前重复推送错误', () => {
   assert.equal(translateNativeLoopEvent({ type: 'error', message: 'failed' }), undefined);
 });
+
+test('Tradewind native adapter 保留工具参数进度及真实阶段心跳', () => {
+  const progress = { type: 'tool-progress', stage: 'preparing', tool: 'read_file', argumentChars: 48, elapsed: 600 } as const;
+  const heartbeat = { type: 'heartbeat', phase: 'tool-exec', elapsed: 5_000 } as const;
+  assert.deepEqual(translateNativeLoopEvent(progress), progress);
+  assert.deepEqual(translateNativeLoopEvent(heartbeat), heartbeat);
+});

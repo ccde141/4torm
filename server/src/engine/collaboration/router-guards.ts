@@ -204,7 +204,7 @@ export function parseInput(
 
 export function routerError(
   code: string,
-  kind: 'conflict' | 'not_found' | 'permission' | 'internal',
+  kind: 'conflict' | 'not_found' | 'permission' | 'internal' | 'validation',
   message: string,
   feature?: CollaborationFeature,
 ) {

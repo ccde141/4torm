@@ -1,11 +1,18 @@
 /** A socket close alone cannot establish that the execution completed. */
 export class StreamTerminal {
   private state: 'open' | 'done' | 'error' = 'open';
+  private outcome: 'completed' | 'waiting' | 'aborted' | undefined;
 
-  observe(type: string): void {
-    if (type === 'done') this.state = 'done';
+  observe(type: string, status?: unknown): void {
+    if (type === 'done') {
+      this.state = 'done';
+      if (status === 'completed' || status === 'waiting' || status === 'aborted') this.outcome = status;
+    }
     else if (type === 'error') this.state = 'error';
   }
+
+  get aborted(): boolean { return this.outcome === 'aborted'; }
+  get failed(): boolean { return this.state === 'error'; }
 
   assertClosed(aborted: boolean): void {
     if (!aborted && this.state === 'open') {

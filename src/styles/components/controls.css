@@ -1,0 +1,282 @@
+/* Four-silhouette control & reusable surface primitives */
+
+/* Standalone controls sample the scene; controls on a glass surface need only a light pass. */
+:where(.glass-panel-backing, .glass-chat-panel, .secondary-panel, .work-surface, .work-tile, .ui-floating) {
+  --ui-control-filter: var(--glass-control-filter);
+}
+
+/* 1. Capsule: filters, view switches, status pills */
+.ui-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 14px;
+  border-radius: var(--border-radius-full);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-panel-surface);
+  box-shadow: var(--glass-panel-edge);
+  backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  -webkit-backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  color: var(--glass-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+  text-shadow: var(--glass-small-text-shadow);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--work-control-transition);
+}
+.ui-pill:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--glass-border-hover);
+  background: var(--glass-bg-hover);
+}
+.ui-pill:is(.is-active, [aria-pressed="true"], [aria-selected="true"], [aria-current="true"]) {
+  color: var(--color-text-primary);
+  border-color: color-mix(in srgb, var(--pill-accent, var(--color-accent)) 56%, var(--glass-border-hover));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--pill-accent, var(--color-accent)) 18%, transparent), transparent 82%), var(--glass-panel-surface);
+}
+.ui-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-accent, var(--work-lamp, var(--color-accent)));
+  flex: none;
+}
+
+/* 2. Chamfered Portal: primary creation, launch, cross-workspace handoffs */
+.ui-portal-btn {
+  --portal-cut: 6px;
+  --portal-tint: color-mix(in srgb, var(--color-accent) 20%, transparent);
+  --portal-stroke: color-mix(in srgb, var(--color-accent) 46%, var(--glass-border-hover));
+  --portal-seam: black calc(var(--portal-cut) - 0.5px), transparent var(--portal-cut) calc(var(--portal-cut) + 1px), black calc(var(--portal-cut) + 1.5px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 16px;
+  border-radius: 2px 10px;
+  border: 1px solid var(--portal-stroke);
+  background:
+    linear-gradient(135deg, var(--portal-stroke) calc(var(--portal-cut) + 0.5px), transparent calc(var(--portal-cut) + 1px)) border-box,
+    linear-gradient(315deg, var(--portal-stroke) calc(var(--portal-cut) + 0.5px), transparent calc(var(--portal-cut) + 1px)) border-box,
+    linear-gradient(118deg, var(--portal-tint), transparent 140%),
+    var(--glass-panel-surface);
+  mask-image: linear-gradient(135deg, var(--portal-seam)), linear-gradient(315deg, var(--portal-seam));
+  mask-composite: intersect;
+  -webkit-mask-image: linear-gradient(135deg, var(--portal-seam)), linear-gradient(315deg, var(--portal-seam));
+  -webkit-mask-composite: source-in;
+  backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  -webkit-backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  text-shadow: var(--glass-small-text-shadow);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--work-control-transition);
+}
+.ui-portal-btn:hover:not(:disabled) {
+  --portal-tint: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --portal-stroke: color-mix(in srgb, var(--color-accent) 76%, white 12%);
+  translate: 0 -1px;
+}
+.ui-portal-btn:active:not(:disabled) {
+  translate: 0 0.5px;
+  transition-duration: var(--work-press-time);
+}
+.ui-portal-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ui-portal-btn--sm {
+  min-height: 28px;
+  padding: 3px 11px;
+  font-size: var(--text-xs);
+}
+
+/* 3. Tactile Squircle: routine secondary & contextual operations */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: var(--border-radius-md);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-panel-surface);
+  box-shadow: var(--glass-panel-edge);
+  backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  -webkit-backdrop-filter: var(--ui-control-filter, var(--glass-panel-filter));
+  color: var(--glass-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  text-shadow: var(--glass-small-text-shadow);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--work-control-transition);
+}
+.ui-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--glass-border-hover);
+  background: var(--glass-bg-hover);
+  translate: 0 -1px;
+}
+.ui-btn:active:not(:disabled) {
+  translate: 0 0.5px;
+  transition-duration: var(--work-press-time);
+}
+.ui-btn--danger {
+  color: var(--work-error-lamp);
+  border-color: color-mix(in srgb, var(--work-error-edge) 55%, var(--glass-border));
+}
+.ui-btn--danger:hover:not(:disabled) {
+  color: #ffd4d4;
+  border-color: var(--work-error-lamp);
+  background: linear-gradient(120deg, rgb(248 113 113 / 0.16), transparent), var(--glass-panel-surface);
+}
+.ui-btn--sm {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: var(--text-xs);
+  border-radius: 8px;
+}
+.ui-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 4. Orbital Utility: circular / quiet icon triggers */
+.ui-icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: var(--border-radius-full);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--glass-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: var(--work-control-transition);
+}
+.ui-icon-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--glass-border-hover);
+  background: var(--glass-bg-hover);
+  translate: 0 -1px;
+}
+.ui-icon-btn:active:not(:disabled) {
+  translate: 0 0.5px;
+  transition-duration: var(--work-press-time);
+}
+.ui-icon-btn[aria-expanded="true"] {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 48%, var(--glass-border-hover));
+  background: var(--color-accent-subtle);
+}
+
+/* Reusable Expand / Collapse Fold */
+.ui-fold {
+  border-radius: var(--border-radius-md);
+  background: var(--surface-well);
+  border: 1px solid var(--surface-hairline);
+  overflow: hidden;
+}
+.ui-fold__trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--glass-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--work-hover-time) var(--work-ease), background-color var(--work-hover-time) var(--work-ease);
+}
+.ui-fold__trigger:hover {
+  color: var(--color-text-primary);
+  background: rgb(255 255 255 / 0.025);
+}
+.ui-fold__chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  transition: transform var(--motion-fold-duration) var(--ease-emphasized);
+}
+.ui-fold[data-open="true"] .ui-fold__chevron {
+  transform: rotate(180deg);
+}
+.ui-fold__panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-panel-exit) var(--ease-collapse);
+}
+.ui-fold__panel[data-open="true"] {
+  grid-template-rows: 1fr;
+  transition-duration: var(--motion-fold-duration);
+  transition-timing-function: var(--ease-emphasized);
+}
+.ui-fold__content {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Reusable Floating Layer & Status Pill */
+.ui-floating {
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--border-radius-md);
+  background: var(--floating-surface);
+  backdrop-filter: var(--floating-filter);
+  -webkit-backdrop-filter: var(--floating-filter);
+  box-shadow: var(--glass-panel-edge), var(--shadow-lg);
+  color: var(--color-text-primary);
+  animation: work-panel-in var(--work-enter-time) var(--work-ease) backwards;
+}
+
+.ui-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--border-radius-full);
+  border: 1px solid color-mix(in srgb, var(--work-edge, var(--glass-border)) 72%, transparent);
+  background: color-mix(in srgb, var(--work-lamp, var(--color-text-secondary)) 9%, rgb(10 14 22 / 0.42));
+  color: var(--color-text-primary);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.ui-status-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--work-lamp, var(--work-idle-lamp));
+  flex: none;
+}
+.ui-status-pill[data-work-tone="working"] .ui-status-pill__dot {
+  animation: pulse-glow var(--motion-loop-duration) var(--motion-loop-ease) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-portal-btn, .ui-btn, .ui-pill, .ui-icon-btn,
+  .ui-fold__chevron, .ui-fold__panel, .ui-floating,
+  .ui-status-pill[data-work-tone="working"] .ui-status-pill__dot {
+    animation: none !important;
+    transition: none !important;
+    translate: none !important;
+  }
+}

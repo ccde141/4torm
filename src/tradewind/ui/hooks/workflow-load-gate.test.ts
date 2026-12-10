@@ -26,3 +26,19 @@ test('hiding a workflow list prevents its pending refresh from committing', asyn
   assert.equal(await pending, false);
   assert.deepEqual(committed, []);
 });
+
+test('a selection superseded during the pre-paint capture cannot commit', async () => {
+  const gate = new WorkflowLoadGate();
+  const displayed: string[] = [];
+  let release!: () => void;
+  const captured = new Promise<void>(resolve => { release = resolve; });
+  const first = gate.run(async () => 'old workflow', value => { displayed.push(value); }, async commit => {
+    await captured;
+    commit();
+  });
+  await Promise.resolve();
+  assert.equal(await gate.run(async () => 'new workflow', value => { displayed.push(value); }), true);
+  release();
+  assert.equal(await first, false);
+  assert.deepEqual(displayed, ['new workflow']);
+});

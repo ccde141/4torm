@@ -1,7 +1,8 @@
-import BoundedText from '../../../engine/text-display/BoundedText';
+import { ProcessScrollText } from '../../../components/chat/ProcessScrollText';
 import { useState } from 'react';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { contactStateLabel, type ContactResultDisplay } from './contact-result';
+import { StreamGlyph } from '../../../components/common/StreamGlyph';
 
 /**
  * ContactCard — 气旋工位间联络卡片
@@ -50,7 +51,7 @@ export default function ContactCard({ data }: { data: ContactCardData }) {
             background: `${BLUE}20`, color: BLUE,
             fontSize: '11px', fontWeight: 'bold', flexShrink: 0,
           }}>
-            {status === 'running' ? <span style={{ animation: 'spin 1.5s linear infinite' }}>{icon}</span> : icon}
+            {status === 'running' ? <StreamGlyph kind="tool" tool="contact" /> : icon}
           </span>
           <span style={{ flex: 1, fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {t('cyclone.contact.title', { target })}
@@ -64,7 +65,7 @@ export default function ContactCard({ data }: { data: ContactCardData }) {
         </button>
 
         {!expanded && reply && (
-          <div style={{ padding: '0 var(--space-4) var(--space-3)', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div data-tool-result style={{ padding: '0 var(--space-4) var(--space-3)', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {reply.slice(0, 120)}{reply.length > 120 ? '\u2026' : ''}
           </div>
         )}
@@ -73,12 +74,12 @@ export default function ContactCard({ data }: { data: ContactCardData }) {
           <div style={{ padding: '0 var(--space-4) var(--space-3)', borderTop: '1px solid var(--border-color)' }}>
             <div style={{ marginTop: 'var(--space-2)' }}>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>{t('cyclone.contact.sent')}</div>
-              <pre style={preStyle}><BoundedText text={(message) ?? ''} /></pre>
+              <ProcessScrollText label={t('cyclone.contact.sent')} text={message ?? ''} maxHeight={300} />
             </div>
             {reply && (
-              <div style={{ marginTop: 'var(--space-2)' }}>
+              <div data-tool-result style={{ marginTop: 'var(--space-2)' }}>
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>{t('cyclone.contact.reply', { target, icon })}</div>
-                <pre style={preStyle}><BoundedText text={(reply) ?? ''} /></pre>
+                <ProcessScrollText label={t('cyclone.contact.reply', { target, icon })} text={reply} maxHeight={300} />
               </div>
             )}
             {data.replyTruncated && <p role="status" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>
@@ -90,10 +91,3 @@ export default function ContactCard({ data }: { data: ContactCardData }) {
     </div>
   );
 }
-
-const preStyle: React.CSSProperties = {
-  margin: 0, padding: 'var(--space-2)', background: 'var(--color-bg)',
-  borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)',
-  fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap',
-  maxHeight: '300px', overflow: 'auto',
-};

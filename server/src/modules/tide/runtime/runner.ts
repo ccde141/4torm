@@ -13,6 +13,7 @@ import { recordTargetUsage } from '../sessions/session-resolver.js';
 import type { TideRunStateRepository } from '../infrastructure/run-state-repository.js';
 import type { TideUsageProgress } from '../domain/token-usage.js';
 import { isTideRunAborted, type TideRunControl } from './run-control.js';
+import type { ConversationEvent } from '../../../engine/conversation/session-runner-contracts.js';
 import {
   executeTideConversation,
   TideConversationFailure,
@@ -27,6 +28,7 @@ export interface TideRunnerDependencies {
   runStates?: TideRunStateRepository;
   seasonSessions?: SeasonSessionPort;
   runControl?: TideRunControl;
+  observeStream?(event: ConversationEvent): void;
 }
 
 export async function runTideTask(
@@ -60,9 +62,10 @@ async function runWithFailureBoundary(
 ): Promise<TideRunRecord> {
   const startedAt = Date.now();
   const timestamp = new Date().toISOString();
+  let delivered: TideRunRecord;
   try {
     dependencies.runControl?.signal.throwIfAborted();
-    return await executeTideTask(dependencies, task, isManual, startedAt, timestamp, runId);
+    delivered = await executeTideTask(dependencies, task, isManual, startedAt, timestamp, runId);
   } catch (error) {
     const aborted = isTideRunAborted(error) || error instanceof TideConversationFailure && error.aborted;
     return recordFailure(dependencies, task, {
@@ -74,6 +77,7 @@ async function runWithFailureBoundary(
       notices: error instanceof TideConversationFailure ? error.notices : undefined,
     }, !aborted, runId, aborted ? 'aborted' : 'error');
   }
+  return persistRunOutcome(dependencies, delivered);
 }
 
 async function executeTideTask(
@@ -103,16 +107,13 @@ async function executeTideTask(
       }
     }, dependencies.seasonSessions, dependencies.runControl?.signal, async request => {
       if (runId && dependencies.runStates) await dependencies.runStates.recordModelRequest?.(task.id, runId, request);
-    });
+    }, dependencies.observeStream);
   const loop = task.selfLoop ? extractNextPrompt(conversation.answer) : null;
   const answer = loop?.cleaned ?? conversation.answer;
   dependencies.runControl?.beginCommit();
   const saved = await persistTideConversation(
     dependencies.dataDir, task, conversation, answer, dependencies.changes);
-  const record = successRecord(task, conversation, saved, answer, timestamp, startedAt, runId);
-  await dependencies.runs.save(record);
-  await updateSuccessfulTask(dependencies, task, isManual, timestamp, saved, loop?.next ?? null);
-  return record;
+  return successRecord(task, conversation, saved, answer, timestamp, startedAt, isManual, loop?.next ?? undefined, runId);
 }
 
 function successRecord(
@@ -122,6 +123,8 @@ function successRecord(
   answer: string,
   timestamp: string,
   startedAt: number,
+  isManual: boolean,
+  nextPrompt?: string,
   runId?: string,
 ): TideRunRecord {
   return {
@@ -134,30 +137,9 @@ function successRecord(
     turns: conversation.turns, durationMs: Date.now() - startedAt,
     ...(conversation.usage ? { usage: conversation.usage } : {}),
     ...(conversation.notices ? { notices: conversation.notices } : {}),
+    settlement: { at: new Date().toISOString(), countRepeat: !isManual || task.enabled,
+      roundSeq: saved.roundSeq, archiveBatch: saved.archiveBatch, nextPrompt },
   };
-}
-
-async function updateSuccessfulTask(
-  dependencies: TideRunnerDependencies,
-  task: TideTask,
-  isManual: boolean,
-  timestamp: string,
-  saved: SaveResult,
-  nextPrompt: string | null,
-): Promise<void> {
-  await dependencies.tasks.mutate(task.id, fresh => {
-    if (!(isManual && !fresh.enabled)) {
-      if (fresh.repeatCount > 0) fresh.repeatCount -= 1;
-      fresh.nextRun = nextTideRunAfterSuccess(fresh.repeatCount, fresh.schedule);
-    }
-    fresh.lastRun = timestamp;
-    fresh.consecutiveErrors = 0;
-    fresh.targetSessionId = saved.targetSessionId;
-    if (saved.roundSeq !== undefined) fresh.roundSeq = saved.roundSeq;
-    if (saved.archiveBatch !== undefined) fresh.archiveBatch = saved.archiveBatch;
-    if (nextPrompt) fresh.prompt = nextPrompt;
-    return fresh;
-  });
 }
 
 interface FailureDetails {
@@ -189,10 +171,9 @@ async function recordFailure(
     durationMs: Date.now() - details.startedAt, error: details.error,
     ...(details.usage ? { usage: details.usage } : {}),
     ...(details.notices?.length ? { notices: details.notices } : {}),
+    settlement: { at: new Date().toISOString(), countFailure },
   };
-  await dependencies.runs.save(record);
-  await updateFailedTask(dependencies, task, details.timestamp, countFailure);
-  return record;
+  return persistRunOutcome(dependencies, record);
 }
 
 export function recordAbortedTideRun(dependencies: TideRunnerDependencies,
@@ -202,22 +183,57 @@ export function recordAbortedTideRun(dependencies: TideRunnerDependencies,
     error: '本轮潮汐执行已中止', toolCalls: [], turns: 0 }, false, runId, 'aborted');
 }
 
-async function updateFailedTask(
-  dependencies: TideRunnerDependencies,
-  task: TideTask,
-  timestamp: string,
-  countFailure: boolean,
-): Promise<void> {
-  await dependencies.tasks.mutate(task.id, fresh => {
-    fresh.lastRun = timestamp;
-    fresh.nextRun = fresh.enabled ? nextTideRun(fresh.schedule) : undefined;
-    if (countFailure) fresh.consecutiveErrors = (fresh.consecutiveErrors ?? 0) + 1;
-    if (countFailure && fresh.consecutiveErrors >= 3) {
-      fresh.enabled = false;
-      console.error(`[tide] 任务 ${fresh.id} 连续失败 ${fresh.consecutiveErrors} 次，已自动暂停`);
+async function persistRunOutcome(
+  dependencies: TideRunnerDependencies, record: TideRunRecord,
+): Promise<TideRunRecord> {
+  // These writes can fail independently. Secondary persistence must never change the actual outcome.
+  try { await dependencies.runs.save(record); }
+  catch {
+    const { taskId, runId } = record;
+    console.warn('[tide] 运行记录保存失败', { taskId, runId });
+    if (runId && dependencies.runStates) {
+      try { await dependencies.runStates.savePendingOutcome(taskId, runId, record); }
+      catch { console.warn('[tide] 运行结果恢复副本保存失败', { taskId, runId }); }
+    }
+  }
+  try { await settleTideRun(dependencies.tasks, record); }
+  catch { console.warn('[tide] 运行已结束，任务结算待补写', { taskId: record.taskId, runId: record.runId }); }
+  return record;
+}
+
+/** Apply a stored terminal outcome once. Admission reconciles the last run before replacing it. */
+export async function settleTideRun(tasks: TideTaskRepository, record: TideRunRecord): Promise<void> {
+  const settlement = record.settlement;
+  if (!settlement) return;
+  await tasks.mutate(record.taskId, fresh => {
+    if (record.runId && fresh.lastSettledRunId === record.runId) return fresh;
+    fresh.lastSettledRunId = record.runId;
+    fresh.lastRun = record.timestamp;
+    const at = Date.parse(settlement.at);
+    if (record.status === 'success') {
+      const countRepeat = settlement.countRepeat ?? !(settlement.manual && !fresh.enabled);
+      if (countRepeat) {
+        if (fresh.repeatCount > 0) fresh.repeatCount -= 1;
+        fresh.nextRun = preserveLaterSchedule(fresh.nextRun, nextTideRunAfterSuccess(fresh.repeatCount, fresh.schedule, at));
+      }
+      fresh.consecutiveErrors = 0;
+      fresh.targetSessionId = record.sessionId;
+      if (settlement.roundSeq !== undefined) fresh.roundSeq = settlement.roundSeq;
+      if (settlement.archiveBatch !== undefined) fresh.archiveBatch = settlement.archiveBatch;
+      if (settlement.nextPrompt) {
+        fresh.originalPrompt ??= fresh.prompt;
+        fresh.prompt = settlement.nextPrompt;
+      }
+    } else {
+      fresh.nextRun = fresh.enabled ? preserveLaterSchedule(fresh.nextRun, nextTideRun(fresh.schedule, at)) : undefined;
+      if (settlement.countFailure && ++fresh.consecutiveErrors >= 3) fresh.enabled = false;
     }
     return fresh;
   });
+}
+
+function preserveLaterSchedule(current?: string, proposed?: string): string | undefined {
+  return current && proposed && Date.parse(current) > Date.parse(proposed) ? current : proposed;
 }
 
 function recordLeaseConflict(

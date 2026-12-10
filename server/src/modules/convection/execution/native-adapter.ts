@@ -2,7 +2,6 @@
  * 对流原生 tool calls 适配器
  *
  * 职责：
- * - buildNativeConvectionProtocol：原生模式精简协议段（不教标签格式）
  * - runConvectionReActNative：adapter 注入共享 runReActLoopNative
  *
  * 从 handlers.ts 拆出，保持 handlers.ts ≤ 300 行。
@@ -26,26 +25,6 @@ import { executeConvectionMemoryTool } from './convection-memory.js';
 import { legacyToolArguments } from '../../../engine/shared/tool-arguments.js';
 import type { ReActTermination } from '../../../engine/shared/react/outcome.js';
 
-/**
- * 对流原生模式协议段：工具调用由 provider 的结构化通道承载。
- * 原生 function calling 由 provider 处理，模型直接自然语言输出即可。
- */
-export function buildNativeConvectionProtocol(tools: ToolDef[]): string {
-  const toolList = tools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-  return `## 工作方式
-
-你可以调用工具来完成任务。需要时直接发起工具调用，系统会执行并把结果返回给你。
-
-- 需要外部信息或执行操作时，调用对应工具
-- 串行依赖请分多轮调用，不要一次性堆叠
-- 工具调用过程对其他参与者不可见，只有最终回答公开
-- 完成后用自然语言直接给出最终回答即可
-
-## 可用工具
-
-${toolList}`;
-}
-
 export interface NativeAdapterParams {
   dataDir: string;
   model: string;
@@ -68,8 +47,8 @@ export interface ConvectionNativeDependencies {
 
 function defaultDependencies(params: NativeAdapterParams): ConvectionNativeDependencies {
   return {
-    callModel: (msgs, opts, onChunk, sig, tools, onReasoning) => params.llm
-      ? params.llm.call(msgs, opts, onChunk, sig, tools, onReasoning)
+    callModel: (msgs, opts, onChunk, sig, tools, onReasoning, onToolProgress) => params.llm
+      ? params.llm.call(msgs, opts, onChunk, sig, tools, onReasoning, onToolProgress)
       : callLLM({
       dataDir: params.dataDir,
       fullModelKey: params.model,
@@ -79,9 +58,11 @@ function defaultDependencies(params: NativeAdapterParams): ConvectionNativeDepen
       signal: sig,
       tools,
       onReasoning,
+      onToolProgress,
     }),
     callAgentTool: async (tool, args) => {
-      const memoryResult = await executeConvectionMemoryTool(params.dataDir, params.agentId, tool, legacyToolArguments(args));
+      const memoryResult = await executeConvectionMemoryTool(params.dataDir, params.agentId, tool,
+        legacyToolArguments(args), params.sessionId);
       if (memoryResult !== null) return memoryResult;
       return callToolOutcome({ tool, args, agentId: params.agentId,
         mediaAccess: { dataDir: params.dataDir, feature: 'convection', target: { sessionId: params.sessionId } },
@@ -147,7 +128,7 @@ export async function runConvectionReActNativeWith(
 
   // 事件翻译：共享循环的 ReActStreamEvent → 对流的 ConvectionReActEvent（加 label）
   const onLoopEvent = onEvent
-    ? (ev: ReActStreamEvent) => { if (ev.type !== 'tool-progress') onEvent({ ...ev, label }); }
+    ? (ev: ReActStreamEvent) => onEvent({ ...ev, label })
     : undefined;
 
   const result: ReActLoopResult = await runReActLoopNative({

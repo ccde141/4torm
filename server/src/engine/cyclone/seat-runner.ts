@@ -1,5 +1,5 @@
 import { subAgentReport } from '../shared/sub-agent-result.js';
-import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
+import { SUB_AGENT_MAX_ROUNDS } from './sub-agent-lifecycle.js';
 /**
  * 气旋工位执行器 —— 无常驻实例，状态全落 SeatData 文件
  *
@@ -39,6 +39,7 @@ import { buildSeatToolCatalog } from './seat-tool-catalog';
 import { assertSeatCollaborationTool, seatCollaborationPolicy } from './seat-collaboration.js';
 import { buildSeatSystemPrompt } from './seat-prompt';
 import { workshopWorkspace } from './paths';
+import { loadWorkshop } from './workshop-store.js';
 import { loadSeat, saveSeat, tryAcquireSeatLock } from './seat-store';
 import { seatTaskboardFile } from './paths';
 import { execTaskBoard } from '../shared/taskboard';
@@ -63,7 +64,6 @@ import {
 } from '../shared/tool-registration.js';
 import { applyPendingSeatResponse } from './seat-tool-registration.js';
 import {
-  buildCycloneMemoryPrompt,
   executeCycloneMemoryTool,
   isCycloneMemoryTool,
   withCycloneMemoryTools,
@@ -73,7 +73,7 @@ import {
 export type SeatEvent = import('../shared/model-request-usage.js').ModelRequestUsageEvent
   | import('../shared/compaction/contracts.js').CompactionProgress
   | import('../shared/compaction/contracts.js').CompactionNotice
-  | { type: 'input-accepted' }
+  | { type: 'input-accepted'; timestamp?: string }
   | { type: 'queue-wait' }
   | { type: 'token'; content: string }
   | { type: 'reasoning'; content: string }
@@ -110,13 +110,13 @@ export function makeLLM(dataDir: string, model: string, temperature: number): LL
   };
 }
 
-/** 执行 delegate（落到 shared/sub-agent-runner） */
+/** 执行本工位的子任务，策略归气旋所有。 */
 async function execDelegate(
-  dataDir: string, agentId: string, sandboxLevel: string,
+  dataDir: string, agentId: string, sandboxLevel: string, workspaceDir: string,
   args: Record<string, string>, signal: AbortSignal | undefined, onEvent: (ev: SeatEvent) => void,
   mediaAccess?: import('../shared/tool-media-access.js').ToolMediaAccess,
 ): Promise<ToolCallOutcome> {
-  const { runSubAgent } = await import('../shared/sub-agent-runner');
+  const { runSubAgent } = await import('./sub-agent-runner.js');
   const delegateId = `del-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   onEvent({ type: 'delegate-start', task: args.task || '', delegateId });
   const delegateSignal = signal ?? new AbortController().signal;
@@ -127,9 +127,9 @@ async function execDelegate(
     systemPrompt: args.systemPrompt || '',
     agentId,
     dataDir,
+    workspaceDir,
     signal: delegateSignal,
     maxRounds: SUB_AGENT_MAX_ROUNDS,
-    compactionArea: 'cycloneConversation',
     parentSandboxLevel: sandboxLevel as SandboxLevel,
     emit: (ev) => {
       if (ev.type === 'token') onEvent({ type: 'delegate-token', delegateId, content: ev.data.t });
@@ -237,7 +237,7 @@ export function makeToolCaller(opts: {
         }
       }
       if (tool === 'delegate') {
-        return execDelegate(dataDir, agentId, sandboxLevel, args, signal, onEvent,
+        return execDelegate(dataDir, agentId, sandboxLevel, wsDir, args, signal, onEvent,
           { dataDir, feature: 'cyclone', target: { workshopId, kind: 'seat', targetId: seatId } });
       }
       if (tool === 'dispatch') {
@@ -258,14 +258,14 @@ export function makeToolCaller(opts: {
           return { result, ok: false };
         }
       }
-      // task_board 假工具：服务端 inline 落盘（工位目录），meta 走 UI 侧通道刷新任务板抽屉
+      // task_board 虚拟工具：服务端 inline 落盘（工位目录），meta 走 UI 侧通道刷新任务板抽屉
       if (tool === 'task_board') {
         onEvent({ type: 'tool-call', tool, args });
         const { result, meta, ok } = await execTaskBoard(seatTaskboardFile(dataDir, workshopId, seatId), args);
         onEvent({ type: 'tool-result', tool, result, ok, meta });
         return { result, ok, meta };
       }
-      // bulletin 假工具：工作室级公告板，工位可读取和新增（落款为本工位 title）
+      // bulletin 虚拟工具：工作室级公告板，工位可读取和新增（落款为本工位 title）
       if (tool === 'bulletin') {
         onEvent({ type: 'tool-call', tool, args });
         const { result, ok, meta } = await execBulletin(dataDir, workshopId, args, seatTitle);
@@ -436,8 +436,6 @@ async function prepare(
   dataDir: string,
   workshopId: string,
   seatId: string,
-  taskHint: string,
-  signal?: AbortSignal,
 ) {
   const seat = await loadSeat(dataDir, workshopId, seatId);
   if (!seat) throw new Error(`工位不存在：${seatId}`);
@@ -447,13 +445,13 @@ async function prepare(
     await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode),
     { workshopId, seatId },
   ));
-  const memorySection = await buildCycloneMemoryPrompt(dataDir, agent.id, taskHint, { workshopId, seatId });
   const native = (await resolveNativeMode(dataDir, agent.model)).native;
-  const [contactTargets, dispatchTargets] = await Promise.all([
+  const [contactTargets, dispatchTargets, workshop] = await Promise.all([
     listOtherSeats(dataDir, workshopId, seatId),
     listWorkshopSeats(dataDir, workshopId, seatId, false),
+    loadWorkshop(dataDir, workshopId),
   ]);
-  return { seat, agent, toolDefs, native, contactTargets, dispatchTargets, memorySection };
+  return { seat, agent, toolDefs, native, contactTargets, dispatchTargets, workshopTitle: workshop?.title };
 }
 
 /**
@@ -490,8 +488,8 @@ export async function chatSeatWithinExecution(
   const queuedSeat = await loadSeat(dataDir, workshopId, seatId);
   if (!queuedSeat) throw new Error(`工位不存在：${seatId}`);
   return withAgentActivity(queuedSeat.agentId, 'cyclone', async () => {
-        const { seat, agent, toolDefs, native, contactTargets, dispatchTargets, memorySection } = await prepare(
-          dataDir, workshopId, seatId, humanMessage, signal,
+        const { seat, agent, toolDefs, native, contactTargets, dispatchTargets, workshopTitle } = await prepare(
+          dataDir, workshopId, seatId,
         );
         if (seat.agentId !== queuedSeat.agentId) throw new Error(`工位「${queuedSeat.title}」已更换 Agent，本轮已跳过`);
         if (seat.pending) throw new Error('工位处于挂起状态，请先回复其提问（resume）');
@@ -499,18 +497,18 @@ export async function chatSeatWithinExecution(
         const runtimeToolDefs = buildSeatToolCatalog(toolDefs, contactTargets, dispatchTargets, seatCollaborationPolicy(seat));
         const system: SeatContextMessage = {
           role: 'system', content: buildSeatSystemPrompt({
-            dataDir, workshopId, seat, agent,
+            dataDir, workshopId, workshopTitle, seat, agent,
             toolDefs: runtimeToolDefs,
-            native, contactTargets, memorySection,
+            native, contactTargets,
             wsRelPath: wsRelPath(dataDir, workshopId), bulletinSeenAt: seat.bulletinSeenAt,
           }),
         };
-        seat.messages.push({ role: 'user', content: humanMessage,
+        seat.messages.push({ role: 'user', content: humanMessage, timestamp: new Date().toISOString(),
           origin: inputIdentity?.dispatchId ? 'framework' : 'human', ...inputIdentity });
         seat.compactionNotice = undefined;
         seat.compaction = undefined;
         await saveSeat(dataDir, workshopId, seat, signal);
-        onEvent({ type: 'input-accepted' });
+        onEvent({ type: 'input-accepted', timestamp: seat.messages.at(-1)?.timestamp });
         const messages = [system, ...seat.messages];
         return driveSeat({
           dataDir, workshopId, seat, messages, native,
@@ -546,16 +544,16 @@ export async function resumeSeat(
 /** 已由上层执行目录持有工位锁时恢复挂起私聊。 */
 export async function resumeSeatWithinExecution(
   dataDir: string, workshopId: string, seatId: string,
-  answer: string, onEvent: (ev: SeatEvent) => void, signal?: AbortSignal,
+  answer: string, onEvent: (ev: SeatEvent) => void, signal?: AbortSignal, inputIdentity?: CycloneInputIdentity,
 ): ReturnType<typeof resumeSeat> {
   const queuedSeat = await loadSeat(dataDir, workshopId, seatId);
   if (!queuedSeat) throw new Error(`工位不存在：${seatId}`);
   return withAgentActivity(queuedSeat.agentId, 'cyclone', async () => {
         const native = await applyPendingSeatResponse(
-          dataDir, workshopId, queuedSeat, answer, onEvent,
+          dataDir, workshopId, queuedSeat, answer, onEvent, inputIdentity,
         );
-        const { seat, agent, toolDefs, contactTargets, dispatchTargets, memorySection } = await prepare(
-          dataDir, workshopId, seatId, answer, signal,
+        const { seat, agent, toolDefs, contactTargets, dispatchTargets, workshopTitle } = await prepare(
+          dataDir, workshopId, seatId,
         );
         if (seat.agentId !== queuedSeat.agentId) throw new Error(`工位「${queuedSeat.title}」已更换 Agent，本轮已跳过`);
         // 原生 tool result 已持久化；回执只能在回答落位后注入。
@@ -563,9 +561,9 @@ export async function resumeSeatWithinExecution(
         const runtimeToolDefs = buildSeatToolCatalog(toolDefs, contactTargets, dispatchTargets, seatCollaborationPolicy(seat));
         const system: SeatContextMessage = {
           role: 'system', content: buildSeatSystemPrompt({
-            dataDir, workshopId, seat, agent,
+            dataDir, workshopId, workshopTitle, seat, agent,
             toolDefs: runtimeToolDefs,
-            native, contactTargets, memorySection,
+            native, contactTargets,
             wsRelPath: wsRelPath(dataDir, workshopId), bulletinSeenAt: seat.bulletinSeenAt,
           }),
         };

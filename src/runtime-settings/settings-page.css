@@ -2,7 +2,7 @@
 .runtime-settings-workspace { display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 22px; max-width: 1440px; margin: 0 auto; align-items: start; }
 .runtime-settings-detail { min-width: 0; }
 .runtime-settings-navigator { position: sticky; top: 24px; padding: 14px 10px; border: 1px solid var(--glass-border);
-  border-radius: 18px; background: var(--glass-bg-soft); backdrop-filter: blur(var(--glass-blur)); }
+  border-radius: 18px; }
 .runtime-settings-navigator__title { padding: 5px 12px 16px; color: var(--color-text-secondary); font-size: var(--text-xs); }
 .runtime-settings-navigator button { width: 100%; display: flex; gap: 12px; align-items: flex-start; text-align: left;
   padding: 15px 12px; border-radius: 12px; border: 1px solid transparent; background: transparent;
@@ -12,16 +12,16 @@
 .runtime-settings-navigator button span { display: grid; gap: 5px; }
 .runtime-settings-navigator strong { font-size: var(--text-sm); font-weight: var(--font-medium); }
 .runtime-settings-navigator small { font-size: var(--text-xs); line-height: 1.5; }
-.runtime-settings-navigator button[aria-current='page'] { color: var(--color-text-primary); background: var(--glass-bg-hover); border-color: var(--glass-border-hover); }
-.runtime-settings-navigator button:hover { background: var(--glass-bg); }
+.runtime-settings-navigator button[aria-current='page'] { color: var(--color-text-primary); background: var(--glass-rail-item-surface); border-color: var(--rail-mark); backdrop-filter: var(--glass-rail-item-filter); }
+.runtime-settings-navigator button:hover { background: var(--glass-rail-item-surface); }
 .runtime-settings-navigator button:active { transform: scale(.97); }
 .runtime-settings-section:not([hidden]) { animation: runtime-settings-enter var(--motion-enter-duration) var(--motion-enter-ease) both; }
-@keyframes runtime-settings-enter { from { opacity: 0; transform: translateX(12px) scale(.992); }
-  to { opacity: 1; transform: translateX(0) scale(1); } }
-.runtime-settings-navigator button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@keyframes runtime-settings-enter { from { transform: translateX(12px) scale(.992); }
+  to { transform: translateX(0) scale(1); } }
+.runtime-settings-navigator button:focus-visible { outline: 2px solid var(--rail-mark); outline-offset: 2px; }
 .runtime-settings-section { max-width: 1200px; margin: 0 auto; padding: clamp(20px, 3vw, 32px);
-  background: var(--glass-bg-soft); border: 1px solid var(--glass-border); border-radius: 20px;
-  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur)); }
+  position: relative; border: 1px solid var(--glass-border); border-radius: 20px;
+  --panel-backing-surface: var(--glass-bg-soft); --panel-backing-filter: var(--glass-panel-filter); }
 .runtime-settings-section__header { display: flex; align-items: center; justify-content: space-between;
   gap: 20px; padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid var(--glass-border); }
 .runtime-settings-section__identity { display: flex; align-items: center; gap: 16px; min-width: 0; }
@@ -36,11 +36,21 @@
   .runtime-settings-page { padding: 12px; }
   .runtime-settings-section { padding: 16px; border-radius: 14px; }
   .runtime-settings-section__header { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .runtime-settings-section__header--delegation { flex-direction: row; }
+  .runtime-settings-section__header--delegation .runtime-settings-section__identity { align-items: flex-start; gap: 10px; }
+  .runtime-settings-section__header--delegation .runtime-settings-section__icon { width: 36px; height: 36px; }
+  .runtime-settings-section__header--delegation .runtime-settings-section__icon svg { width: 21px; height: 21px; }
 }
 @media(max-width: 900px) { .runtime-settings-workspace { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .runtime-settings-navigator { position: static; display: flex; gap: 8px; padding: 8px; }
+  .runtime-settings-navigator { position: relative; top: auto; display: flex; gap: 8px; padding: 8px; }
   .runtime-settings-navigator__title { display: none; }
   .runtime-settings-navigator button { width: auto; flex: 1; }
   .runtime-settings-navigator button + button { margin-top: 0; } }
+@media(max-width: 600px) {
+  .runtime-settings-navigator { display: grid; gap: 4px; }
+  .runtime-settings-navigator button { gap: 10px; min-width: 0; padding: 8px 10px; }
+  .runtime-settings-navigator button svg { flex-shrink: 0; }
+  .runtime-settings-navigator button span { min-width: 0; overflow-wrap: anywhere; }
+}
 @media(prefers-reduced-motion: reduce) { .runtime-settings-navigator button { transition: none; transform: none; }
   .runtime-settings-section:not([hidden]) { animation: none; } }

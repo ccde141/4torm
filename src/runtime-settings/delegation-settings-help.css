@@ -1,0 +1,118 @@
+.delegation-settings-help__trigger {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: 50%;
+  background: var(--surface-well-strong);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--font-semibold);
+  line-height: 1;
+  box-shadow: var(--glass-panel-edge);
+  cursor: pointer;
+}
+
+.delegation-settings-help__trigger:is(:hover, [aria-expanded='true']) {
+  background: color-mix(in srgb, var(--surface-well-strong) 82%, var(--color-bg-primary));
+  border-color: var(--glass-text-muted);
+}
+
+.delegation-settings-help__panel {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--work-frame-radius);
+  background: color-mix(in srgb, var(--color-bg-primary) 77%, transparent);
+  color: var(--color-text-primary);
+  box-shadow: var(--glass-panel-edge), var(--glass-shadow);
+  backdrop-filter: var(--floating-filter);
+  opacity: 0;
+  translate: 0 4px;
+  pointer-events: none;
+  transition: opacity 160ms var(--work-ease), translate 160ms var(--work-ease),
+    display 160ms allow-discrete, overlay 160ms allow-discrete;
+}
+
+.delegation-settings-help__panel:popover-open {
+  opacity: 1;
+  translate: none;
+  pointer-events: auto;
+}
+
+@starting-style {
+  .delegation-settings-help__panel:popover-open { opacity: 0; translate: 0 4px; }
+}
+
+.delegation-settings-help__panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.delegation-settings-help__panel h3 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.delegation-settings-help__panel dl {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+}
+
+.delegation-settings-help__panel dl > div + div {
+  border-top: 1px solid var(--glass-border);
+  padding-top: var(--space-3);
+}
+
+.delegation-settings-help__panel dt { font-weight: var(--font-semibold); }
+
+.delegation-settings-help__panel dd {
+  margin: var(--space-1) 0 0;
+  color: var(--glass-text-secondary);
+  line-height: 1.65;
+}
+
+.delegation-settings-help__close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--border-radius-xs);
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.delegation-settings-help__close:hover {
+  color: var(--color-text-primary);
+  background: var(--glass-bg-hover);
+}
+
+.delegation-settings-help__trigger:focus-visible,
+.delegation-settings-help__close:focus-visible {
+  outline: 2px solid var(--rail-mark);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .delegation-settings-help__panel,
+  .delegation-settings-help__panel:popover-open {
+    transition: none;
+    translate: none;
+  }
+}

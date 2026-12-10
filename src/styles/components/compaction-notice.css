@@ -16,13 +16,13 @@
 }
 @media (prefers-reduced-motion: reduce) { .compaction-notice { animation: none; } }
 
-.compaction-status { display: flex; align-items: center; gap: 8px; flex: none; padding: 7px 12px;
-  font-size: var(--text-xs,12px); line-height: 1.5; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.compaction-status { display: flex; align-items: center; gap: 8px; flex: none;
+  font-size: var(--text-xs,12px); line-height: 1.5; overflow-wrap: anywhere; }
 .compaction-status__mark { width: 12px; height: 12px; display: inline-grid; place-items: center; flex: none; }
 .compaction-status--running .compaction-status__mark { border: 1.5px solid var(--glass-border-hover);
   border-top-color: var(--color-accent); border-radius: 50%; animation: compaction-status-spin 1s linear infinite; }
 .compaction-status--completed .compaction-status__mark { color: var(--color-success); }
-.compaction-status--failed { color: var(--color-danger, #ef4444); }
+.compaction-status--failed .compaction-status__mark { color: var(--color-error); }
 @keyframes compaction-status-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .compaction-status--running .compaction-status__mark { animation: none; } }
 

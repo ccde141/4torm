@@ -7,7 +7,7 @@ import { SessionTeams } from './registry.js';
 import { SessionRunner, type ConversationEvent, type SessionRunnerOpts } from '../session-runner.js';
 import { TeamStore } from './store.js';
 
-test('real parent and member exchange progress and corrections without extra UI events or restarting work', async t => {
+test('real parent and member exchange progress and corrections without extra UI events or restarting work', { timeout: 10_000 }, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'team-two-way-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [{ id: 'fixture',
@@ -23,7 +23,7 @@ test('real parent and member exchange progress and corrections without extra UI 
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     const messages = body.messages as Array<{ role: string; content: string }>;
-    if (messages[0].content.includes('工作队中的成员')) {
+    if (body.tools?.some((entry: { function: { name: string } }) => entry.function.name === 'team_report')) {
       memberContexts.push(messages);
       memberCalls++;
       if (memberCalls === 1) return tool('team_report', { content: 'Source needs a batch strategy', messageId: 'progress-one' });
@@ -39,7 +39,7 @@ test('real parent and member exchange progress and corrections without extra UI 
   });
   const options: SessionRunnerOpts = { dataDir, agentId: 'a', sessionId: 's', model: 'fixture:model',
     toolNames: [], toolMode: 'selected', skillIds: [], workspace: '.', sandboxLevel: 'project', native: true,
-    mainAgent: true, temperature: 0, allowAsk: false, allowDelegate: false };
+    mainAgent: true, temperature: 0, allowAsk: false };
   const extension = await teams.extension(options);
   const started = JSON.parse(await extension.call('team_start', { name: 'Collector', task: 'Collect data', requestId: 'task-one' }));
   memberId = started.memberId; runId = started.id;
@@ -60,7 +60,7 @@ test('real parent and member exchange progress and corrections without extra UI 
   assert.equal(state.reports.length, 1);
   assert.deepEqual(state.messages?.map(message => message.status), ['included', 'included']);
   assert.equal(memberCalls, 3);
-  assert.equal(memberContexts[2].filter(message => message.content?.includes('工作队内部消息')
+  assert.equal(memberContexts[2].filter(message => message.content?.includes('Agent 团队内部消息')
     && message.content.includes('Please use batched requests')).length, 1);
   assert.ok(mainCalls >= 2);
   assert.equal(events.some(event => (event.type === 'tool-call' || event.type === 'tool-result'

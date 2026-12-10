@@ -48,6 +48,8 @@ export interface ValidationContext {
   graph: WorkflowGraph;
   knownNodeTypes: Set<string>;
   knownAgentIds: Set<string>;
+  /** 恢复历史运行时，只核验仍可能实际执行的 Agent 绑定。 */
+  agentBindingNodeIds?: ReadonlySet<string>;
   /** agentId → model key（自动模式 native 能力校验用） */
   agentModels: Map<string, string>;
   nodeById: Map<string, WorkflowNode>;
@@ -66,10 +68,11 @@ export async function validateWorkflow(
   dataDir: string,
   knownNodeTypes: Set<string>,
   mode: WorkflowMode = 'manual',
+  options: { agentBindingNodeIds?: ReadonlySet<string> } = {},
 ): Promise<ValidationError[]> {
   if (graph.orchestration !== undefined && graph.orchestration !== 'strict'
     && graph.orchestration !== 'handoff') return [{ code: 'unknown-orchestration', message: '工作流编排类型无效' }];
-  const ctx = await buildContext(graph, dataDir, knownNodeTypes);
+  const ctx = await buildContext(graph, dataDir, knownNodeTypes, options.agentBindingNodeIds);
 
   // 规则按依赖顺序排列：先基础（节点/边引用），再拓扑（Entry/Output），再边语义（note/rework）
   const rules: ValidationRule[] = [
@@ -78,6 +81,7 @@ export async function validateWorkflow(
     checkNodeTypeRegistered,     // R3
     checkAgentNodeConfig,        // R4
     checkAgentExists,            // R5
+    checkMeetingChair,
     checkSingleOutput,           // R6
     checkEdgeRefs,               // R7
     checkEntryExists,            // R8
@@ -110,6 +114,7 @@ async function buildContext(
   graph: WorkflowGraph,
   dataDir: string,
   knownNodeTypes: Set<string>,
+  agentBindingNodeIds?: ReadonlySet<string>,
 ): Promise<ValidationContext> {
   const nodeById = new Map<string, WorkflowNode>();
   for (const n of graph.nodes) nodeById.set(n.id, n);
@@ -127,6 +132,7 @@ async function buildContext(
     graph,
     knownNodeTypes,
     knownAgentIds: new Set(agentModels.keys()),
+    agentBindingNodeIds,
     agentModels,
     nodeById,
     handoffInEdges,
@@ -250,7 +256,7 @@ function checkAgentExists(ctx: ValidationContext): ValidationError[] {
   const errors: ValidationError[] = [];
   if (ctx.knownAgentIds.size === 0) return errors;  // registry 读不到时跳过（避免假阳性）
   for (const node of ctx.graph.nodes) {
-    if (node.type !== 'agent') continue;
+    if (node.type !== 'agent' || (ctx.agentBindingNodeIds && !ctx.agentBindingNodeIds.has(node.id))) continue;
     const agentId = (node.config as { agentId?: unknown } | undefined)?.agentId;
     if (typeof agentId !== 'string' || !agentId) continue;  // R4 已报错
     if (!ctx.knownAgentIds.has(agentId)) {
@@ -262,6 +268,30 @@ function checkAgentExists(ctx: ValidationContext): ValidationError[] {
     }
   }
   return errors;
+}
+
+// 会议会长在启动前校验，避免每个参会者重复报入会摘要失败。
+
+function checkMeetingChair(ctx: ValidationContext): ValidationError[] {
+  return ctx.graph.nodes.flatMap(node => {
+    if (node.type !== 'meeting') return [];
+    const chairId = (node.config as { chairAgentId?: unknown })?.chairAgentId;
+    const name = node.label || node.id;
+    if (typeof chairId !== 'string' || !chairId.trim()) return [{
+      code: 'meeting-missing-chair', nodeId: node.id,
+      message: `会议「${name}」未选择会长。请在节点设置中选择会议会长后再启动。`,
+    }];
+    if (!ctx.knownAgentIds.has(chairId)) return [{
+      code: 'meeting-chair-not-found', nodeId: node.id,
+      message: `会议「${name}」的会长已不存在或无法读取，请在节点设置中重新选择。`,
+    }];
+    const model = ctx.agentModels.get(chairId);
+    if (typeof model !== 'string' || !model.trim()) return [{
+      code: 'meeting-chair-missing-model', nodeId: node.id,
+      message: `会议「${name}」的会长尚未配置模型，请先为该 Agent 选择模型。`,
+    }];
+    return [];
+  });
 }
 
 // ── R6 单 Output ──────────────────────────────────────────────────

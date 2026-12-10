@@ -12,7 +12,7 @@ test('对流终态保留失败原因供断流后的界面恢复', async () => {
   });
   try {
     assert.deepEqual(await readConvectionRoundStatus('conv-1'), {
-      status: 'failed', runId: 'run-1', errorMessage: '模型请求失败',
+      status: 'failed', runId: 'run-1', round: 'public', errorMessage: '模型请求失败',
     });
   } finally {
     globalThis.fetch = originalFetch;

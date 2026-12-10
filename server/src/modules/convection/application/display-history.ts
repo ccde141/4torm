@@ -27,10 +27,10 @@ export function retainConvectionDisplay(before: ConvectionSessionData, next: Con
   next.publicDisplayContextCount = next.publicMessages.length;
 }
 
-export function editConvectionDisplay(session: ConvectionSessionData, index: number,
+export function editConvectionDisplay(session: ConvectionSessionData, messageId: string,
   content?: string): boolean {
-  const target = convectionDisplayMessages(session)[index];
-  if (!target) return false;
+  const target = convectionDisplayMessages(session).find(message => message.recordId === messageId);
+  if (!target || target.execution?.status === 'running') return false;
   const matching = session.publicMessages.find(message => message === target
     || (target.recordId !== undefined && message.recordId === target.recordId));
   if (content !== undefined) {

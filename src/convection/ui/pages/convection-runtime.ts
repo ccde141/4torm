@@ -1,4 +1,4 @@
-import { invokeFeature, observeAllFeature, type CollaborationStatus } from '../../../api/collaboration';
+import { invokeFeature, observeAllFeature } from '../../../api/collaboration';
 import { normalizeConvectionRound, type ConvectionLane } from './convection-round-state';
 
 export interface ConvectionRoundIdentity {
@@ -6,10 +6,12 @@ export interface ConvectionRoundIdentity {
   runId: string;
 }
 
+export type ConvectionTerminalStatus = 'completed' | 'partial' | 'paused' | 'aborted' | 'failed' | 'crashed';
+
 export type ConvectionRoundStatus =
   | ({ status: 'running' } & ConvectionRoundIdentity)
-  | { status: Extract<CollaborationStatus, 'completed' | 'aborted' | 'failed' | 'crashed'>;
-      runId: string; errorMessage?: string };
+  | { status: ConvectionTerminalStatus;
+      runId: string; round?: ConvectionLane; errorMessage?: string };
 
 export interface ConvectionAbortReceipt {
   stopped: true;
@@ -28,14 +30,17 @@ export async function readConvectionRoundStatus(
   sessionId: string,
 ): Promise<ConvectionRoundStatus | null> {
   const items = await observeAllFeature('convection', {
-    view: 'summary', limit: 100, fields: ['phase', 'runId', 'errorMessage'],
+    view: 'summary', limit: 100, fields: ['phase', 'runId', 'errorCode', 'errorMessage'],
   });
   const item = items.find(candidate => candidate.operationId === sessionId);
   if (!item || item.status === 'idle') return null;
   if (item.status === 'completed' || item.status === 'aborted'
-    || item.status === 'failed' || item.status === 'crashed') {
+    || item.status === 'failed' || item.status === 'crashed' || item.status === 'waiting') {
     if (!item.runId) throw new Error('中心状态缺少对流终态身份');
-    return { status: item.status, runId: item.runId,
+    const round = normalizeConvectionRound(item.phase);
+    const status = item.status === 'waiting' ? 'paused'
+      : item.errorCode === 'CONVECTION_ROUND_PARTIAL' ? 'partial' : item.status;
+    return { status, runId: item.runId, ...(round ? { round } : {}),
       ...(item.errorMessage ? { errorMessage: item.errorMessage } : {}) };
   }
   const round = normalizeConvectionRound(item.phase);

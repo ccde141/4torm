@@ -4,7 +4,7 @@ import path from 'node:path';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import { tideTasksFile } from '../../../services/data-paths.js';
-import { parseTideTask, parseTideTaskList, type TideTask } from '../domain/task.js';
+import { parseTideTask, parseTideTaskList, type StoredTideTask, type TideTask } from '../domain/task.js';
 import type { TideChangeFeed } from '../application/change-feed.js';
 
 const mutationQueues = new Map<string, Promise<void>>();
@@ -20,7 +20,9 @@ export interface TideTaskRepository {
   upsert(task: TideTask): Promise<void>;
   mutate(taskId: string, change: (current: TideTask) => TideTask): Promise<TideTask | undefined>;
   reschedule(taskId: string, expected: { schedule: string; nextRun?: string }, nextRun: string): Promise<boolean>;
-  remove(taskId: string): Promise<boolean>;
+  beginDeletion(taskId: string): Promise<TideTask | undefined>;
+  pendingDeletions(): Promise<string[]>;
+  finishDeletion(taskId: string): Promise<void>;
 }
 
 export class FileTideTaskRepository implements TideTaskRepository {
@@ -31,8 +33,12 @@ export class FileTideTaskRepository implements TideTaskRepository {
   }
 
   async read(): Promise<TideTaskSnapshot> {
+    return snapshot((await this.readStored()).filter(task => !task.deleting));
+  }
+
+  private async readStored(): Promise<StoredTideTask[]> {
     const raw = await readTaskFile(this.file);
-    if (raw === null) return snapshot([]);
+    if (raw === null) return [];
     let parsed: unknown;
     try {
       parsed = JSON.parse(stripBom(raw));
@@ -45,7 +51,7 @@ export class FileTideTaskRepository implements TideTaskRepository {
         details: { quarantined },
       }, { cause: error });
     }
-    return snapshot(parseTideTaskList(parsed));
+    return parseTideTaskList(parsed);
   }
 
   async get(taskId: string): Promise<TideTask | undefined> {
@@ -56,42 +62,63 @@ export class FileTideTaskRepository implements TideTaskRepository {
   async upsert(task: TideTask): Promise<void> {
     const valid = parseTideTask(task);
     await serializeFile(this.file, async () => {
-      const current = await this.read();
-      const index = current.tasks.findIndex(item => item.id === valid.id);
-      if (index >= 0) current.tasks[index] = valid;
-      else current.tasks.push(valid);
-      await this.write(current.tasks);
+      const tasks = await this.readStored();
+      const index = tasks.findIndex(item => item.id === valid.id);
+      if (tasks[index]?.deleting) throw frameworkError({
+        code: 'TIDE_TASK_DELETING', kind: 'conflict', message: '潮汐任务正在删除',
+        source: 'tide.repository', retryable: false, details: { taskId: valid.id },
+      });
+      if (index >= 0) tasks[index] = valid;
+      else tasks.push(valid);
+      await this.write(tasks);
       this.changes?.publish({ scope: 'task', taskId: valid.id, agentId: valid.agentId });
     });
   }
 
-  async remove(taskId: string): Promise<boolean> {
+  /** Persist the tombstone before cleanup. A retry resumes from the saved mark. */
+  async beginDeletion(taskId: string): Promise<TideTask | undefined> {
     return serializeFile(this.file, async () => {
-      const current = await this.read();
-      const removed = current.tasks.find(task => task.id === taskId);
-      const tasks = current.tasks.filter(task => task.id !== taskId);
-      if (tasks.length === current.tasks.length) return false;
+      const tasks = await this.readStored();
+      const task = tasks.find(item => item.id === taskId);
+      if (!task || task.deleting) return task;
+      task.deleting = true;
+      task.enabled = false;
+      delete task.nextRun;
       await this.write(tasks);
-      if (removed) this.changes?.publish({ scope: 'task', taskId, agentId: removed.agentId });
-      return true;
+      this.changes?.publish({ scope: 'task', taskId, agentId: task.agentId });
+      return task;
+    });
+  }
+
+  async pendingDeletions(): Promise<string[]> {
+    return (await this.readStored()).filter(task => task.deleting).map(task => task.id);
+  }
+
+  async finishDeletion(taskId: string): Promise<void> {
+    await serializeFile(this.file, async () => {
+      const tasks = await this.readStored();
+      const pending = tasks.find(item => item.id === taskId && item.deleting);
+      if (!pending) return;
+      await this.write(tasks.filter(task => task !== pending));
+      this.changes?.publish({ scope: 'task', taskId, agentId: pending.agentId });
     });
   }
 
   /** Read, change and persist under the same file lock; never resurrect a removed task. */
   async mutate(taskId: string, change: (current: TideTask) => TideTask): Promise<TideTask | undefined> {
     return serializeFile(this.file, async () => {
-      const current = await this.read();
-      const index = current.tasks.findIndex(task => task.id === taskId);
-      if (index < 0) return undefined;
-      const before = current.tasks[index];
+      const tasks = await this.readStored();
+      const index = tasks.findIndex(task => task.id === taskId);
+      const before = tasks[index];
+      if (!before || before.deleting) return undefined;
       const changed = parseTideTask(change(structuredClone(before)));
       if (changed.id !== taskId) throw frameworkError({
         code: 'TIDE_TASK_ID_CHANGED', kind: 'validation', message: '潮汐任务更新不能更改任务 ID',
         source: 'tide.repository', retryable: false,
       });
       if (JSON.stringify(before) !== JSON.stringify(changed)) {
-        current.tasks[index] = changed;
-        await this.write(current.tasks);
+        tasks[index] = changed;
+        await this.write(tasks);
         this.changes?.publish({ scope: 'task', taskId, agentId: changed.agentId });
       }
       return structuredClone(changed);
@@ -105,18 +132,18 @@ export class FileTideTaskRepository implements TideTaskRepository {
       source: 'tide.repository', retryable: false,
     });
     return serializeFile(this.file, async () => {
-      const current = await this.read();
-      const task = current.tasks.find(item => item.id === taskId);
-      if (!task?.enabled || task.repeatCount === 0 || task.schedule !== expected.schedule
+      const tasks = await this.readStored();
+      const task = tasks.find(item => item.id === taskId);
+      if (!task?.enabled || task.deleting || task.repeatCount === 0 || task.schedule !== expected.schedule
         || task.nextRun !== expected.nextRun) return false;
       task.nextRun = nextRun;
-      await this.write(current.tasks);
+      await this.write(tasks);
       this.changes?.publish({ scope: 'task', taskId, agentId: task.agentId });
       return true;
     });
   }
 
-  private async write(tasks: TideTask[]): Promise<void> {
+  private async write(tasks: StoredTideTask[]): Promise<void> {
     await fs.mkdir(path.dirname(this.file), { recursive: true });
     await atomicWriteFile(this.file, JSON.stringify(tasks, null, 2));
   }

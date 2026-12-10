@@ -21,6 +21,18 @@ export interface TideRunRecord {
   error?: string;
   usage?: TideUsageProgress;
   notices?: string[];
+  /** Inputs for reconciling the task after the terminal outcome has been recorded. */
+  settlement?: TideRunSettlement;
+}
+
+export interface TideRunSettlement {
+  at: string;
+  manual?: boolean;
+  countRepeat?: boolean;
+  countFailure?: boolean;
+  roundSeq?: number;
+  archiveBatch?: number;
+  nextPrompt?: string;
 }
 
 export function parseTideRunRecord(value: unknown): TideRunRecord {
@@ -63,7 +75,25 @@ export function parseTideRunRecord(value: unknown): TideRunRecord {
     }
     record.notices = value.notices;
   }
+  if (value.settlement !== undefined) record.settlement = parseSettlement(value.settlement);
   return record;
+}
+
+function parseSettlement(value: unknown): TideRunSettlement {
+  if (!isRecord(value)) throw new Error('invalid settlement');
+  const at = stringField(value, 'at');
+  if (!Number.isFinite(Date.parse(at))) throw new Error('invalid settlement time');
+  const settlement: TideRunSettlement = { at };
+  for (const key of ['manual', 'countRepeat', 'countFailure'] as const) {
+    if (value[key] === undefined) continue;
+    if (typeof value[key] !== 'boolean') throw new Error(`invalid settlement ${key}`);
+    settlement[key] = value[key];
+  }
+  for (const key of ['roundSeq', 'archiveBatch'] as const) {
+    if (value[key] !== undefined) settlement[key] = nonNegativeInteger(value[key], key);
+  }
+  if (value.nextPrompt !== undefined) settlement.nextPrompt = stringField(value, 'nextPrompt');
+  return settlement;
 }
 
 function isToolCall(value: unknown): value is TideRunRecord['toolCalls'][number] {

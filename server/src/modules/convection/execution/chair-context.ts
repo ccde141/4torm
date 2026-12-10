@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import type { ConvectionSessionData, ConvectionMessage } from '../infrastructure/session-store.js';
-import { convectionRecordText } from './compaction-context.js';
+import { publicConvectionSpeech } from './compaction-context.js';
 
 /** Public observations are history, never an unbounded protected system instruction. */
 export function buildConvectionChairContext(
@@ -12,10 +12,12 @@ export function buildConvectionChairContext(
     message.timestamp === anchor.timestamp && recordHash(message) === anchor.hash) : -1;
   const active = session.chairActiveContext && (!anchor || seen >= 0);
   return [system, ...(active ? session.chairActiveContext! : []),
-    ...session.publicMessages.slice(active ? seen + 1 : 0).map(message => ({
-      role: 'user' as const, content: `[公共会议：${message.speaker}] ${convectionRecordText(message)}`,
-      origin: message.speaker === '人类' ? 'human' as const : 'framework' as const,
-    })),
+    ...session.publicMessages.slice(active ? seen + 1 : 0).flatMap(message => {
+      const speech = publicConvectionSpeech(message);
+      return speech === undefined ? [] : [{ role: 'user' as const,
+        content: `[公共会议：${message.speaker}] ${speech}`,
+        origin: message.speaker === '人类' ? 'human' as const : 'framework' as const }];
+    }),
     ...session.chairMessages.slice(active ? session.chairContextRawCount ?? 0 : 0)
       .map(({ runId: _runId, ...message }) => ({ ...message }))];
 }
@@ -55,6 +57,5 @@ export function convectionChairBoundaries(messages: readonly ContextMessage[]): 
 }
 
 function recordHash(message: ConvectionMessage): string {
-  return createHash('sha256').update(`${message.speaker}\n${message.content}`
-    + (typeof message.modelContent === 'string' ? `\n${message.modelContent}` : '')).digest('hex');
+  return createHash('sha256').update(`public-speech-v1\n${message.speaker}\n${publicConvectionSpeech(message) ?? ''}`).digest('hex');
 }

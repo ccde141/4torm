@@ -16,7 +16,9 @@ export function tradewindHistoryManifests(): ModuleMethodManifest[] {
       offset: { type: 'integer', minimum: 0 }, maxChars: { type: 'integer', minimum: 1, maximum: 16_384 } }),
     method('readWorkflowRunEvents', ['workflowId', 'executionId'], { ...identityProperties,
       cursor: { type: 'string', maxLength: 1024 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
-      eventType: { type: 'string', minLength: 1, maxLength: 160 }, since: { type: 'string' }, until: { type: 'string' } }),
+      eventType: { type: 'string', minLength: 1, maxLength: 160 }, nodeId: identityProperties.workflowId,
+      view: { type: 'string', enum: ['timeline', 'handoffs'], description: '可选。分别按运行关键事件或信封交接筛选。' },
+      since: { type: 'string' }, until: { type: 'string' } }),
     method('readWorkflowRunEvent', ['workflowId', 'executionId', 'eventOffset'], { ...identityProperties,
       eventOffset: { type: 'integer', minimum: 0 }, offset: { type: 'integer', minimum: 0 },
       maxChars: { type: 'integer', minimum: 1, maximum: 16_384 } }),
@@ -43,14 +45,16 @@ export function tradewindHistoryHandlers(port: TradewindHistoryPort): Record<str
     } },
     readWorkflowRunEvents: { parse: parseEvents, invoke: (context, input) => {
       const value = input as RunEventsInput;
-      return port.events(context.audience === 'agent' ? { ...value, limit: Math.min(value.limit, 10) } : value);
+      return port.events(context.audience === 'agent'
+        ? { ...value, limit: Math.min(value.limit, 10), includeOperatorDetails: false } : value);
     } },
     readWorkflowRunEvent: { parse: parseEvent, invoke: (_context, input) => port.event(input as RunEventInput) },
     readWorkflowRunArchive: { parse: parseArchive, invoke: (context, input) => {
       const value = input as RunArchiveInput;
       if (context.audience === 'agent' && value.offset > 0 && !value.revision) throw invalid();
-      return port.archive(context.audience === 'agent' ? { ...value,
-        maxChars: Math.min(value.maxChars, context.budget.textChars ?? 8_000) } : value);
+      const restricted = context.audience === 'agent';
+      return port.archive({ ...value, includeChairMessages: !restricted,
+        maxChars: restricted ? Math.min(value.maxChars, context.budget.textChars ?? 8_000) : value.maxChars });
     } },
   };
 }
@@ -66,15 +70,19 @@ function parseRun(value: unknown): RunIdentity & TextPageInput {
 }
 
 function parseEvents(value: unknown): RunEventsInput {
-  const item = exact(value, ['workflowId', 'executionId', 'cursor', 'limit', 'eventType', 'since', 'until']);
+  const item = exact(value, ['workflowId', 'executionId', 'cursor', 'limit', 'eventType', 'view', 'nodeId', 'since', 'until']);
   const since = time(item.since);
   const until = time(item.until);
+  const view = item.view;
   if (since && until && Date.parse(since) > Date.parse(until)) throw invalid();
+  if (view !== undefined && view !== 'timeline' && view !== 'handoffs') throw invalid();
   if (item.eventType !== undefined && (typeof item.eventType !== 'string'
     || !item.eventType.trim() || item.eventType.length > 160)) throw invalid();
   return { workflowId: id(item.workflowId), executionId: id(item.executionId),
     limit: integer(item.limit, 30, 100), ...cursor(item.cursor),
     ...(since ? { since } : {}), ...(until ? { until } : {}),
+    ...(view ? { view } : {}),
+    ...(item.nodeId === undefined ? {} : { nodeId: id(item.nodeId) }),
     ...(item.eventType ? { eventType: String(item.eventType) } : {}) };
 }
 
@@ -135,7 +143,7 @@ function method(id: string, required: string[], properties: Record<string, unkno
     readWorkflowRun: { name: 'read_workflow_run',
       description: '分段读取某次运行的图快照、状态与归档清单，正文在 text 中；续读携带 revision 与 nextOffset，版本变化时从 0 重新读取。按 archives 的 kind/nodeId/round 读取对应归档。' },
     readWorkflowRunEvents: { name: 'read_workflow_run_events',
-      description: '按执行身份分页查询运行事件与信封交接摘要，可按事件类型和时间过滤；保留 nextCursor 翻页。' },
+      description: '按执行身份分页查询运行事件与信封交接摘要，可按节点、事件类型和时间过滤；保留 nextCursor 翻页。' },
     readWorkflowRunArchive: { name: 'read_workflow_run_archive',
       description: '分段读取某次运行的出口结果、节点公开会话或会议归档；续读携带 revision 与 nextOffset，内容变化时从 0 重新读取。不读取系统提示词和内部思考。' },
   };

@@ -18,6 +18,12 @@ test('new ask carries the waiting run ID directly', () => {
   assert.deepEqual(findLatestAnswerableAsk([question]), { id: 'ask-a', runId: 'run-a' });
 });
 
+test('an unanswered inherited question cannot intercept a new branch input', () => {
+  const history = { ...ask('copied', false, 'copied-run'), branchHistory: true };
+  assert.equal(findLatestAnswerableAsk([history]), undefined);
+  assert.deepEqual(findLatestAnswerableAsk([history, ask('fresh', false, 'new-run')]), { id: 'fresh', runId: 'new-run' });
+});
+
 test('legacy ask uses the preceding assistant run ID', () => {
   assert.deepEqual(findLatestAnswerableAsk([
     assistant('run-a', 'run-a'), ask('ask-a'),

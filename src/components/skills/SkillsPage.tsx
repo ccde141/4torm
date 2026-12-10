@@ -1,3 +1,4 @@
+import { CapabilityPage } from '../capabilities/CapabilityPage';
 import SkillCategoryPicker from './SkillCategoryPicker';
 import { skillCategory } from './skill-category';
 import { useState, useEffect, useRef } from 'react';
@@ -98,10 +99,10 @@ export default function SkillsPage({ active }: { active: boolean }) {
   };
 
   return (
-    <div className="capability-page skills-page">
+    <CapabilityPage className="skills-page">
       <div className="capability-header skills-header">
         <div className="capability-heading">
-          <h2 className="capability-title">{t('skills.page.title')}</h2>
+          <h2 data-workspace-caption className="capability-title">{t('skills.page.title')}</h2>
           <p className="capability-subtitle">{t('skills.page.subtitle')}</p>
         </div>
         <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
@@ -117,7 +118,7 @@ export default function SkillsPage({ active }: { active: boolean }) {
       {(error || loadError) && <div className="capability-alert skills-error" role="alert">{error || loadError?.message}</div>}
 
       {showCreate && (
-        <div className="capability-panel capability-panel--active skill-create-section">
+        <div className="capability-panel capability-panel--active glass-panel-backing skill-create-section">
           <h3>{t('skills.create.title')}</h3>
           <div className="capability-form skill-create-form">
             <div className="skill-create-row">
@@ -158,10 +159,10 @@ export default function SkillsPage({ active }: { active: boolean }) {
         )}
         {groups.map(group => {
           const items = matches.filter(skill => skillCategory(skill.category) === group);
-          return items.length > 0 && <details key={group} className="capability-panel skills-group" open>
+          return items.length > 0 && <details key={group} className="capability-panel skills-group glass-panel-backing" open>
             <summary className="skills-group__summary"><span aria-hidden="true">›</span><strong>{group || t('skills.category.unclassified')}</strong><span className="capability-badge">{items.length}</span></summary>
             <div className="capability-list skills-group__items">{items.map(skill => (
-          <div key={skill.id} className="capability-panel capability-record skill-card">
+          <div key={skill.id} className="capability-panel capability-record glass-panel-backing skill-card">
             <div className="skill-card__header">
               <h4 className="skill-card__name">{skill.name}</h4>
               <span className="skill-card__id">{skill.id}</span>
@@ -188,29 +189,31 @@ export default function SkillsPage({ active }: { active: boolean }) {
 
       {preview && (
         <div className="skill-preview-overlay" role="dialog" aria-modal="true" aria-label={preview.meta.name} onClick={() => setPreview(null)}>
-          <div className="capability-panel skill-preview-modal" onClick={e => e.stopPropagation()}>
+          <div className="capability-panel skill-preview-modal glass-panel-backing" onClick={e => e.stopPropagation()}>
             <h3>{preview.meta.name}</h3>
             <div className="skill-preview-meta">
               <span>ID: {preview.meta.id}</span>
               <span>v{preview.meta.version}</span>
               <span>{skillCategory(preview.meta.category) || t('skills.category.unclassified')}</span>
             </div>
-            <div className="skill-preview-content">{preview.content}</div>
-            {preview.tools && preview.tools.length > 0 && (
-              <div style={{ marginTop: 'var(--space-4)' }}>
-                <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', marginBottom: 'var(--space-2)' }}>{t('skills.preview.tools', { count: preview.tools.length })}</div>
-                {preview.tools.map((t, i) => (
-                  <div key={i} style={{ padding: 'var(--space-2)', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', marginBottom: 'var(--space-1)' }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--color-accent)', fontWeight: 'var(--font-semibold)' }}>{t.name}</span>
-                    <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'var(--space-2)' }}>{t.description}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="skill-preview-body" tabIndex={0}>
+              <div className="skill-preview-content">{preview.content}</div>
+              {preview.tools && preview.tools.length > 0 && (
+                <div style={{ marginTop: 'var(--space-4)' }}>
+                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', marginBottom: 'var(--space-2)' }}>{t('skills.preview.tools', { count: preview.tools.length })}</div>
+                  {preview.tools.map((t, i) => (
+                    <div key={i} style={{ padding: 'var(--space-2)', background: 'var(--color-bg)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', marginBottom: 'var(--space-1)' }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--color-accent)', fontWeight: 'var(--font-semibold)' }}>{t.name}</span>
+                      <span style={{ color: 'var(--color-text-tertiary)', marginLeft: 'var(--space-2)' }}>{t.description}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
             <button className="capability-button capability-button--primary skill-preview-close" onClick={() => setPreview(null)}>{t('skills.preview.close')}</button>
           </div>
         </div>
       )}
-    </div>
+    </CapabilityPage>
   );
 }

@@ -108,6 +108,47 @@ test('Agent 与人类通过同一个已保存工作流启动命令', async () =>
   assert.equal((result.meta?.workflowExecution as { executionId: string }).executionId, 'exec-2');
 });
 
+test('interrupted workflow recovery exposes only facts and continues with an exact revision and management permission', async () => {
+  const input = { workflowId: 'wf-1', executionId: 'exec-original' };
+  const checkpoint = { state: 'queued' as const, canResume: true, revision: 7, nodeId: 'review' };
+  const privateCheckpoint = { ...checkpoint, content: 'private envelope' };
+  const calls: unknown[] = [];
+  const router = new CollaborationRouter([createTradewindModule({
+    commands: commands(),
+    source: { snapshots: async () => calls.length ? [{ operationId: input.workflowId, runId: input.executionId,
+      title: 'Review', status: 'running' }] : [] },
+    recovery: {
+      read: async identity => { assert.deepEqual(identity, input); return privateCheckpoint; },
+      resume: async request => {
+        calls.push(request);
+        return { ...input, workflowName: 'Review', status: 'running', runDir: 'fixture-private-run-dir' };
+      },
+    },
+  })]);
+  const continueCall = { feature: 'tradewind', method: 'continueWorkflowRun',
+    input: { ...input, expectedCheckpointRevision: 7 } };
+  assert.deepEqual(await router.invoke({ feature: 'tradewind', method: 'readWorkflowRunRecovery', input }, context), checkpoint);
+  const readCall = { feature: 'tradewind', method: 'readWorkflowRunRecovery', input };
+  const agent: CollaborationContext = { ...context, audience: 'agent',
+    actor: { type: 'agent', id: 'agent-a', actingAs: 'human' } };
+  assert.equal(router.resolveAgentTool('read_workflow_run_recovery').method, readCall.method);
+  assert.equal(router.resolveAgentTool('continue_workflow_run').method, continueCall.method);
+  assert.deepEqual(await router.invoke(readCall, agent), checkpoint);
+  await assert.rejects(router.invoke(continueCall, context), /没有执行此操作的权限/);
+  await assert.rejects(router.invoke(continueCall, { ...agent, permissions: new Set(['observe', 'intervene']) }),
+    /没有执行此操作的权限/);
+  const operator: CollaborationContext = { ...agent, permissions: new Set(['observe', 'administer']) };
+  await assert.rejects(router.invoke({ ...continueCall, input }, operator), /检查点版本/);
+  await assert.rejects(router.invoke({ ...continueCall, input: { ...continueCall.input,
+    executionId: '../another' } }, operator), /检查点版本/);
+  await assert.rejects(router.invoke({ ...continueCall, input: { ...continueCall.input,
+    expectedCheckpointRevision: 7.5 } }, operator), /检查点版本/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await router.invoke(continueCall, operator), { ...input, operationId: input.workflowId,
+    runId: input.executionId, workflowName: 'Review', status: 'accepted' });
+  assert.deepEqual(calls, [continueCall.input]);
+});
+
 test('Agent 从模块端口按执行身份读取节点并复用人类发话命令', async () => {
   const calls: string[] = [];
   const router = new CollaborationRouter([createTradewindModule({
@@ -216,7 +257,7 @@ test('工作流级干预要求当前执行身份', async () => {
       },
     }),
   })]);
-  const ctx = { ...context, permissions: new Set(['intervene'] as const) };
+  const ctx = { ...context, permissions: new Set(['intervene', 'administer'] as const) };
   await router.invoke({ feature: 'tradewind', method: 'stopWorkflow',
     input: { executionId: 'exec-1' } }, ctx);
   await router.invoke({ feature: 'tradewind', method: 'submitHumanGate',
@@ -252,7 +293,7 @@ function designs(calls: string[]): TradewindDesignPort {
   return {
     listAgentSummaries: async () => [],
     listAgents: async () => { calls.push('agents'); return '[]'; },
-    createWorkflow: async () => { calls.push('create'); return 'created'; },
+    createWorkflow: async () => { calls.push('create'); return { message: 'created', workflowId: 'wf-1', revision: '1' }; },
     listWorkflows: async () => { calls.push('list'); return '[]'; },
     readWorkflow: async workflowId => ({ schemaVersion: 1, workflowId, name: '发布',
       updatedAt: '2026-10-21T00:00:00Z', revision: 'a'.repeat(64), graph: { nodes: [], edges: [] } }),

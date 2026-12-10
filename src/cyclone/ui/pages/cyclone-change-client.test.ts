@@ -18,8 +18,9 @@ test('all room and workshop consumers share one change stream and reconcile on c
     assert.equal(sources.length, 1);
     sources[0].onopen?.(new Event('open'));
     sources[0].onmessage?.({ data: JSON.stringify({ type: 'change', workshopId: 'w', scope: 'room', id: 'r', revision: 1 }) } as MessageEvent);
-    assert.deepEqual(first, ['sync', 'change']);
-    assert.deepEqual(second, ['sync', 'change']);
+    sources[0].onmessage?.({ data: JSON.stringify({ type: 'change', workshopId: 'w', scope: 'taskboard', id: 'seat', revision: 2 }) } as MessageEvent);
+    assert.deepEqual(first, ['sync', 'change', 'change']);
+    assert.deepEqual(second, ['sync', 'change', 'change']);
     offFirst();
     assert.equal(sources[0].closed, false);
     offSecond();

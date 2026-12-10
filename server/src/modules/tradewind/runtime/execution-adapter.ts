@@ -14,6 +14,7 @@ import type { TradewindWorkflowStore } from '../application/workflow-store.js';
 import { createTradewindWorkflowStore } from './workflow-store.js';
 import type { TradewindExecutionSnapshot, TradewindRuntimeSource } from '../domain/execution-snapshot.js';
 import { readArchiveFailureFact } from './archive-failure-fact.js';
+import { readTradewindRecoveryFact } from './recovery-adapter.js';
 
 export function createTradewindRuntimeSource(
   dataDir: string,
@@ -43,15 +44,29 @@ async function inspectExecution(
     const failure = await readArchiveFailureFact(runDir, value.status);
     const status = failure ? 'failed' : archivedStatus(value.status);
     if (!status) return null;
+    const identityForRecovery = { workflowId: identity.operationId, executionId: identity.runId };
+    const recovery = status === 'crashed' ? await readTradewindRecoveryFact(dataDir, identityForRecovery) : undefined;
+    if (recovery) {
+      const continued = (await readSnapshots(store, dataDir)).find(item =>
+        item.operationId === identity.operationId && item.runId === identity.runId);
+      if (continued) return withResultSummary(continued, runDir);
+    }
+    const pendingRecovery = recovery?.state === 'queued' && (recovery.canResume || recovery.blockReason === 'workflow-busy');
+    const recoveryError = recovery?.state === 'started'
+      ? { code: 'TRADEWIND_RECOVERY_STARTED', message: '节点已开始处理，请核对本次运行产生的结果' }
+      : recovery?.state === 'queued' && recovery.blockReason === 'independent-node-round'
+        ? { code: 'TRADEWIND_RECOVERY_INDEPENDENT_NODE_ROUND', message: '有独立节点对话或联络记录，核对后处理' }
+        : undefined;
     return withResultSummary({
       operationId: identity.operationId, runId: identity.runId,
-      title: await readTitle(store, identity.operationId), status,
+      title: await readTitle(store, identity.operationId), status: pendingRecovery ? 'waiting' : status,
       updatedAt: failure?.endTime ?? timestamp(value.endTime) ?? timestamp(value.startTime),
-      ...(status === 'failed' || status === 'crashed' ? {
-        errorCode: failure?.errorCode ?? storedFailure(value)?.errorCode ?? (status === 'crashed'
-          ? 'TRADEWIND_PROCESS_RESTARTED' : 'TRADEWIND_EXECUTION_FAILED'),
-        errorMessage: failure?.errorMessage ?? storedFailure(value)?.errorMessage ?? (status === 'crashed'
-          ? '信风执行随进程结束，无法继续' : '信风工作流执行失败'),
+      ...(pendingRecovery ? { phase: 'checkpoint-recovery', waitingReason: '已保存待处理信封，等待人类继续原运行' } : {}),
+      ...(!pendingRecovery && (status === 'failed' || status === 'crashed') ? {
+        errorCode: failure?.errorCode ?? storedFailure(value)?.errorCode ?? recoveryError?.code
+          ?? (status === 'crashed' ? 'TRADEWIND_PROCESS_RESTARTED' : 'TRADEWIND_EXECUTION_FAILED'),
+        errorMessage: failure?.errorMessage ?? storedFailure(value)?.errorMessage ?? recoveryError?.message
+          ?? (status === 'crashed' ? '信风执行随进程结束，无法继续' : '信风工作流执行失败'),
       } : {}),
     }, runDir);
   } catch (error) {
@@ -162,19 +177,20 @@ async function slotSnapshots(store: TradewindWorkflowStore, slot: TradewindExecu
         errorMessage: failure?.message ?? '信风工作流执行失败' } : {}),
   };
   if (!running) return [parent];
-  return [parent, ...nodeSnapshots(workflowId, executionId, gates)];
+  return [parent, ...nodeSnapshots(workflowId, executionId, gates, nodeId => orchestrator.getNodeLabel(nodeId))];
 }
 
 function nodeSnapshots(
   workflowId: string,
   executionId: string,
   gates: Array<[string, { envelopeContent: string; arrivedAt: number; executionId: string }]>,
+  label: (nodeId: string) => string | undefined,
 ): TradewindExecutionSnapshot[] {
   const nodes = [...activeNodeRunners.entries()]
     .filter(([, runner]) => runner.getIdentity().executionId === executionId)
     .map(([nodeId, runner]) => {
       const state = runner.getRuntimeState();
-      return child(workflowId, nodeId, state.paused ? 'waiting' : state.busy ? 'running' : 'idle',
+      return child(workflowId, nodeId, label(nodeId), state.paused ? 'waiting' : state.busy ? 'running' : 'idle',
         state.paused ? 'agent-paused' : state.roundSource ? `agent-${state.roundSource}` : 'agent',
         state.runId, state.paused ? '等待恢复信封轮次' : undefined,
         runner.getAgentId());
@@ -182,14 +198,14 @@ function nodeSnapshots(
   const meetings = [...activeMeetings.entries()]
     .filter(([, meeting]) => meeting.executionId === executionId)
     .map(([nodeId, meeting]) => child(
-      workflowId, nodeId,
+      workflowId, nodeId, label(nodeId),
       meeting.session.busy ? 'running' : 'waiting',
       `meeting-${meeting.session.phase}`,
       meeting.roundIdentity?.runId,
       meeting.session.busy ? undefined : '等待人类继续会议',
     ));
   const humanGates = gates.map(([nodeId, gate]) => ({
-    ...child(workflowId, nodeId, 'waiting', 'human-gate', undefined, '等待人类提交'),
+    ...child(workflowId, nodeId, label(nodeId), 'waiting', 'human-gate', undefined, '等待人类提交'),
     updatedAt: new Date(gate.arrivedAt).toISOString(),
   }));
   return [...nodes, ...meetings, ...humanGates]
@@ -199,6 +215,7 @@ function nodeSnapshots(
 function child(
   workflowId: string,
   nodeId: string,
+  title: string | undefined,
   status: TradewindExecutionSnapshot['status'],
   phase: string,
   runId?: string,
@@ -207,7 +224,7 @@ function child(
 ): TradewindExecutionSnapshot {
   return {
     operationId: `node:${workflowId}:${nodeId}`, parentOperationId: workflowId,
-    title: nodeId, status, phase, ...(runId ? { runId } : {}),
+    title: title ?? nodeId, status, phase, ...(runId ? { runId } : {}),
     ...(waitingReason ? { waitingReason } : {}),
     ...(agentId ? { agentId } : {}),
   };

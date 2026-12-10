@@ -1,5 +1,5 @@
 import { withAgentActivity } from '../../../engine/shared/agent-activity.js';
-import { callLLM, type TokenUsage } from '../../../engine/shared/llm-bridge.js';
+import { callLLM, type LLMResult } from '../../../engine/shared/llm-bridge.js';
 import { FrameworkError } from '../../../engine/shared/framework-error.js';
 import type { ContextMessage } from '../../../engine/shared/types.js';
 import { saveSession, type ConvectionSessionData } from '../infrastructure/session-store.js';
@@ -13,8 +13,10 @@ import { buildConvectionChairMessages } from './request-context.js';
 import { estimateCompactionTokens } from '../../../engine/shared/compaction/index.js';
 import { withConvectionModelUsage } from './model-usage.js';
 import { callPreparedModel } from '../../../engine/shared/react/model-call.js';
+import { createAssistantContextMessage } from '../../../engine/shared/provider-messages.js';
 
 const HEARTBEAT_INTERVAL_MS = 5_000;
+type ChairReply = Pick<LLMResult, 'content' | 'reasoningContent' | 'reasoningEnvelope' | 'modelHistoryState' | 'usage'>;
 
 export async function handleChair(
   dataDir: string,
@@ -35,7 +37,7 @@ export async function handleChair(
   emit?.({ type: 'usage', usage: null });
   const agent = await loadRequiredAgent(dataDir, session.chairAgentId);
   emit?.({ type: 'agent-start', agentId: agent.id, label: agent.name });
-  const messages = buildConvectionChairMessages(session, agent.name);
+  const messages = buildConvectionChairMessages(session, agent);
   const response = await withConvectionModelUsage(dataDir, session, 'chair', emit, observed => requestChairReply({
     dataDir, agentId: agent.id, label: agent.name, model: agent.model,
     messages,
@@ -50,7 +52,7 @@ export async function handleChair(
 /** 模型已返回时先保存真实用量，再校验正文并报告终态。 */
 export async function applyChairReply(
   session: ConvectionSessionData,
-  response: { content: string; usage?: TokenUsage },
+  response: ChairReply,
   save: () => Promise<void>,
   emit?: ConvectionEventSink,
   runId?: string,
@@ -58,10 +60,12 @@ export async function applyChairReply(
 ): Promise<void> {
   recordChairUsage(session, response.usage);
   if (messages) session.chairRequestEstimate = estimateCompactionTokens(messages);
-  if (response.content) session.chairMessages.push({ role: 'assistant', content: response.content,
-    ...(runId ? { runId } : {}) });
-  if (response.content && messages) finishConvectionChairContext(session, messages,
-    { role: 'assistant', content: response.content });
+  if (response.content) {
+    const answer = createAssistantContextMessage(response.content, undefined, response.reasoningContent,
+      response.reasoningEnvelope, response.modelHistoryState);
+    session.chairMessages.push({ ...answer, ...(runId ? { runId } : {}) });
+    if (messages) finishConvectionChairContext(session, messages, answer);
+  }
   await save();
   emit?.({ type: 'usage', usage: session.chairTokenUsage ?? null });
   if (!response.content) throw chairError('MODEL_EMPTY_RESPONSE', 'protocol', '模型返回空响应');
@@ -81,7 +85,7 @@ interface ChairRequest {
 
 async function requestChairReply(
   request: ChairRequest,
-): Promise<{ content: string; usage?: TokenUsage } | null> {
+): Promise<ChairReply | null> {
   let tokenReceived = false;
   const startedAt = Date.now();
   const heartbeat = startChairHeartbeat(request, startedAt, () => tokenReceived);
@@ -95,8 +99,7 @@ async function requestChairReply(
         onReasoning: chunk => { tokenReceived = true; request.emit?.({ type: 'chair-reasoning', chunk }); },
         onEvent: event => { if (event.type === 'model-request') request.emit?.(event); },
       }));
-    const content = response.content.trim();
-    return { content, usage: response.usage };
+    return { ...response, content: response.content.trim() };
   } catch (error) {
     if (request.signal?.aborted) return null;
     throw normalizeChairError(error);

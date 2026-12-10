@@ -57,6 +57,23 @@ test('助理 /reset 清除实际上下文，公共会议 /reset 不再残留助�
     [{ role: 'system', content: '静态身份' }]);
 });
 
+test('助理仅观察已公开的发言与摘要，保留自己的私聊', async t => {
+  const { session } = await fixture(t);
+  session.chairActiveContext = undefined;
+  session.publicMessages = [
+    { speaker: '成员', content: '公开结论', modelContent: '模型准备',
+      toolCalls: [{ tool: '内部查询', args: {}, result: '工具返回' }], timestamp: 1 },
+    { speaker: '成员', content: '中断草稿', execution: { status: 'failed' }, timestamp: 2 },
+    { speaker: '系统', content: '[对话历史摘要] 旧私有摘要', timestamp: 3 },
+    { speaker: '系统', content: '混合摘要', compactionId: 'compact', publicContent: '公开摘要', timestamp: 4 },
+  ];
+  const context = JSON.stringify(buildConvectionChairContext(session, { role: 'system', content: '身份' }));
+  assert.match(context, /公开结论/);
+  assert.match(context, /公开摘要/);
+  assert.match(context, /私人疑问/);
+  assert.doesNotMatch(context, /模型准备|内部查询|工具返回|中断草稿|旧私有摘要|混合摘要/);
+});
+
 test('助理 /compact 压缩较早观察并保留四轮完整私聊，原文归档且公共会议不改写', async t => {
   let now = 1_800_000_000_000;
   t.mock.method(Date, 'now', () => now);
@@ -95,7 +112,7 @@ test('助理 /compact 压缩较早观察并保留四轮完整私聊，原文归�
   assert.equal(saved.chairCompactionProgress?.startedAt, now - 12_000);
   assert.equal(saved.chairCompactionProgress?.updatedAt, now);
   assert.deepEqual(progress.at(-1), saved.chairCompactionProgress);
-  await service.editMessage(session.id, 1, '更新后的公共资料');
+  await service.editMessage(session.id, saved.publicMessages[1].recordId!, '更新后的公共资料');
   const afterPublicChange = await service.require(session.id);
   assert.equal(afterPublicChange.chairActiveContext, undefined);
   const rebuilt = buildConvectionChairContext(afterPublicChange, { role: 'system', content: '静态身份' });

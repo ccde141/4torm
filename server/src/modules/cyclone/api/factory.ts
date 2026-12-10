@@ -4,7 +4,7 @@ import { tryAcquireRoomLock } from '../../../engine/cyclone/room-store.js';
 import { tryAcquireSeatLock } from '../../../engine/cyclone/seat-store.js';
 import { subscribeDispatchChanges } from '../../../engine/cyclone/dispatch-store.js';
 import { subscribeBulletinChanges } from '../../../engine/cyclone/bulletin.js';
-import { createCycloneRuntimeSource } from '../runtime/operation-adapter.js';
+import { createCycloneOperationLookup, createCycloneRuntimeSource } from '../runtime/operation-adapter.js';
 import { createCycloneCommands } from '../runtime/control-adapter.js';
 import { CycloneExecutionRegistry } from '../runtime/execution-registry.js';
 import type { CycloneExecutionPort } from '../domain/operation-snapshot.js';
@@ -56,6 +56,7 @@ import { createSupervisorToolAdapter } from '../runtime/supervisor-tool-adapter.
 import type { CollaborationRouter } from '../../../engine/collaboration/router.js';
 import { CycloneAgentSupervisorService } from '../application/agent-supervisor-service.js';
 import { withCycloneToolImages } from './tool-images.js';
+import { CycloneSeatTaskboardService } from '../application/seat-taskboard-service.js';
 
 export interface CycloneFeatureOptions {
   dataDir: string;
@@ -111,7 +112,7 @@ export function createCycloneFeature(options: CycloneFeatureOptions): CycloneFea
     supervisor: workshopId => tryAcquireSupervisorLock(options.dataDir, workshopId),
   });
   const summarizer = options.summarizer ?? new LlmCycloneContextSummarizer(options.dataDir);
-  const workshops = new CycloneWorkshopService(options.dataDir, changes);
+  const workshops = new CycloneWorkshopService(options.dataDir, changes, executions.withIdleWorkshop.bind(executions));
   const seats = new CycloneSeatService(options.dataDir, executions, summarizer, changes);
   const rooms = new CycloneRoomService(options.dataDir, executions, workshops, summarizer, changes);
   const chair = new CycloneChairService(
@@ -145,7 +146,7 @@ export function createCycloneFeature(options: CycloneFeatureOptions): CycloneFea
     options.dataDir, rooms, commands, executions, undefined, changes,
   );
   const collaborationRounds = new CycloneCollaborationRoundService(
-    roomRounds, rooms, undefined, roomActivity,
+    roomRounds, rooms, undefined, roomActivity, roomIntroductions,
   );
   const chairChats = createCycloneChairChatPort(
     options.dataDir, chair, commands, executions, undefined, changes,
@@ -193,34 +194,8 @@ export function createCycloneFeature(options: CycloneFeatureOptions): CycloneFea
       seatMemory,
       agentObservation,
       agentSupervisor,
-      operations: {
-        subscribe: (identity, listener) => runs.subscribe(
-          identity.operationId, identity.runId, listener,
-        ),
-        inspect: async identity => {
-          const record = await runs.get(identity.operationId, identity.runId);
-          if (record && record.status !== 'running') return {
-            operationId: record.operationId, runId: record.runId,
-            title: record.targetId, status: record.status, phase: record.phase,
-            updatedAt: record.updatedAt,
-            ...(record.error ? { errorMessage: record.error } : {}),
-          };
-          const item = executions.list().find(candidate =>
-            candidate.operationId === identity.operationId && candidate.runId === identity.runId);
-          if (item) return {
-            operationId: item.operationId, runId: item.runId,
-            title: item.targetId, status: 'running', phase: item.phase,
-            updatedAt: item.startedAt,
-          };
-          if (!record) return null;
-          return {
-            operationId: record.operationId, runId: record.runId,
-            title: record.targetId, status: record.status, phase: record.phase,
-            updatedAt: record.updatedAt,
-            ...(record.error ? { errorMessage: record.error } : {}),
-          };
-        },
-      },
+      seatTaskboard: new CycloneSeatTaskboardService(options.dataDir, seats, changes),
+      operations: createCycloneOperationLookup(options.dataDir, executions, runs),
       records: {
         list: async () => (await runs.history()).map(record => ({
           operationId: record.operationId, runId: record.runId,
@@ -236,8 +211,12 @@ export function createCycloneFeature(options: CycloneFeatureOptions): CycloneFea
       },
     }), options.dataDir, { workshops, seats, rooms, chair, supervisor }),
     shutdown: async () => {
-      await supervisor.shutdown();
-      await shutdownCyclonePreparations(commands);
+      executions.abortAll();
+      const outcomes = await Promise.allSettled([
+        shutdownCyclonePreparations(commands), supervisor.shutdown(),
+      ]);
+      const failures = outcomes.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (failures.length) throw new AggregateError(failures, '气旋执行关闭失败');
     },
     executions,
     workshops,

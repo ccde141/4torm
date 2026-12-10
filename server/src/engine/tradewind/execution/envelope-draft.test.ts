@@ -158,18 +158,10 @@ run('buildEnvelopeToolDefs：恰好四个工具、名字与 ENVELOPE_TOOL_NAMES 
   assert.deepEqual((add.parameters as any).required, ['text']);
 });
 
-run('isEnvelopeRound：仅 native envelope 轮为真', () => {
-  assert.equal(isEnvelopeRound('envelope', true), true);
-});
-
-run('isEnvelopeRound：human/contact 轮永远为假（即便 native）', () => {
-  assert.equal(isEnvelopeRound('human', true), false);
-  assert.equal(isEnvelopeRound('contact', true), false);
-});
-
-run('isEnvelopeRound：text 循环 envelope 轮也为假（零回归）', () => {
-  assert.equal(isEnvelopeRound('envelope', false), false);
-  assert.equal(isEnvelopeRound('envelope', undefined), false);
+run('信封轮只由本轮输入来源决定', () => {
+  assert.equal(isEnvelopeRound('envelope'), true);
+  assert.equal(isEnvelopeRound('human'), false);
+  assert.equal(isEnvelopeRound('contact'), false);
 });
 
 run('classifyRoundInterrupt：pause() 触发 + 承载信封 → pause（绝不投递）', () => {

@@ -13,6 +13,7 @@ const SILENT_SUCCESS_POSTS = new Set([
 
 /** 查询参数可能含本地路径或凭据；终端只显示请求路径。 */
 export function requestLogPath(url: string): string {
+  // eslint-disable-next-line no-control-regex -- Strip terminal control characters before logging.
   return url.split('?')[0]!.replace(/[\u0000-\u001f\u007f]/g, '');
 }
 

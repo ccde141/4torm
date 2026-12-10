@@ -32,12 +32,12 @@ export function buildVirtualToolDefs(params: BuildVirtualToolDefsParams): ToolDe
   if (allowDelegate) {
     defs.push({
       name: 'delegate',
-      description: `将子任务委托给独立 SubAgent 执行。SubAgent 在隔离上下文中完成任务后返回结果摘要。涉及阅读/探索/调查/对比、或需读取多个文件时优先使用。单个 SubAgent 执行循环上限为${SUB_AGENT_MAX_ROUNDS}轮，可独立完成相当复杂的任务，不必切得过碎。`,
+      description: `把适合大批量深入调查或需隔离大量原始输出的独立子任务委托给 SubAgent，返回结果摘要。少量文件直接读取。单个 SubAgent 最多执行 ${SUB_AGENT_MAX_ROUNDS} 轮。`,
       parameters: {
         type: 'object',
         properties: {
           task: { type: 'string', description: '任务描述（清晰、具体、可独立执行）' },
-          context: { type: 'string', description: '必要背景信息。SubAgent 看不到你的对话历史，涉及文件/目录时必须写明绝对路径' },
+          context: { type: 'string', description: '必要背景和文件位置。子 Agent 看不到你的对话历史，相对路径基于当前工作流共享工作区，绝对路径须符合文件权限。' },
           systemPrompt: { type: 'string', description: 'SubAgent 的角色定义' },
         },
         required: ['task', 'context', 'systemPrompt'],
@@ -65,10 +65,7 @@ export function buildVirtualToolDefs(params: BuildVirtualToolDefsParams): ToolDe
 }
 
 /**
- * 构建自动模式的四个信封工具定义（增/删/扫 + 完成任务）。
- *
- * 仅在自动模式注入；手动模式由人类触发信封传递。
- * execEnvelopeTool 处理条目操作；native 循环用 complete_task 结束本轮。
+ * 正式信封轮的四个工具定义，原生和文本协议使用相同的封口语义。
  */
 export function buildEnvelopeToolDefs(routes?: readonly HandoffRoute[]): ToolDef[] {
   return [
@@ -78,7 +75,7 @@ export function buildEnvelopeToolDefs(routes?: readonly HandoffRoute[]): ToolDef
       parameters: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: '一条交接要点，简洁完整、可独立理解' },
+          text: { type: 'string', description: '一条可独立理解的交接要点，包含结论、相关文件路径、数据依据与未决风险' },
         },
         required: ['text'],
       },

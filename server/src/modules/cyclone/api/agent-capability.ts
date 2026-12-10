@@ -6,9 +6,9 @@ export const CYCLONE_AGENT_CAPABILITY: FrameworkCapabilityDescriptor = {
   route: '需要固定工位、项目记忆、共享工作区、群聊或工作室主管来持续协作；按真实状态接续任务。',
   actionGuide: true,
   guidance: `### 气旋协作组
-需要持久的多 Agent 工位、共享工作区和群聊时，可以创建气旋协作组。工作队适合当前会话内的临时分工；信风适合固定节点流转；气旋适合持续协作结构。
+需要持久的多 Agent 工位、共享工作区和群聊时，可以创建气旋协作组。季风 Agent 团队适合当前会话内的临时分工；信风适合固定节点流转；气旋适合持续协作结构。
 
-创建前先确认要绑定的全局 Agent 已存在。创建成功只表示工作室、工位和群聊已经完整发布，不会自动启动成员执行。需要主管时，在 create_collaboration_group 中明确填写 supervisorAgentId，可选 supervisorRolePrompt；不填则不配置主管。主管与群聊会议助理 chairAgentId 是两种独立角色，可以绑定同一池化 Agent。明确要求执行时，保留运行句柄、等待真实终态并回读相应会话。
+只填名称可以创建空工作室。创建时绑定工位或主管，请先确认全局 Agent 已存在。可用 supervisorAgentId 和 supervisorRolePrompt 配置主管。主管与群聊会议助理 chairAgentId 是两种独立角色，可以绑定同一池化 Agent。创建仅发布配置，明确要求执行后再启动并查验运行终态。
 
 工位是本项目中的持续工作单元：绑定 Agent 提供模型、基础角色、工具、技能和通用记忆；工位保留自己的职责、私聊、项目记忆和事项记录。更换绑定 Agent 不会清空岗位积累。岗位经验和项目资料由工位写入本工位记忆，适合跨项目复用的经验才进入池中 Agent 的通用记忆；记忆不代替真实运行状态。
 
@@ -36,13 +36,11 @@ export const CYCLONE_AGENT_CAPABILITY: FrameworkCapabilityDescriptor = {
 
 主管收件列表是预览；contentTruncated 为 true 时，用同一 read_collaboration_supervisor 的 informationId、revision、offset 分段读取正文。沿用 nextCursor 或 nextOffset，不把预览当作完整回报；记录变化后重新读取。
 
-向主管转达已获授权的项目目标，用 start_collaboration_supervisor_chat；先通过 framework_guide 核对字段。框架记录你作为委托 Agent 的真实来源，不填写或伪造人类来源。绑定本身不启动执行，工位 supervisor_message 上报也不建立新目标。目标建立后主管才能按回执继续跟进；工位只向主管发信息，不向主管派活。主管忙碌或等待人类回答时，不插队、不代答、不自动重试。
+向主管转达已获授权的项目目标，用 start_collaboration_supervisor_chat；先通过 framework_guide 核对字段。框架记录真实来源。绑定和工位 supervisor_message 上报仅更新配置或送达信息。主管等待回答时，先读取原问题，再按明确的管理授权接续；其余情况将问题交还人类。
 
 主管会话用 read_collaboration_thread/message，target="supervisor"、targetId="supervisor"，workshopId 始终填写所属工作室。按运行句柄等待并回读回复、工位交付和回执；收件已送达不等于主管已处理，主管本轮结束也不等于所有派发都已交付。
 
-跨工作室的统筹入口对已有工位配置、继承能力和工位记忆只提供读取，不修改绑定 Agent、岗位配置或协作开关，也不跨工位写记忆。工作室主管通过自己的项目内工具管理所属工作室；不要借其他入口绕过外部统筹工具的边界。
-
-历史消息改写和删除、实体删除、上下文重置及主动压缩由人类在界面操作，未向你开放。需要这些操作时向人类说明目标和影响，请人类执行；不要借其他工具绕过此边界。`,
+已有工作室与工位可按设计授权修改绑定、职责和协作开关。精确停止、主动压缩及协作板更新按本次执行授权调用。压缩和重置先核对会话目标，群聊公聊与会议助理私聊分别指定范围。代答挂起问题、清空归档、退役、移除资源和公告回滚仅在已开放管理操作时执行。`,
   examples: [
     { scenario: '为长期协作建立固定工位和共享工作区',
       actions: ['create_collaboration_group', 'read_collaboration_structure', 'update_collaboration_structure', 'read_collaboration_structure'],

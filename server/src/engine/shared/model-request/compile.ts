@@ -1,4 +1,4 @@
-import type { ContextMessage } from '../types.js';
+import { INCOMPLETE_TOOL_RESULT, type ContextMessage } from '../types.js';
 import { normalizeSystemMessages } from '../system-messages.js';
 import { placeFrameworkReferences } from './reference-placement.js';
 import { projectChatToolImages } from './tool-image-projection.js';
@@ -24,7 +24,16 @@ export function compileModelMessages(
   messages: ContextMessage[],
   options: ModelRequestMessageOptions,
 ): Array<Record<string, unknown>> {
-  const providerSafeMessages = normalizeSystemMessages(placeFrameworkReferences(messages));
+  const providerSafeMessages = normalizeSystemMessages(placeFrameworkReferences(messages)).map(message => {
+    if (message.role === 'tool' && message.toolOk === undefined && message.content === INCOMPLETE_TOOL_RESULT) {
+      return { ...message, toolOk: false };
+    }
+    if (message.role === 'assistant' && !options.identity.modelHistoryState) {
+      const { reasoningContent, reasoningEnvelope, ...unowned } = message;
+      return unowned;
+    }
+    return message;
+  });
   if (options.toolTransport === 'text') {
     return mapProviderMessages(
       projectChatToolImages(encodeNativeToolHistoryForText(providerSafeMessages, options.forwardToolNames)),

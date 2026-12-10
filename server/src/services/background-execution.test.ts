@@ -124,4 +124,7 @@ test('服务退出会终止并等待全部后台执行收口', async () => {
   await coordinator.shutdown();
   assert.equal(coordinator.inspect(first.executionId, 'conversation', 'session-a')?.status, 'cancelled');
   assert.equal(coordinator.inspect(second.executionId, 'cyclone', 'workshop-a:seat-a')?.status, 'cancelled');
+  await assert.rejects(coordinator.start({
+    scope: 'conversation', ownerId: 'session-a', label: 'late', run: async () => assert.fail('must not start'),
+  }), /后台执行正在关闭/);
 });

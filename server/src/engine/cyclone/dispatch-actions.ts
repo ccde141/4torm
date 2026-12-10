@@ -1,4 +1,4 @@
-import { listWorkshopDispatches, loadDispatch, updateDispatch, type CycloneDispatch } from './dispatch-store.js';
+import { listWorkshopDispatches, loadDispatch, mutateDispatch, updateDispatch, type CycloneDispatch } from './dispatch-store.js';
 import { isDispatchVisibleInRoom } from './dispatch-visibility.js';
 import { loadRoom, saveRoom, tryAcquireRoomLock } from './room-store.js';
 
@@ -58,10 +58,14 @@ export async function markSeatDispatchesRead(
 export async function dismissDispatch(
   dataDir: string, workshopId: string, roomId: string, dispatchId: string,
 ): Promise<CycloneDispatch> {
-  const item = await requireRoomDispatch(dataDir, workshopId, roomId, dispatchId);
-  if (item.decisionState === 'dismissed') return item;
-  if (item.decisionState !== 'pending') throw new Error('该派发已经完成决策，不能忽略');
-  return saveDecision(dataDir, item, { decisionState: 'dismissed', readState: 'read' });
+  await requireRoomDispatch(dataDir, workshopId, roomId, dispatchId);
+  const updated = await mutateDispatch(dataDir, workshopId, dispatchId, item => {
+    if (item.decisionState === 'dismissed') return null;
+    if (item.decisionState !== 'pending') throw new Error('该派发已经完成决策，不能忽略');
+    return { ...item, decisionState: 'dismissed', readState: 'read' };
+  });
+  if (!updated) throw new Error('派发不存在');
+  return updated;
 }
 
 function assertIncludeable(item: CycloneDispatch): void {
@@ -77,26 +81,25 @@ export async function includeDispatchResult(
   const release = tryAcquireRoomLock(workshopId, roomId);
   if (!release) throw new Error('群聊正在运行，请在本轮结束后重试');
   try {
-    const item = await requireRoomDispatch(dataDir, workshopId, roomId, dispatchId, 'include');
-    if (item.decisionState === 'included') return item;
-    assertIncludeable(item);
-    const room = await loadRoom(dataDir, workshopId, roomId);
-    if (!room) throw new Error('群聊不存在');
-    const messageId = `dispatch-result-${item.id}`;
-    if (!room.publicMessages.some(message => message.id === messageId)) {
-      room.publicMessages.push({
-        id: messageId,
-        speaker: '系统',
-        content: `异步工位「${item.targetSeatTitle}」已完成任务「${item.task}」：\n\n${item.response || ''}`,
-        timestamp: Date.now(),
-        kind: 'dispatch-result',
-        dispatchId: item.id,
-      });
-      await saveRoom(dataDir, workshopId, room);
-    }
-    return saveDecision(dataDir, item, {
-      decisionState: 'included', readState: 'read', includedMessageId: messageId,
+    await requireRoomDispatch(dataDir, workshopId, roomId, dispatchId, 'include');
+    const updated = await mutateDispatch(dataDir, workshopId, dispatchId, async item => {
+      if (item.decisionState === 'included') return null;
+      assertIncludeable(item);
+      const room = await loadRoom(dataDir, workshopId, roomId);
+      if (!room) throw new Error('群聊不存在');
+      const messageId = `dispatch-result-${item.id}`;
+      if (!room.publicMessages.some(message => message.id === messageId)) {
+        room.publicMessages.push({
+          id: messageId, speaker: '系统',
+          content: `异步工位「${item.targetSeatTitle}」已完成任务「${item.task}」：\n\n${item.response || ''}`,
+          timestamp: Date.now(), kind: 'dispatch-result', dispatchId: item.id,
+        });
+        await saveRoom(dataDir, workshopId, room);
+      }
+      return { ...item, decisionState: 'included', readState: 'read', includedMessageId: messageId };
     });
+    if (!updated) throw new Error('派发不存在');
+    return updated;
   } finally {
     release();
   }

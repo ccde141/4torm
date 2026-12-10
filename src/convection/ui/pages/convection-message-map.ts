@@ -11,6 +11,7 @@ interface StoredToolCall {
 }
 
 interface StoredConvectionMessage {
+  recordId?: string;
   execution?: { status: 'running' | 'failed' | 'stopped'; message?: string };
   compactions?: ConvectionCompactionBoundary[];
   displayContent?: string;
@@ -29,6 +30,7 @@ export function convectionReasoningProps(reasoning: string | undefined, isStream
 
 export function restoreConvectionMessage(message: StoredConvectionMessage) {
   return {
+    ...(message.recordId ? { recordId: message.recordId } : {}),
     ...(message.agentId ? { agentId: message.agentId } : {}),
     speaker: message.speaker,
     content: message.content,

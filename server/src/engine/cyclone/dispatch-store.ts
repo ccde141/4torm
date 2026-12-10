@@ -14,7 +14,7 @@ export type DispatchReadState = 'unread' | 'read';
 export type DispatchDecisionState = 'pending' | 'included' | 'dismissed' | 'expired' | 'not_applicable';
 export type DispatchSourceKind = 'room' | 'seat' | 'supervisor';
 export type DispatchReceiptState = 'pending' | 'delivered';
-export type DispatchActivityPhase = 'waiting-agent' | 'llm-waiting' | 'model-output' | 'tool-preparing' | 'tool-exec';
+export type DispatchActivityPhase = 'waiting-agent' | 'llm-waiting' | 'reasoning' | 'model-output' | 'tool-preparing' | 'tool-exec';
 
 export interface DispatchActivity {
   phase: DispatchActivityPhase;
@@ -216,12 +216,12 @@ export async function updateDispatch(
 /** Admission expiry and claim share this per-record atomic mutation queue. */
 export async function mutateDispatch(
   dataDir: string, workshopId: string, dispatchId: string,
-  mutate: (current: CycloneDispatch) => CycloneDispatch | null,
+  mutate: (current: CycloneDispatch) => CycloneDispatch | null | Promise<CycloneDispatch | null>,
 ): Promise<CycloneDispatch | null> {
   return serializeMutation(mutationKey(dataDir, workshopId, dispatchId), async () => {
     const current = await loadDispatch(dataDir, workshopId, dispatchId);
     if (!current) return null;
-    const next = mutate(current);
+    const next = await mutate(current);
     if (!next) return current;
     const updated = { ...next, id: current.id, workshopId, updatedAt: new Date().toISOString() };
     await writeDispatch(dataDir, updated);

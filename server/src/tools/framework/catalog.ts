@@ -1,4 +1,4 @@
-import rawCatalog from './catalog.json';
+import rawCatalog from './catalog.json' with { type: 'json' };
 import type { ToolDefinition } from '../tool-definition.js';
 
 /**

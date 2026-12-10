@@ -1,0 +1,43 @@
+.tw-workflow-sidebar-frame {
+  --tw-sidebar-width: clamp(260px, 304px, 35vw);
+  flex: 0 0 var(--tw-sidebar-width);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  transition: flex-basis var(--work-enter-time, 180ms) var(--work-ease, cubic-bezier(.2,.78,.24,1));
+}
+.tw-workflow-sidebar-frame > .tw-workflow-sidebar {
+  width: var(--tw-sidebar-width);
+  min-width: 0;
+  max-width: none;
+  translate: 0;
+  visibility: visible;
+  transition: translate var(--work-enter-time, 180ms) var(--work-ease), visibility 0s;
+}
+.tw-workflow-sidebar-frame[data-open=false] {
+  flex-basis: 0;
+  transition-duration: var(--work-exit-time, 120ms);
+}
+.tw-workflow-sidebar-frame[data-open=false] > .tw-workflow-sidebar {
+  translate: -10px 0;
+  visibility: hidden;
+  transition-duration: var(--work-exit-time, 120ms), 0s;
+  transition-delay: 0s, var(--work-exit-time, 120ms);
+}
+@starting-style {
+  .tw-workflow-sidebar-frame[data-open=true] { flex-basis: 0; }
+  .tw-workflow-sidebar-frame[data-open=true] > .tw-workflow-sidebar { translate: -10px 0; }
+}
+
+/* Route entry moves this group as a whole. The panel's width is already committed. */
+.page-panel[data-workspace-mount]
+  :is(.tw-workflow-sidebar-frame, .tw-workflow-sidebar-frame > .tw-workflow-sidebar) {
+  transition: none;
+}
+@media (max-width: 1100px) {
+  .tw-workflow-sidebar-frame { --tw-sidebar-width: clamp(230px, 270px, 35vw); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tw-workflow-sidebar-frame,
+  .tw-workflow-sidebar-frame > .tw-workflow-sidebar { transition: none; translate: none; }
+}

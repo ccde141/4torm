@@ -57,6 +57,19 @@ export class CycloneAgentOrganizationService {
     return { workshopId, mode: 'explicit' as const, revision: organization.revision,
       counts: { groups: organization.groups.length, relations: organization.externalRelations.length } };
   }
+
+  async handoffSnapshot(workshopId: string, revision: string) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/.test(workshopId) || !/^(0|[1-9]\d{0,15})$/.test(revision)) {
+      throw structureError('INPUT_INVALID', 'validation', '工作室标识或协作图版本无效');
+    }
+    await this.workshops.require(workshopId);
+    const { mode, organization } = await this.workshops.organization(workshopId);
+    if (String(organization?.revision ?? 0) !== revision) throw structureError(
+      'CHANGED', 'conflict', '气旋协作图版本已变化，请重新检查后签发引用');
+    return { artifactId: workshopId, revision, schemaVersion: 1, type: 'cyclone.organization', data: {
+      mode, groups: organization?.groups ?? [], relations: organization?.externalRelations ?? [],
+    } };
+  }
 }
 
 function offset(cursor: string | undefined, version: string, total: number): number {

@@ -213,7 +213,8 @@ export async function updateSeatRole(
 
 const workshopSeatMutations = new Map<string, Promise<unknown>>();
 
-async function withWorkshopSeatMutation<T>(
+/** Share the structure queue with room creation and workspace removal so sidecar writes cannot outlive deletion. */
+export async function withWorkshopSeatMutation<T>(
   dataDir: string, workshopId: string, mutate: () => Promise<T>,
 ): Promise<T> {
   const key = path.resolve(seatsDir(dataDir, workshopId));

@@ -5,7 +5,7 @@ import type { SessionRunnerOpts } from '../../../engine/conversation/session-run
 import type { LoadedAgent } from '../../../engine/shared/agent-loader.js';
 import { resolveNativeMode } from '../../../engine/shared/llm-bridge.js';
 import { SELF_LOOP_INSTRUCTION } from '../domain/self-loop.js';
-import { TIDE_META } from '../domain/meta.js';
+import { buildTideMeta } from '../domain/meta.js';
 import type { TideCompactionContextBuilder } from '../application/session-compaction.js';
 
 /** Manual compaction uses the same automation role/tool context as scheduled execution. */
@@ -26,18 +26,20 @@ export async function buildTideInputContext(dataDir: string, agent: LoadedAgent,
     dataDir, agentId: agent.id, model: agent.model, temperature: agent.temperature,
     toolMediaScope: { feature: 'tide', target: { agentId: agent.id, sessionId } },
     executionOwner: { scope: 'conversation', ownerId: `tide:${agent.id}:${sessionId}` },
+    memoryOrigin: { source: 'tide', sessionId },
     toolNames: agent.tools, toolMode: agent.toolMode, skillIds: agent.skills,
     workspace: agent.workspace, sandboxLevel: agent.sandboxLevel,
-    native, allowAsk: false, allowDelegate: false, signal: input.signal,
+    native, allowAsk: false, signal: input.signal,
   };
   const tools = await loadSessionToolSets(opts);
   const projectDir = path.resolve(dataDir, '..');
   const rolePrompt = input.selfLoop ? agent.rolePrompt + SELF_LOOP_INSTRUCTION : agent.rolePrompt;
   const systemPrompt = await buildConversationSystemPrompt({
-    rolePrompt, toolDefs: tools.guide, workspace: opts.workspace,
+    rolePrompt: agent.rolePrompt, promptProfile: agent.promptProfile, toolDefs: tools.guide, workspace: opts.workspace,
     workspaceAbs: path.resolve(projectDir, agent.workspace), projectDir,
     sandboxLevel: agent.sandboxLevel, skillIds: opts.skillIds, dataDir, agentId: agent.id,
-    userMessage: input.userMessage, native, allowAsk: false, allowDelegate: false, surfaceMeta: TIDE_META,
+    userMessage: input.userMessage, native, allowAsk: false,
+    surfaceMeta: buildTideMeta(agent.promptProfile, input.selfLoop), surfaceGuidanceOnly: true,
   });
   return { opts, systemPrompt, rolePrompt, tools: native ? tools.runtime : undefined };
 }

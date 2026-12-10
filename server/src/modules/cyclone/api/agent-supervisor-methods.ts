@@ -70,7 +70,8 @@ export function cycloneAgentSupervisorHandlers(service: CycloneAgentSupervisorSe
 function delegatedOrigin(context: CollaborationContext) {
   if (context.audience !== 'agent' || context.actor.type !== 'agent' || !context.actor.id.trim()
     || !context.requestId.trim() || context.requestId.length > 512) throw invalid();
-  return { kind: 'agent' as const, agentId: context.actor.id, sessionId: context.requestId };
+  return { kind: 'agent' as const, agentId: context.actor.id, sessionId: context.requestId,
+    ...(context.delegationAdminister === true ? { allowAdminister: true } : {}) };
 }
 function exact(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)

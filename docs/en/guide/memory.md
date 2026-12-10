@@ -2,7 +2,7 @@
 
 Memory preserves information worth using again. Recall helps an Agent find relevant information for its current task.
 
-You can save preferences, project agreements, confirmed facts, and experience for an Agent, or ask it to search earlier work records. The two levels of automatic recall currently apply to Monsoon conversations.
+You can save preferences, project agreements, confirmed facts, and experience for an Agent, or ask it to search earlier work records. The two levels of automatic recall apply only to Monsoon conversations. Other workspaces use recall tools on demand where the current context offers them.
 
 ## Memory and Conversation Records
 
@@ -30,7 +30,7 @@ You can also ask directly in a conversation:
 
 > Remember that this project's interface copy uses Chinese, with English technical terms where needed. This agreement applies only to this project.
 
-The Agent can save this information with its memory tools. Afterward, you can inspect and adjust it on the Agent's **Memory** page.
+An Agent with memory write access can save this information using its tools. You can then inspect and adjust it on the Agent's **Memory** page.
 
 Keep each entry focused on one topic, with a clear project, conditions, and conclusion. For example, “The orders page displays 24 items per page” is easier to apply correctly than “Always use 24 items.”
 
@@ -54,7 +54,15 @@ You can enable Level 2 independently, without first configuring an embedding mod
 
 ### Explicit Queries
 
-An Agent can also use tools to search memories, read entries, or inspect the original material behind a work record when the task calls for it.
+An Agent can search memories, read entries, or inspect available source material for a work record, subject to the permissions of its current context.
+
+| Context | Memory available on demand |
+|---|---|
+| Monsoon conversation | Search and maintain the bound Agent's long-term memory. Find valid compaction work records and any available originals. |
+| Convection participants | Search and maintain their own long-term memory. The private meeting assistant has no memory tools. |
+| Cyclone seats and supervisors | Seats can search and maintain their own seat memory and the bound Agent's long-term memory in private chats, contacts, and rooms. Supervisors also have their own project memory. Private room assistants have no memory tools. |
+| Tradewind workflows | Agent nodes can search and read on demand. Their memory tools are read-only. Meeting speakers and private chair chats have no dedicated memory tools. |
+| Tide tasks | The task's Agent can search and maintain its own long-term memory. |
 
 You can ask:
 
@@ -64,7 +72,7 @@ Turning off Level 1 or Level 2 automatic recall does not disable explicit Agent 
 
 ## Configure Memory Recall
 
-Open **Settings → Memory recall** to configure indexed and model-assisted recall separately.
+Open **Settings → Memory recall** to configure Monsoon's indexed and model-assisted recall separately.
 
 ### Indexed Recall
 
@@ -131,10 +139,10 @@ Compaction work records and long-term memory are stored separately. Project expe
 
 ## Update and Delete Sources
 
-When information changes, edit it on the Agent's **Memory** page. New recall checks its sources and uses currently valid content.
+When information changes, edit it on the Agent's **Memory** page. Future recall and explicit queries use valid sources that the current context may access. Archived long-term memory is excluded from automatic recall and remains available through explicit queries.
 
 After you edit a conversation or compaction summary, related work records are updated from the revised content. When you delete a source conversation, its work records stop participating in subsequent recall.
 
-These actions affect future retrieval and references. Replies already generated remain in their original conversations. State new requirements directly in the current conversation, for example:
+These actions affect future retrieval and references. You can still view replies and tool records already posted in retained conversations. State new requirements directly in the current conversation, for example:
 
 > The earlier agreement of 24 items per page has changed. Use 30 this time and update the corresponding memory.

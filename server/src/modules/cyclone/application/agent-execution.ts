@@ -4,6 +4,8 @@ import type { CycloneChairChatPort } from './chair-chat.js';
 import type { CycloneSeatService } from './seat-service.js';
 import type { CycloneExecutionSnapshot } from '../domain/operation-snapshot.js';
 import type { CyclonePrivateChatActivity } from './private-chat-activity.js';
+import type { CycloneDelegatedAskAnswer } from '../../../engine/cyclone/types.js';
+import { describeDelegatedAnswer } from '../../../engine/cyclone/seat-tool-registration.js';
 
 type BackgroundFailureReporter = (error: unknown) => void;
 
@@ -32,6 +34,18 @@ export class CycloneAgentExecutionService {
   async startChair(workshopId: string, roomId: string, message: string): Promise<CycloneExecutionSnapshot> {
     const prepared = await this.chairChats.prepare({ workshopId, roomId, message });
     this.launch(prepared.run, this.activity?.begin(prepared.execution, message));
+    return prepared.execution;
+  }
+
+  async answerSeat(workshopId: string, seatId: string, text: string, delegatedAnswer: CycloneDelegatedAskAnswer,
+    signal?: AbortSignal): Promise<CycloneExecutionSnapshot> {
+    signal?.throwIfAborted();
+    const prepared = await this.seatChats.prepare({ workshopId, seatId, mode: 'resume', text, delegatedAnswer });
+    if (signal?.aborted) {
+      await prepared.dispose(signal.reason);
+      signal.throwIfAborted();
+    }
+    this.launch(prepared.run, this.activity?.begin(prepared.execution, describeDelegatedAnswer(delegatedAnswer.source, text)));
     return prepared.execution;
   }
 

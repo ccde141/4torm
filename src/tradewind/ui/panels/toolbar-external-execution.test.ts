@@ -11,7 +11,7 @@ test('external execution identifies its workflow next to the current editor', ()
     createElement(Toolbar, {
       workflowId: 'W1', workflowName: 'Local draft', activeWorkflowId: 'W2',
       running: true, phase: 'running', saveTime: null,
-      onRun: noop, onOpenProfiles: noop, onStop: noop, onSave: noop,
+      onRun: noop, onToggleProfiles: noop, onStop: noop, onSave: noop,
       onOpenWorkspace: noop, onSetWorkflowName: noop, onLoadList: noop,
     }),
   ));

@@ -22,7 +22,7 @@ export function McpImportPanel({ onImport, onCancel }: {
     finally { setSaving(false); }
   };
   return (
-    <div className="capability-panel capability-panel--active capability-form mcp-add-form">
+    <div className="capability-panel capability-panel--active glass-panel-backing capability-form mcp-add-form">
       <label className="mcp-add-form__field mcp-add-form__field--block">
         <span>{t('mcp.import.title')}</span>
         <textarea className="mcp-add-form__input mcp-add-form__textarea" value={text} onChange={event => setText(event.target.value)} placeholder={t('mcp.import.placeholder')} />

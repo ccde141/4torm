@@ -3,13 +3,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { readRecoveryRecord, type RunRecoveryIssue } from '../../../engine/shared/run-recovery.js';
 import { monsoonRunsDir } from '../../../services/data-paths.js';
 import { crashRun, parseMonsoonRunRecord, type MonsoonRunRecord } from '../domain/run-record.js';
 
 export interface MonsoonRunRepository {
   save(record: MonsoonRunRecord): Promise<void>;
   load(): Promise<MonsoonRunRecord[]>;
-  recover(updatedAt: string): Promise<{ records: MonsoonRunRecord[]; crashed: number }>;
+  recover(updatedAt: string): Promise<{ records: MonsoonRunRecord[]; crashed: number; issues?: RunRecoveryIssue[] }>;
 }
 
 export class FileMonsoonRunRepository implements MonsoonRunRepository {
@@ -31,57 +32,72 @@ export class FileMonsoonRunRepository implements MonsoonRunRepository {
   }
 
   async load(): Promise<MonsoonRunRecord[]> {
-    const latest = new Map<string, MonsoonRunRecord>();
-    for (const { record } of await this.readAll()) {
-      const previous = latest.get(record.sessionId);
-      if (!previous || compareRuns(record, previous) > 0) latest.set(record.sessionId, record);
-    }
-    return [...latest.values()].sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+    return latestRuns(await this.readAll());
   }
 
   async history(): Promise<MonsoonRunRecord[]> {
-    return (await this.readAll()).map(item => item.record)
-      .sort((a, b) => compareRuns(a, b));
+    return (await this.readAll()).sort(compareRuns);
   }
 
   async getRun(sessionId: string, runId: string): Promise<MonsoonRunRecord | null> {
     const dir = monsoonRunsDir(this.dataDir);
-    const current = await readOptional(path.join(dir, runFileName(sessionId, runId)));
-    const legacy = current ?? await readOptional(path.join(dir, fileName(sessionId)));
+    const current = await readRecord(path.join(dir, runFileName(sessionId, runId)));
+    const legacy = current ?? await readRecord(path.join(dir, fileName(sessionId)));
     return legacy?.sessionId === sessionId && legacy.runId === runId ? legacy : null;
   }
 
-  private async readAll(): Promise<Array<{ file: string; record: MonsoonRunRecord }>> {
+  private async readAll(): Promise<MonsoonRunRecord[]> {
+    const records: MonsoonRunRecord[] = [];
+    const issues: RunRecoveryIssue[] = [];
+    for (const file of await this.files()) {
+      const record = await readRecoveryRecord(path.basename(file), 'MONSOON_RUN_RECORD_CORRUPT', issues,
+        () => readRecord(file));
+      if (record) records.push(record);
+    }
+    if (issues.length) console.warn('[monsoon] 跳过损坏的运行记录', { count: issues.length });
+    return records;
+  }
+
+  private async files(): Promise<string[]> {
     const dir = monsoonRunsDir(this.dataDir);
-    let files: string[];
-    try { files = (await fs.readdir(dir)).filter(file => file.endsWith('.json')).sort(); }
+    try { return (await fs.readdir(dir)).filter(file => file.endsWith('.json')).sort().map(file => path.join(dir, file)); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw repositoryError('MONSOON_RUNS_READ_FAILED', '无法读取季风运行记录', error);
     }
-    const records: Array<{ file: string; record: MonsoonRunRecord }> = [];
-    for (const name of files) {
-      const file = path.join(dir, name);
-      records.push({ file, record: await readRecord(file) });
-    }
-    return records;
   }
 
-  async recover(updatedAt: string): Promise<{ records: MonsoonRunRecord[]; crashed: number }> {
+  async recover(updatedAt: string): Promise<{ records: MonsoonRunRecord[]; crashed: number; issues: RunRecoveryIssue[] }> {
     let crashed = 0;
-    for (const { file, record } of await this.readAll()) {
+    const records: MonsoonRunRecord[] = [];
+    const issues: RunRecoveryIssue[] = [];
+    for (const file of await this.files()) {
+      const record = await readRecoveryRecord(path.basename(file), 'MONSOON_RUN_RECORD_CORRUPT', issues,
+        () => readRecord(file));
+      if (!record) continue;
       const recovered = crashRun(record, updatedAt);
       if (recovered !== record) {
-        crashed++;
         await this.writeAt(file, recovered);
+        crashed++;
       }
+      records.push(recovered);
     }
-    return { records: await this.load(), crashed };
+    return { records: latestRuns(records), crashed, issues };
   }
 
   private async writeAt(file: string, record: MonsoonRunRecord): Promise<void> {
-    await atomicWriteFile(file, JSON.stringify(record, null, 2));
+    try { await atomicWriteFile(file, JSON.stringify(record, null, 2)); }
+    catch (error) { throw repositoryError('MONSOON_RUN_WRITE_FAILED', '季风运行记录写入失败', error, path.basename(file)); }
   }
+}
+
+function latestRuns(records: readonly MonsoonRunRecord[]): MonsoonRunRecord[] {
+  const latest = new Map<string, MonsoonRunRecord>();
+  for (const record of records) {
+    const previous = latest.get(record.sessionId);
+    if (!previous || compareRuns(record, previous) > 0) latest.set(record.sessionId, record);
+  }
+  return [...latest.values()].sort((a, b) => a.sessionId.localeCompare(b.sessionId));
 }
 
 function fileName(sessionId: string): string {
@@ -113,11 +129,14 @@ async function readOptional(file: string): Promise<MonsoonRunRecord | null> {
   }
 }
 
-async function readRecord(file: string): Promise<MonsoonRunRecord> {
-  try { return parseMonsoonRunRecord(JSON.parse(await fs.readFile(file, 'utf8'))); }
-  catch (error) {
-    throw repositoryError('MONSOON_RUN_RECORD_CORRUPT', '季风运行记录损坏', error, path.basename(file));
+async function readRecord(file: string): Promise<MonsoonRunRecord | null> {
+  const record = await readOptional(file);
+  if (!record) return null;
+  const name = path.basename(file);
+  if (name !== runFileName(record.sessionId, record.runId) && name !== fileName(record.sessionId)) {
+    throw repositoryError('MONSOON_RUN_RECORD_CORRUPT', '季风运行记录身份不匹配', undefined, name);
   }
+  return record;
 }
 
 function repositoryError(code: string, message: string, cause: unknown, file?: string) {

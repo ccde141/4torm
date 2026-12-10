@@ -9,10 +9,12 @@
  */
 
 import type { Agent } from '../../../types';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import SeatChat from './SeatChat';
 import type { SeatStreamRunners } from './useSeatStreamRunners';
+import type { CycloneComposerDrafts } from './cyclone-composer-drafts';
 import { useLocale } from '../../../i18n/LocaleContext';
+import ComposerDraftLabel from '../../../components/common/ComposerDraftLabel';
 
 /** 会议助理流在注册表里的键（按会议/room 隔离，避免跨会议串台） */
 export function chairStreamKey(roomId: string): string {
@@ -28,7 +30,7 @@ const PANEL_W = 360;
 const TAB_W = 34;
 
 export default function ChairDrawer({
-  workshopId, roomId, chairAgentId, agents, runners, open, onToggle, onSetChair, onReloaded,
+  workshopId, roomId, chairAgentId, agents, runners, drafts, open, onToggle, onSetChair, onReloaded,
 }: {
   workshopId: string;
   roomId: string;
@@ -36,32 +38,42 @@ export default function ChairDrawer({
   chairAgentId: string | null;
   agents: Agent[];
   runners: SeatStreamRunners;
+  drafts: CycloneComposerDrafts;
   open: boolean;
   onToggle: () => void;
   onSetChair: (agentId: string) => void;
   onReloaded?: () => void;
 }) {
   const { t } = useLocale();
+  const panelId = useId();
   const [tokenContainer, setTokenContainer] = useState<HTMLSpanElement | null>(null);
+  const hasDraft = drafts.has(workshopId, `chair:${roomId}`);
+  const expandLabel = hasDraft ? `${t('cyclone.chair.expand')} ${t('common.composerDraft')}` : t('cyclone.chair.expand');
   return (
     <div style={wrapperStyle}>
       {/* 收起态竖条 tab：常驻细标签，展开时淡出并让出点击 */}
       <button
         onClick={onToggle}
-        title={t('cyclone.chair.expand')}
-        aria-label={t('cyclone.chair.expand')}
+        title={expandLabel}
+        aria-label={expandLabel}
+        aria-controls={panelId}
+        aria-expanded={open}
         aria-hidden={open}
         tabIndex={open ? -1 : 0}
         style={{ ...tabStyle, opacity: open ? 0 : 1, pointerEvents: open ? 'none' : 'auto' }}
       >
         <span style={{ fontSize: '13px' }}>🗣️</span>
         <span style={{ writingMode: 'vertical-rl', letterSpacing: '0.2em', fontWeight: 'var(--font-semibold)' }}>{t('cyclone.chair.tab')}</span>
+        {hasDraft && <span style={{ writingMode: 'vertical-rl' }}><ComposerDraftLabel /></span>}
         <span style={{ writingMode: 'vertical-rl', fontSize: '10px', color: 'var(--color-accent)', marginTop: 'auto' }}>{t('cyclone.chair.expandShort')}</span>
       </button>
 
       {/* 展开态面板：悬浮浮出（绝对定位向左盖在群聊上，不挤占布局），企宣级减速滑入 */}
       <div
+        id={panelId}
+        className="glass-chat-panel"
         aria-hidden={!open}
+        inert={!open}
         style={{
           ...panelStyle,
           opacity: open ? 1 : 0,
@@ -76,6 +88,7 @@ export default function ChairDrawer({
           >
             {t('cyclone.chair.chat')}
           </span>
+          {hasDraft && <ComposerDraftLabel />}
           <div style={{ flex: 1 }} />
           <span ref={setTokenContainer} style={{ display: 'inline-flex', flexShrink: 0 }} />
           <select
@@ -99,6 +112,7 @@ export default function ChairDrawer({
               chairBase={chairBaseUrl(workshopId, roomId)}
               chairRoomId={roomId}
               runners={runners}
+              drafts={drafts}
               tokenContainer={tokenContainer}
               active={open}
               onReloaded={onReloaded}
@@ -138,7 +152,6 @@ const panelStyle: React.CSSProperties = {
   position: 'absolute', top: 0, right: 0, height: '100%', width: PANEL_W, zIndex: 20,
   display: 'flex', flexDirection: 'column', minWidth: 0,
   transformOrigin: 'right center',
-  background: 'var(--glass-bg-strong)', backdropFilter: 'blur(var(--glass-blur))', WebkitBackdropFilter: 'blur(var(--glass-blur))',
   borderLeft: '1px solid var(--glass-border)',
   boxShadow: '-8px 0 28px -12px rgba(0,0,0,0.45)',
   transition: 'opacity var(--motion-enter-duration) var(--motion-enter-ease), transform var(--motion-drawer-duration) var(--motion-drawer-ease)',

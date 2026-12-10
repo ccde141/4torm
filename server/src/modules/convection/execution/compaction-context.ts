@@ -3,9 +3,42 @@ import type { CompactionCommit } from '../../../engine/shared/compaction/index.j
 import type { ConvectionMessage } from '../infrastructure/session-store.js';
 
 /** Speaker records stay separate so recent rounds and completed replies can be retained exactly. */
-export function convectionContext(messages: readonly ConvectionMessage[]): ContextMessage[] {
-  return messages.map(message => ({ role: 'user', content: `[${message.speaker}] ${convectionRecordText(message)}`,
+export function convectionContext(messages: readonly ConvectionMessage[], recipientAgentId?: string): ContextMessage[] {
+  return messages.map(message => ({ role: 'user', content: `[${message.speaker}] ${recipientAgentId && message.agentId !== recipientAgentId
+    ? publicConvectionSpeech(message) ?? '[未发布正式发言]' : convectionRecordText(message)}`,
     origin: message.speaker === '人类' ? 'human' : 'framework' }));
+}
+
+/** Deliberate public speech. Runtime continuation and preparation belong to their author. */
+export function publicConvectionSpeech(message: Pick<ConvectionMessage,
+  'speaker' | 'execution' | 'compactionId' | 'content' | 'publicContent'>): string | undefined {
+  if (message.execution) return undefined;
+  if (message.speaker === '系统' && (message.compactionId || /^\[(会话归档摘要|对话历史摘要)\]/.test(message.content))) {
+    return message.publicContent;
+  }
+  return message.publicContent ?? message.content;
+}
+
+/** Shared history is drawn from published records. The model summary also saw private context. */
+export function publicHistoryExcerpt(records: readonly ConvectionMessage[], retained: readonly ConvectionMessage[]): string | undefined {
+  const keep = new Set(retained);
+  const lines: string[] = [];
+  let remaining = 2048;
+  for (let i = records.length - 1; i >= 0 && remaining > 0; i--) {
+    const record = records[i];
+    if (keep.has(record)) continue;
+    const speech = publicConvectionSpeech(record)?.trim();
+    if (!speech) continue;
+    const prefix = record.speaker === '系统' ? '' : `[${record.speaker}] `;
+    const limit = Math.min(512, remaining) - prefix.length;
+    if (limit < 2) continue;
+    const text = speech.length <= limit ? speech
+      : speech.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+    const line = prefix + text;
+    lines.push(line);
+    remaining -= line.length + 1;
+  }
+  return lines.length ? lines.reverse().join('\n') : undefined;
 }
 
 /** Public records map to their original context positions, including independently retained human input. */

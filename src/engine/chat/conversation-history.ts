@@ -24,7 +24,7 @@ function mapMessageContent(message: ChatMessage): NativeContextMessage[] {
   if (message.role === 'user' || message.role === 'system') {
     return [{
       role: message.role, content: message.content,
-      ...(message.role === 'user' && message.images?.length ? { images: message.images } : {}),
+      ...(message.role === 'user' && message.images?.length ? { messageId: message.id, images: message.images } : {}),
     }];
   }
   if (message.nativeContext?.length) return mapNativeAssistant(message);
@@ -84,7 +84,9 @@ function mapLegacyToolSteps(message: ChatMessage): NativeContextMessage[] {
     output.push({ role: 'tool', content: toolResult(step), toolCallId: id,
       ...(step.toolImages?.length ? { toolImages: step.toolImages } : {}) });
   });
-  if (message.content.trim()) output.push(assistantMessage(message.content, message.reasoningContent));
+  if (message.content.trim() || message.reasoningContent) {
+    output.push(assistantMessage(message.content, message.reasoningContent));
+  }
   return output;
 }
 

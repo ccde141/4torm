@@ -1,6 +1,7 @@
 interface ParticipantSequenceOptions<T> {
   participantIds: readonly string[];
   signal?: AbortSignal;
+  begin?(id: string): boolean | Promise<boolean>;
   execute(id: string): Promise<T>;
   commit(id: string, result: T): Promise<void>;
   reportFailure(id: string, error: unknown): Promise<void>;
@@ -11,6 +12,7 @@ export async function runParticipantSequence<T>(
 ): Promise<void> {
   for (const id of options.participantIds) {
     if (options.signal?.aborted) break;
+    if (options.begin && !await options.begin(id)) break;
     let result: T;
     try {
       result = await options.execute(id);

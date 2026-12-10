@@ -47,16 +47,45 @@ test('对流 SSE 发言必须先通过中心流式调用口', async t => {
   assert.equal(response.json().errorCode, 'TEST_GATE');
 });
 
+test('无新发言的公开席次计划经中心流式入口传递，助理私聊拒绝席次', async t => {
+  const { app, feature, sessionId } = await setup(t);
+  const captured: unknown[] = [];
+  const prepare = feature.discussionRounds.prepare.bind(feature.discussionRounds);
+  feature.discussionRounds.prepare = async input => {
+    captured.push(input);
+    return prepare(input);
+  };
+  const room = await feature.sessions.require(sessionId);
+  room.publicMessages.push({ speaker: '人类', content: '议题背景', timestamp: Date.now() });
+  await feature.sessions.save(room);
+  feature.executor.speak = async () => {};
+  const plan = { mode: 'single', speakerIds: ['agent-a'] };
+  const response = await app.inject({ method: 'POST', url: `/session/${sessionId}/speak`, payload: { plan } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(captured, [{ sessionId, round: 'public', plan }]);
+  for (const input of [
+    { route: 'chair', payload: { message: '助理', plan } },
+    { route: 'speak', payload: { plan: { mode: 'multi', rounds: 6 } } },
+    { route: 'speak', payload: { plan: { mode: 'multi', rounds: 1 } } },
+    { route: 'speak', payload: { plan: { mode: 'single', speakerIds: ['a', 'b'] } } },
+  ]) {
+    const invalid = await app.inject({ method: 'POST', url: `/session/${sessionId}/${input.route}`, payload: input.payload });
+    assert.equal(invalid.statusCode, 400, invalid.body);
+  }
+});
+
 test('对流 SSE 成功后按序结束并释放轮次身份', async t => {
   const { app, feature, sessionId } = await setup(t);
-  feature.executor.speak = async (_session, message, emit) => {
+  feature.executor.speak = async (session, message, emit) => {
     emit({ type: 'notice', message });
+    session.runPlan!.steps[0].state = 'completed';
+    session.runPlan!.currentStepIndex = 1;
   };
   const response = await app.inject({
     method: 'POST', url: `/session/${sessionId}/speak`, payload: { message: '开始讨论' },
   });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(events(response.body).map(event => event.type), ['round-start', 'notice', 'done']);
+  assert.deepEqual(events(response.body).map(event => event.type), ['round-start', 'notice', 'round-result', 'done']);
   assert.equal(feature.rounds.snapshot(sessionId), null);
   assert.equal((await feature.runs.latest(sessionId))?.status, 'completed');
 });

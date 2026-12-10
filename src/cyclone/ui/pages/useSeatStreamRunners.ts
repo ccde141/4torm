@@ -10,7 +10,7 @@
  * 与季风差异：季风累积 ChatMessage[]；气旋累积 Live（blocks/text/phase/ask）+ 乐观用户消息。
  */
 import { backendFetch } from '../../../lib/backend-client';
-import { useRef, useCallback, useLayoutEffect, useMemo } from 'react';
+import { useRef, useCallback, useMemo } from 'react';
 import { streamUrl } from '../../../lib/apiBase';
 import type { DisplayMessage } from './messageDisplay';
 import { readCycloneSSE } from './cyclone-sse';
@@ -19,6 +19,7 @@ import type { Locale } from '../../../i18n/locale';
 import { appendReplyText } from './cyclone-reply-sequence';
 import { abortCycloneExecution } from './cyclone-execution-client';
 import { applySeatEvent, emptyLive, type Live } from './seat-stream-events';
+import type { CycloneDraftSubmission } from './cyclone-composer-drafts';
 export type SeatRunnerOutcome = 'running' | 'completed' | 'failed' | 'aborted';
 
 /** 单条工位流的运行态。归属 seatId，不归属当前界面。 */
@@ -26,6 +27,7 @@ interface SeatRunner {
   live: Live;
   /** 乐观插入的用户气泡 / 已答 ask 回显（落库前先展示，存进 runner 避免切走丢失） */
   pendingUser: DisplayMessage | null;
+  pendingDraft?: CycloneDraftSubmission;
   streaming: boolean;
   outcome: SeatRunnerOutcome;
   /** 流结束（自然/abort）→ true，等当前挂载的 SeatChat reload /status 后 clear */
@@ -59,6 +61,7 @@ export interface StartStreamOpts {
   action: 'chat' | 'resume';
   text: string;
   optimisticUser: DisplayMessage | null;
+  submission?: CycloneDraftSubmission;
   /** 主席不走 /seat/ 端点，传此覆盖路径（如 /api/cyclone/workshop/${wid}/chair/${action}） */
   pathOverride?: string;
 }
@@ -69,23 +72,13 @@ export interface StartStreamOpts {
 /** 排队消息上限（与 QueuedChips MAX_QUEUE 一致）。 */
 const MAX_QUEUE = 3;
 
-export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, locale: Locale = 'zh-CN', scope?: string) {
+export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, locale: Locale = 'zh-CN') {
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const runners = useRef(new Map<string, SeatRunner>());
   const listeners = useRef(new Map<string, Set<() => void>>());
   /** seatId → 待发消息队列。独立于 runner，clearIfDone 删 runner 后仍存活，跨重挂保留。 */
   const queues = useRef(new Map<string, string[]>());
-  /** seatId → 输入框草稿。同样独立存活，切走/重挂不丢未发文本（仅内存，硬退出不留）。 */
-  const drafts = useRef(new Map<string, string>());
-  const currentScope = useRef(scope);
-  useLayoutEffect(() => {
-    if (currentScope.current === scope) return;
-    // 只清本地作用域；旧请求仍由自己的运行身份收尾，不中止其他工作室的工作。
-    runners.current.clear(); queues.current.clear(); drafts.current.clear();
-    currentScope.current = scope;
-    listeners.current.forEach(set => set.forEach(listener => listener()));
-  }, [scope]);
 
   const notify = useCallback((seatId: string) => {
     listeners.current.get(seatId)?.forEach(cb => cb());
@@ -99,13 +92,11 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
     return () => { set!.delete(cb); if (set!.size === 0) listeners.current.delete(seatId); };
   }, []);
 
-  const getRunner = useCallback((seatId: string): SeatRunner | undefined =>
-    currentScope.current === scope ? runners.current.get(seatId) : undefined, [scope]);
+  const getRunner = useCallback((seatId: string): SeatRunner | undefined => runners.current.get(seatId), []);
 
   // ── 消息队列：运行期发送先入队，本轮结束后由 SeatChat done-effect 逐条出队 ──
   /** 当前队列（只读快照引用；chips 渲染用）。 */
-  const getQueue = useCallback((seatId: string): string[] =>
-    currentScope.current === scope ? queues.current.get(seatId) ?? [] : [], [scope]);
+  const getQueue = useCallback((seatId: string): string[] => queues.current.get(seatId) ?? [], []);
   /** 入队一条；满（≥MAX_QUEUE）返回 false。 */
   const enqueue = useCallback((seatId: string, text: string): boolean => {
     let q = queues.current.get(seatId);
@@ -139,13 +130,6 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
     if (q.length) notify(seatId);
     return q;
   }, [notify]);
-
-  // ── 输入框草稿：切走/重挂保留未发文本（内存级） ──
-  const getDraft = useCallback((seatId: string): string =>
-    currentScope.current === scope ? drafts.current.get(seatId) ?? '' : '', [scope]);
-  const setDraft = useCallback((seatId: string, text: string) => {
-    if (text) drafts.current.set(seatId, text); else drafts.current.delete(seatId);
-  }, []);
 
   const requestAbort = useCallback((seatId: string, runner: SeatRunner) => {
     if (!runner.operationId || !runner.runId || runner.abortInFlight) return;
@@ -201,8 +185,7 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
   /** 删工位：标弃用 + 掐流 + 通知服务端 abort。 */
   const kill = useCallback((seatId: string) => {
     const r = runners.current.get(seatId);
-    queues.current.delete(seatId);   // 删工位连带清掉其排队 / 草稿
-    drafts.current.delete(seatId);
+    queues.current.delete(seatId);
     if (!r) return;
     r.abandoned = true;
     abortSeat(seatId);
@@ -216,13 +199,14 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
 
   /** 发起一条流（fire-and-forget，脱离组件生命周期）。 */
   const startStream = useCallback((opts: StartStreamOpts) => {
-    const { workshopId, seatId, action, text, optimisticUser } = opts;
-    if (runners.current.get(seatId)?.streaming) return;
+    const { workshopId, seatId, action, text, optimisticUser, submission } = opts;
+    if (runners.current.get(seatId)?.streaming) { submission?.reject?.(); return; }
 
     const ctrl = new AbortController();
     const runner: SeatRunner = {
       live: emptyLive(localeRef.current),
       pendingUser: optimisticUser,
+      pendingDraft: submission,
       streaming: true,
       outcome: 'running',
       done: false,
@@ -263,6 +247,11 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
               if (runner.pendingUser?.role === 'user') runner.pendingUser.inputMessageId = ev.runId;
               if (runner.abortRequested) requestAbort(seatId, runner);
             }
+            if (ev.type === 'input-accepted') {
+              runner.pendingDraft?.accept();
+              runner.pendingDraft = undefined;
+              if (runner.pendingUser && typeof ev.timestamp === 'string') runner.pendingUser.timestamp = ev.timestamp;
+            }
             if (ev.type === 'error') runner.outcome = 'failed';
             applySeatEvent(ev, runner.live, localeRef.current);
             if (HIGH_FREQ.has(ev.type)) scheduleNotify(); else flushNotify();
@@ -281,6 +270,9 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
         if (runner.outcome === 'running') runner.outcome = 'completed';
         runner.streaming = false;
         runner.done = true;
+        const pending = runner.pendingDraft;
+        runner.pendingDraft = undefined;
+        if (!runner.abandoned) pending?.reject?.();
         notify(seatId);          // 当前挂载的 SeatChat → reload /status 后 clearIfDone
         onSeatFinished(seatId);  // 刷新侧栏（即使 SeatChat 未挂载也生效）
       }
@@ -289,9 +281,9 @@ export function useSeatStreamRunners(onSeatFinished: (seatId: string) => void, l
 
   return useMemo(() => ({
     subscribe, getRunner, startStream, background, foreground, abortSeat, kill, clearIfDone,
-    getQueue, enqueue, dequeue, removeQueued, takeAllQueued, getDraft, setDraft,
+    getQueue, enqueue, dequeue, removeQueued, takeAllQueued,
   }), [subscribe, getRunner, startStream, background, foreground, abortSeat, kill, clearIfDone,
-    getQueue, enqueue, dequeue, removeQueued, takeAllQueued, getDraft, setDraft]);
+    getQueue, enqueue, dequeue, removeQueued, takeAllQueued]);
 }
 
 export type SeatStreamRunners = ReturnType<typeof useSeatStreamRunners>;

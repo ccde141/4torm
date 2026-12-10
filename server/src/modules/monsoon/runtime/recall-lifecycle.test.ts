@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { FileMonsoonSessionRepository } from '../infrastructure/session-repository.js';
 import { syncMonsoonRecallRecords } from '../infrastructure/recall-records.js';
-import { monsoonRecallSources } from './recall-adapter.js';
-import { MemoryRecallSession, drainRecallWorkers, readRecallSessionState, listWorkRecords } from '../../../engine/shared/memory-recall/index.js';
+import { createMonsoonWorkRecallSource, MonsoonRecallAdapter, monsoonRecallSources } from './recall-adapter.js';
+import { execMemoryTool, writeMemory } from '../../../engine/shared/agent-memory.js';
+import { bindWorkRecallSource, MemoryRecallSession, drainRecallWorkers, readRecallSessionState, listWorkRecords } from '../../../engine/shared/memory-recall/index.js';
 import { recallStateFile, changeRecallState } from '../../../engine/shared/memory-recall/state.js';
 import { recallCard } from '../../../engine/shared/memory-recall/cards.js';
 import { RECALL_PREFIX, sanitizeRecallReferences } from '../../../engine/shared/memory-recall/delivery.js';
@@ -27,6 +28,64 @@ async function fixture(t: test.TestContext) {
     ] });
   return { dataDir, repository, create, sources: monsoonRecallSources(dataDir) };
 }
+
+test('a shared Agent memory tool cannot serve cached work without source authority', async t => {
+  const { dataDir, repository, create } = await fixture(t);
+  await create('source');
+  await syncMonsoonRecallRecords(dataDir, 'a');
+  const [cached] = await listWorkRecords(dataDir, 'a');
+  assert.ok(cached);
+  await repository.delete('a', 'source');
+  const search = await execMemoryTool(dataDir, 'a', 'convection', 'recall_search', { kind: 'work' });
+  assert.doesNotMatch(search, /OLD_RULE_A/);
+  await assert.rejects(execMemoryTool(dataDir, 'a', 'tide', 'recall_read', { id: cached.id }), /RECALL_SOURCE_UNAVAILABLE/);
+});
+
+test('the bound owner validates work results for every area after a source edit or deletion', async t => {
+  const { dataDir, repository, create } = await fixture(t);
+  t.after(bindWorkRecallSource(dataDir, createMonsoonWorkRecallSource(dataDir)));
+  const original = await create('source');
+  await syncMonsoonRecallRecords(dataDir, 'a');
+  const [cached] = await listWorkRecords(dataDir, 'a');
+  const areas = ['conversation', 'convection', 'cyclone', 'tradewind', 'tide'];
+  const call = (area: string, tool: string, args: Record<string, string>) => execMemoryTool(dataDir, 'a', area, tool, args);
+  for (const area of areas) {
+    assert.match(await call(area, 'recall_search', { kind: 'work' }), /OLD_RULE_A/);
+    assert.match(await call(area, 'recall_read', { id: cached.id, view: 'source' }), /OLD_RULE_A/);
+  }
+
+  await repository.replace({ ...original, messages: original.messages.filter(message => message.id !== 'marker') },
+    original.revision, 'content');
+  for (const area of areas) {
+    assert.doesNotMatch(await call(area, 'recall_search', { kind: 'work' }), /OLD_RULE_A/);
+    await assert.rejects(call(area, 'recall_read', { id: cached.id }), /RECALL_SOURCE_UNAVAILABLE/);
+  }
+  await create('another-source');
+  const result = JSON.parse(await call('tide', 'recall_search', { kind: 'work' }));
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0].sessionId, 'another-source');
+  await repository.delete('a', 'another-source');
+  for (const area of areas) {
+    assert.doesNotMatch(await call(area, 'recall_search', { kind: 'work' }), /OLD_RULE_A/);
+    await assert.rejects(call(area, 'recall_read', { id: result.records[0].id, view: 'source' }), /RECALL_SOURCE_UNAVAILABLE/);
+  }
+});
+
+test('malformed recall settings or work index do not disable explicit Monsoon memory reads or keyword search', async t => {
+  const { dataDir } = await fixture(t);
+  await writeMemory(dataDir, 'a', { summary: 'release checklist', detail: 'review translations', category: 'fact',
+    source: 'test', now: '2026-11-01T00:00:00Z' });
+  await fs.writeFile(path.join(dataDir, 'memory-recall-settings.json'), '{');
+  const workIndex = path.join(dataDir, 'agents', 'a', 'recall', 'work-index.json');
+  await fs.mkdir(path.dirname(workIndex), { recursive: true });
+  await fs.writeFile(workIndex, '{');
+  const adapter = new MonsoonRecallAdapter({ dataDir, agentId: 'a', sessionId: 'target' } as
+    ConstructorParameters<typeof MonsoonRecallAdapter>[0], () => undefined);
+  const read = JSON.parse(await adapter.call('recall_read', { id: 'memory:release-checklist' }));
+  assert.equal(read.content, 'review translations');
+  const search = await adapter.call('recall_search', { kind: 'memory', query: 'release' });
+  assert.match(search, /memory:release-checklist/);
+});
 
 test('editing old content invalidates its summary immediately, reindexes current literal content and preserves daily identity', async t => {
   const { dataDir, repository, create, sources } = await fixture(t);

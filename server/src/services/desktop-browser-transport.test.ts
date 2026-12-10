@@ -14,7 +14,7 @@ test('desktop browser transport sends the token and decodes the browser capture'
       const request = JSON.parse(line) as { token: string; action: string };
       assert.equal(request.token, 'secret');
       assert.equal(request.action, 'inspect');
-      socket.end(JSON.stringify({ id: request.id, ok: true, result: { frame: Buffer.from('frame').toString('base64'), title: 'Page', url: 'https://example.test', text: 'Body', targets: [] } }) + '\n');
+      socket.end(JSON.stringify({ id: request.id, ok: true, result: { frame: Buffer.from('frame').toString('base64'), frameFresh: false, title: 'Page', url: 'https://example.test', text: 'Body', targets: [] } }) + '\n');
     });
   });
   const transport = new DesktopBrowserTransportClient({ endpoint, token: 'secret' });
@@ -22,7 +22,7 @@ test('desktop browser transport sends the token and decodes the browser capture'
   const capture = await transport.request('inspect', { executionId: 'exec-a' });
   await fixture.done;
 
-  assert.deepEqual(capture, { frame: Buffer.from('frame'), title: 'Page', url: 'https://example.test', text: 'Body', targets: [] });
+  assert.deepEqual(capture, { frame: Buffer.from('frame'), frameFresh: false, title: 'Page', url: 'https://example.test', text: 'Body', targets: [] });
 });
 
 test('desktop browser transport exposes a bridge failure', async t => {
@@ -46,6 +46,22 @@ test('Unix endpoint byte limit and absolute path are checked before connecting',
     const transport = new DesktopBrowserTransportClient({ endpoint, token: 'secret' });
     await assert.rejects(transport.request('inspect', { executionId: 'exec-a' }), /endpoint is invalid/);
   }
+});
+
+test('desktop transport honours FOURTORM_DESKTOP_BRIDGE_TIMEOUT_MS for slow bridges', async t => {
+  const endpoint = fixtureEndpoint(t);
+  const fixture = await serveOnce(endpoint, socket => {
+    socket.setEncoding('utf8');
+    socket.once('data', () => {
+      setTimeout(() => socket.end(JSON.stringify({ id: 'late', ok: true, result: {} }) + '\\n'), 300);
+    });
+  });
+  process.env.FOURTORM_DESKTOP_BRIDGE_TIMEOUT_MS = '80';
+  t.after(() => { delete process.env.FOURTORM_DESKTOP_BRIDGE_TIMEOUT_MS; });
+  const transport = new DesktopBrowserTransportClient({ endpoint, token: 'secret' });
+
+  await assert.rejects(transport.request('inspect', { executionId: 'exec-a' }), /timed out/);
+  await fixture.done;
 });
 
 function fixtureEndpoint(t: test.TestContext): string {

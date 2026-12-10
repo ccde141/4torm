@@ -1,4 +1,5 @@
 import type { ObservationScope } from './execution-observation-contract.js';
+import type { McpToolOutcome } from '../engine/shared/mcp-types.js';
 
 export interface ExecutionCapabilityOwner {
   scope: ObservationScope;
@@ -21,7 +22,7 @@ export interface ExecutionCapabilityProvider {
   id: string;
   tool?: {
     name: string;
-    execute(input: ExecutionCapabilityToolInput): Promise<string>;
+    execute(input: ExecutionCapabilityToolInput): Promise<string | Omit<McpToolOutcome, 'inlineImages'>>;
   };
   surface?: {
     viewer: string;

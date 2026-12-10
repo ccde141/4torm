@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ToolDef } from '../../store/tools';
 import { useLocale } from '../../i18n/LocaleContext';
+import { readFeatureCoordinatorSettings, type CoordinatorAvailability } from '../../api/delegation-settings';
 import {
   getCapabilitySelectionState,
   groupAgentTools,
   toggleCapabilitySelection,
-  toggleCapabilityTool,
   type AgentCapabilityGroup,
 } from './agent-capability-groups';
 import './AgentToolCapabilities.css';
@@ -23,17 +23,12 @@ interface Props {
   onChange: (tools: Set<string>) => void;
 }
 
-function countSelected(group: AgentCapabilityGroup, selected: ReadonlySet<string>) {
-  if (['tide', 'convection', 'cyclone'].includes(group.id)
-    && getCapabilitySelectionState(group, selected) === 'on') return group.tools.length;
-  return group.tools.filter(tool => selected.has(tool.name)).length;
-}
-
 export default function AgentToolCapabilities({
   allTools, checkedTools, mcpGroups, onChange,
 }: Props) {
   const { t } = useLocale();
-  const { capabilities, standalone } = groupAgentTools(allTools);
+  const { capabilities, standalone, managed } = groupAgentTools(allTools);
+  const coordinatorStatuses = useCoordinatorStatuses(capabilities.length > 0);
   const frameworkTools = standalone.filter(tool => tool.source === 'framework');
   const customTools = standalone.filter(tool => tool.source !== 'framework');
 
@@ -51,12 +46,13 @@ export default function AgentToolCapabilities({
       )}
 
       <CapabilitySection groups={capabilities} selected={checkedTools}
-        onChange={onChange} />
+        coordinatorStatuses={coordinatorStatuses} onChange={onChange} />
 
       <StandaloneTools title={t('config.foundationTools')} tools={frameworkTools}
         selected={checkedTools} onToggle={toggleTool} />
       <StandaloneTools title={t('config.customTools')} tools={customTools}
         selected={checkedTools} onToggle={toggleTool} />
+      <ManagedDelegationTools tools={managed} />
 
       <McpSection groups={mcpGroups} selected={checkedTools}
         onChange={onChange} onToggle={toggleTool} />
@@ -64,9 +60,26 @@ export default function AgentToolCapabilities({
   );
 }
 
-function CapabilitySection({ groups, selected, onChange }: {
+function useCoordinatorStatuses(enabled: boolean) {
+  const [statuses, setStatuses] = useState<ReadonlyMap<string, CoordinatorAvailability>>(() => new Map());
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void readFeatureCoordinatorSettings(controller.signal).then(features => {
+      if (!controller.signal.aborted) setStatuses(new Map(features.map(({ feature, modelKey, availability }) =>
+        [feature, modelKey ? availability : 'unconfigured'])));
+    }).catch(() => {
+      // Coordinator visibility can be restricted without affecting Agent grants.
+    });
+    return () => controller.abort();
+  }, [enabled]);
+  return statuses;
+}
+
+function CapabilitySection({ groups, selected, coordinatorStatuses, onChange }: {
   groups: AgentCapabilityGroup[];
   selected: ReadonlySet<string>;
+  coordinatorStatuses: ReadonlyMap<string, CoordinatorAvailability>;
   onChange: (tools: Set<string>) => void;
 }) {
   const { t } = useLocale();
@@ -78,32 +91,37 @@ function CapabilitySection({ groups, selected, onChange }: {
     </div>
     <div className="agent-capability-list">{groups.map(group => {
       const state = getCapabilitySelectionState(group, selected);
-      return <article key={group.id} className={`agent-capability-card agent-capability-card--${state}`}>
+      const availability = coordinatorStatuses.get(group.id);
+      const coordinatorMessage = group.id === 'cyclone' ? 'config.cycloneCoordinator' : 'config.coordinator';
+      return <article key={group.id} className={`agent-capability-card glass-panel-backing agent-capability-card--${state}`}>
         <div className="agent-capability-card__head">
-          <div className="agent-capability-card__copy"><strong>{group.title}</strong><span>{group.route}</span></div>
+          <div className="agent-capability-card__copy">
+            <strong>{group.title}</strong><span>{group.route}</span>
+            {availability && <span>{t(`${coordinatorMessage}.${availability}`)}</span>}
+          </div>
           <button type="button" className="agent-capability-card__toggle" data-state={state}
-            aria-pressed={state === 'on'} onClick={() => onChange(toggleCapabilitySelection(group, selected))}>
+            aria-label={group.title} aria-pressed={state === 'partial' ? 'mixed' : state === 'on'}
+            onClick={() => onChange(toggleCapabilitySelection(group, selected))}>
             {t(state === 'on' ? 'config.capabilityOn'
               : state === 'partial' ? 'config.capabilityPartial' : 'config.capabilityOff')}
           </button>
         </div>
-        <details className="agent-capability-card__details">
-          <summary>{t('config.capabilityToolCount', {
-            selected: countSelected(group, selected), count: group.tools.length,
-          })}</summary>
-          <div className="agent-tool-detail-list">{group.tools.map(tool =>
-            group.id === 'tide' || group.id === 'convection'
-              ? <div key={tool.name} className="agent-tool-row">
-                <span className="agent-tool-row__name">{tool.name}</span>
-                <span className="agent-tool-row__description">{tool.description}</span>
-              </div>
-              : <ToolRow key={tool.name} tool={tool}
-                  checked={selected.has(tool.name) || selected.has(`framework_capability_${group.id}`)}
-                  onToggle={name => onChange(toggleCapabilityTool(group, selected, name))} />)}
-          </div>
-        </details>
       </article>;
     })}</div>
+  </section>;
+}
+
+function ManagedDelegationTools({ tools }: { tools: ToolDef[] }) {
+  const { t } = useLocale();
+  if (!tools.length) return null;
+  return <section className="agent-tool-section">
+    <details className="agent-capability-card__details">
+      <summary>{t('config.frameworkManagedDelegation')}</summary>
+      <div className="agent-tool-detail-list">
+        <span className="agent-tool-row__description">{t('config.frameworkManagedDelegationHint')}</span>
+        {tools.map(tool => <ReadonlyToolRow key={tool.name} tool={tool} />)}
+      </div>
+    </details>
   </section>;
 }
 
@@ -180,4 +198,11 @@ function ToolRow({ tool, label, checked, onToggle }: {
     <span className="agent-tool-row__name">{label ?? tool.name}</span>
     <span className="agent-tool-row__description">{tool.description}</span>
   </label>;
+}
+
+function ReadonlyToolRow({ tool }: { tool: Pick<ToolDef, 'name' | 'description'> }) {
+  return <div className="agent-tool-row agent-tool-row--readonly">
+    <span className="agent-tool-row__name">{tool.name}</span>
+    <span className="agent-tool-row__description">{tool.description}</span>
+  </div>;
 }

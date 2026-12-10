@@ -14,10 +14,17 @@ export interface CurrentInputEstimate {
 /** Current effective input is separate from historical provider usage and billing. */
 export function formatCurrentInput(estimate: CurrentInputEstimate | undefined, locale: Locale,
   progress?: ModelUsageProgress): { label: string; title: string } | undefined {
-  if (!estimate || !Number.isFinite(estimate.tokens) || estimate.tokens < 0) return undefined;
+  const current = formatInputEstimate(estimate, locale, progress);
+  if (!estimate || !current) return;
   const latest = progress?.latest;
   // Persisted in-flight states can survive a crash; a newer context read must supersede them.
   if (!estimate.active && latest && latest.updatedAt > estimate.estimatedAt) return formatModelUsage(progress, locale);
+  return current;
+}
+
+export function formatInputEstimate(estimate: CurrentInputEstimate | undefined, locale: Locale,
+  progress?: ModelUsageProgress): { label: string; title: string } | undefined {
+  if (!estimate || !Number.isFinite(estimate.tokens) || estimate.tokens < 0) return;
   const english = locale === 'en-US';
   const count = estimate.tokens >= 1_000 ? `${(estimate.tokens / 1_000).toFixed(1)}K` : String(estimate.tokens);
   const note = estimate.basis === 'canonical'

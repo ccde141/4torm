@@ -32,13 +32,14 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   ...(!remoteClient && { executionSurface: {
     show(executionId, bounds, leaseId) {
-      return ipcRenderer.invoke('execution-surface:show', { executionId, bounds, leaseId });
+      // getBoundingClientRect reports CSS pixels; WebContentsView.setBounds expects DIPs.
+      const zoom = webFrame.getZoomFactor();
+      return ipcRenderer.invoke('execution-surface:show', { executionId, leaseId, bounds: {
+        x: bounds.x * zoom, y: bounds.y * zoom, width: bounds.width * zoom, height: bounds.height * zoom,
+      } });
     },
     hide(executionId, leaseId) {
       return ipcRenderer.invoke('execution-surface:hide', { executionId, leaseId });
-    },
-    setInputEnabled(executionId, enabled) {
-      return ipcRenderer.invoke('execution-surface:set-input-enabled', { executionId, enabled });
     },
   } }),
 });

@@ -1,62 +1,40 @@
-/**
- * ============================================================
- *  App — Agent Dashboard
- * ============================================================
- *  主应用组件。负责页面路由（纯前端状态切换）。
- *
- *  页面结构：
- *  ┌─────────────────────────────────────────────┐
- *  │  Sidebar  │  Header                         │
- *  │           │  ┌───────────────────────────┐  │
- *  │  Nav      │  │  Page Content             │  │
- *  │           │  │  (Dashboard/Agents/Chat)  │  │
- *  │  User     │  └───────────────────────────┘  │
- *  └─────────────────────────────────────────────┘
- *
- *  【后端对接说明】
- *  功能区 API 通过 lib/backend-client 共用地址和身份。
- *  默认同源；远程桌面直接载入后端托管的前端。
- * ============================================================
- */
-
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
 import ErrorBoundary from './components/layout/ErrorBoundary';
 import { ConfirmProvider } from './components/common/ConfirmDialog';
 import './styles/components/confirm-dialog.css';
-import DashboardPage from './components/agents/DashboardPage';
-import ChatPage from './components/chat/ChatPage';
-import SettingsPage from './components/layout/SettingsPage';
-import RuntimeSettingsPage from './runtime-settings/SettingsPage';
-import ToolsPage from './components/tools/ToolsPage';
-import SkillsPage from './components/skills/SkillsPage';
-import TradeWindPage from './tradewind/ui/pages/TradeWindPage';
-import TidePage from './tide/ui/TidePage';
-import ConvectionPage from './convection/ui/pages/ConvectionPage';
-import CyclonePage from './cyclone/ui/pages/CyclonePage';
-import { McpPage } from './components/mcp/McpPage';
+import { loadedWorkspacePage, preloadWorkspacePage, scheduleIdleWorkspacePreloads } from './components/layout/WorkspacePages';
 import ContourBackground from './components/layout/ContourBackground';
 import WindBackground from './components/layout/WindBackground';
 import VideoBackground from './components/layout/VideoBackground';
+import DefaultAtmosphere from './components/layout/DefaultAtmosphere';
+import { hasSkinWallpaper } from './store/skin-surface';
+import { BackdropSourceContext } from './components/layout/BackdropFadeEdges';
+import type { AtmosphereScene } from './components/layout/unified-atmosphere-engine';
 import { getSkinConfig, loadSkinConfig, subscribeSkin, type SkinConfig } from './store/skin';
 import { freezeBackground } from './components/layout/bgFreeze';
+import { settleWorkspaceMounts } from './components/layout/workspace-local-motion';
+import { prepareWorkspaceDeparture } from './components/layout/workspace-departure';
 import { useLocale } from './i18n/LocaleContext';
 import type { MessageKey } from './i18n/locale';
 import './styles/index.css';
+import './components/layout/app-surfaces.css';
+import './components/layout/workspace-transition.css';
 
 const PAGE_TITLES: Record<string, { title: MessageKey; subtitle: MessageKey }> = {
-  agent:     { title: 'page.agent.title', subtitle: 'page.agent.subtitle' },
-  chat:      { title: 'page.chat.title', subtitle: 'page.chat.subtitle' },
-  tools:     { title: 'page.tools.title', subtitle: 'page.tools.subtitle' },
-  skills:    { title: 'page.skills.title', subtitle: 'page.skills.subtitle' },
+  agent:      { title: 'page.agent.title', subtitle: 'page.agent.subtitle' },
+  chat:       { title: 'page.chat.title', subtitle: 'page.chat.subtitle' },
+  tools:      { title: 'page.tools.title', subtitle: 'page.tools.subtitle' },
+  skills:     { title: 'page.skills.title', subtitle: 'page.skills.subtitle' },
   convection: { title: 'page.convection.title', subtitle: 'page.convection.subtitle' },
-  cyclone:   { title: 'page.cyclone.title', subtitle: 'page.cyclone.subtitle' },
-  tradewind: { title: 'page.tradewind.title', subtitle: 'page.tradewind.subtitle' },
-  tide:      { title: 'page.tide.title', subtitle: 'page.tide.subtitle' },
-  model:     { title: 'page.model.title', subtitle: 'page.model.subtitle' },
-  settings:  { title: 'page.settings.title', subtitle: 'page.settings.subtitle' },
-  mcp:       { title: 'page.mcp.title', subtitle: 'page.mcp.subtitle' },
+  cyclone:    { title: 'page.cyclone.title', subtitle: 'page.cyclone.subtitle' },
+  tradewind:  { title: 'page.tradewind.title', subtitle: 'page.tradewind.subtitle' },
+  tide:       { title: 'page.tide.title', subtitle: 'page.tide.subtitle' },
+  model:      { title: 'page.model.title', subtitle: 'page.model.subtitle' },
+  settings:   { title: 'page.settings.title', subtitle: 'page.settings.subtitle' },
+  mcp:        { title: 'page.mcp.title', subtitle: 'page.mcp.subtitle' },
 };
 
 function PageContent({ page, preselectSession, onClearPreselect, onNavigate }: {
@@ -66,18 +44,45 @@ function PageContent({ page, preselectSession, onClearPreselect, onNavigate }: {
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const prevPageRef = useRef(page);
+  const visitedRef = useRef<Set<string>>(new Set([page]));
+  visitedRef.current.add(page);
+  const visited = visitedRef.current;
 
-  // page 变化时：先冻住背景 canvas（消除玻璃层每帧重采样），再对新激活面板
-  // 重播进场动画。用 rAF 重启动画，避免同步读 offsetWidth 触发强制重排。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (page === prevPageRef.current) return;
     prevPageRef.current = page;
-    freezeBackground(); // 覆盖进场时长，动画期间背景静止 → 玻璃层不再逐帧重采样
     const active = containerRef.current?.querySelector(`.page-panel[data-page="${page}"]`) as HTMLElement | null;
-    if (!active) return;
-    active.classList.remove('page-panel--enter');
-    const id = requestAnimationFrame(() => active.classList.add('page-panel--enter'));
-    return () => cancelAnimationFrame(id);
+    if (!active || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!document.startViewTransition) freezeBackground();
+    const releaseLocal = settleWorkspaceMounts(active);
+    active.classList.add('page-panel--dissolve');
+    const lifetime = new AbortController();
+    const finishEntrance = () => {
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
+      active.classList.remove('page-panel--dissolve');
+    };
+    // Once the user acts in this page its controls own the feedback. Wait for click
+    // rather than pointerdown so a moving row does not jump out from under a press.
+    const listener = { capture: true, signal: lifetime.signal };
+    active.addEventListener('click', finishEntrance, listener);
+    active.addEventListener('keydown', finishEntrance, listener);
+    // The heading survives asynchronous changes to the page's column layout.
+    // A provider list arriving mid-switch joins the same instant on its timeline.
+    const heading = active.closest('.main-content')?.querySelector('.header__page-heading');
+    const clock = heading?.getAnimations().find(animation =>
+      animation instanceof CSSAnimation && animation.animationName === 'workspace-heading-in');
+    if (clock) {
+      active.addEventListener('animationstart', event => {
+        if (event.animationName !== 'workspace-dissolve-in' || clock.startTime === null
+          || !(event.target instanceof Element)) return;
+        const motion = event.target.getAnimations().find(candidate =>
+          candidate instanceof CSSAnimation && candidate.animationName === event.animationName);
+        if (motion && motion.startTime !== clock.startTime) motion.startTime = clock.startTime;
+      }, listener);
+      void clock.finished.then(finishEntrance, finishEntrance);
+    } else finishEntrance();
+    return () => { releaseLocal(); finishEntrance(); };
   }, [page]);
 
   const show = (p: string): React.CSSProperties => ({
@@ -88,17 +93,15 @@ function PageContent({ page, preselectSession, onClearPreselect, onNavigate }: {
 
   return (
     <div ref={containerRef} style={{ height: '100%' }}>
-      <div className="page-panel" data-page="agent" style={show('agent')}><div style={scrollArea}><DashboardPage active={page === 'agent'} onNavigate={onNavigate} /></div></div>
-      <div className="page-panel" data-page="chat" style={show('chat')}><div style={scrollArea}><ChatPage active={page === 'chat'} preselectSession={preselectSession ?? undefined} onClearPreselect={onClearPreselect} /></div></div>
-      <div className="page-panel" data-page="tools" style={show('tools')}><div style={scrollArea}><ToolsPage active={page === 'tools'} /></div></div>
-      <div className="page-panel" data-page="skills" style={show('skills')}><div style={scrollArea}><SkillsPage active={page === 'skills'} /></div></div>
-      <div className="page-panel" data-page="convection" style={show('convection')}><div style={scrollArea}><ConvectionPage active={page === 'convection'} onNavigate={onNavigate} preselectSession={page === 'convection' ? preselectSession : null} onClearPreselect={onClearPreselect} /></div></div>
-      <div className="page-panel" data-page="cyclone" style={show('cyclone')}><div style={scrollArea}><CyclonePage active={page === 'cyclone'} preselectOperation={page === 'cyclone' ? preselectSession : null} onClearPreselect={onClearPreselect} /></div></div>
-      <div className="page-panel" data-page="tradewind" style={show('tradewind')}><div style={scrollArea}><TradeWindPage /></div></div>
-      <div className="page-panel" data-page="tide" style={show('tide')}><div style={scrollArea}><TidePage active={page === 'tide'} preselectTask={page === 'tide' ? preselectSession : null} onClearPreselect={onClearPreselect} /></div></div>
-      <div className="page-panel" data-page="model" style={show('model')}><div style={scrollArea}><SettingsPage /></div></div>
-      <div className="page-panel" data-page="settings" style={show('settings')}><div style={scrollArea}>{page === 'settings' && <RuntimeSettingsPage />}</div></div>
-      <div className="page-panel" data-page="mcp" style={show('mcp')}><div style={scrollArea}><McpPage /></div></div>
+      {Object.keys(PAGE_TITLES).map(id => {
+        const active = page === id;
+        const Page = (id === 'settings' ? active : visited.has(id)) ? loadedWorkspacePage(id) : undefined;
+        const target = active ? preselectSession ?? undefined : undefined;
+        return <div key={id} className="page-panel" data-page={id} style={show(id)}>
+          {Page && <div style={scrollArea}><Page active={active} onNavigate={onNavigate}
+            preselectSession={target} preselectOperation={target} preselectTask={target} onClearPreselect={onClearPreselect} /></div>}
+        </div>;
+      })}
     </div>
   );
 }
@@ -106,56 +109,145 @@ function PageContent({ page, preselectSession, onClearPreselect, onNavigate }: {
 export default function App() {
   const { t } = useLocale();
   const [activePage, setActivePage] = useState('agent');
+  const activePageRef = useRef(activePage);
+  const [requestedPage, setRequestedPage] = useState(activePage);
+  const backgroundLayers = useRef<HTMLDivElement>(null);
+  const [atmosphereScene, setAtmosphereScene] = useState<AtmosphereScene>('console');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [navigationTarget, setNavigationTarget] = useState<{
     page: string; id: string;
   } | null>(null);
+  const [navigationError, setNavigationError] = useState<string | null>(null);
   const [skin, setSkin] = useState<SkinConfig>(getSkinConfig());
+  const routeTransition = useRef<ViewTransition | null>(null);
+  const workspaceViewport = useRef<HTMLDivElement>(null);
+  const navigationRevision = useRef(0);
   const pageInfo = PAGE_TITLES[activePage] ?? PAGE_TITLES.agent;
 
-  // 启动时加载皮肤配置 + 订阅变更
   useEffect(() => {
     loadSkinConfig().then(setSkin);
     return subscribeSkin(setSkin);
   }, []);
 
-  const handleNavigate = (page: string, sessionId?: string) => {
-    setActivePage(page);
-    setNavigationTarget(sessionId ? { page, id: sessionId } : null);
+  useEffect(scheduleIdleWorkspacePreloads, []);
+
+  useLayoutEffect(() => {
+    const viewport = workspaceViewport.current;
+    if (!viewport) return;
+    let width = viewport.clientWidth, height = viewport.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (width !== viewport.clientWidth || height !== viewport.clientHeight) {
+        // A snapshot taken before a sidebar or window resize has stale clip bounds.
+        routeTransition.current?.skipTransition();
+        width = viewport.clientWidth;
+        height = viewport.clientHeight;
+      }
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  const handleNavigate = async (page: string, sessionId?: string) => {
+    if (!Object.hasOwn(PAGE_TITLES, page)) return;
+    // Acknowledge the choice in the sidebar while the outgoing title and page are captured.
+    setRequestedPage(page);
+    setNavigationError(null);
+    const revision = ++navigationRevision.current;
+    routeTransition.current?.skipTransition();
+    if (page === activePageRef.current && !sessionId) return;
+    try {
+      const pending = preloadWorkspacePage(page);
+      if (pending) await pending;
+    } catch {
+      if (navigationRevision.current === revision) {
+        setRequestedPage(activePageRef.current);
+        setNavigationError(page);
+      }
+      return;
+    }
+    if (navigationRevision.current !== revision) return;
+    const outgoing = activePageRef.current;
+    const commit = () => {
+      if (navigationRevision.current !== revision) return;
+      if (page === 'agent' || page === 'chat' || page === 'convection' || page === 'cyclone' || page === 'tradewind' || page === 'tide') {
+        setAtmosphereScene(page === 'agent' ? 'console' : page === 'chat' ? 'monsoon' : page);
+      }
+      activePageRef.current = page;
+      setActivePage(page);
+      setNavigationTarget(sessionId ? { page, id: sessionId } : null);
+    };
+    if (page === outgoing || !workspaceViewport.current || !document.startViewTransition
+        || !CSS.supports('selector(:active-view-transition-type(workspace-switch))')
+        || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      commit();
+      return;
+    }
+    const releaseLabels = prepareWorkspaceDeparture(workspaceViewport.current, outgoing, revision);
+    const transition = document.startViewTransition({
+      types: ['workspace-switch'],
+      update: () => {
+        releaseLabels();
+        if (navigationRevision.current !== revision) return;
+        // The outgoing frame has been captured. Only the destination may start an entrance.
+        transition.types.add('workspace-arrival');
+        flushSync(commit);
+      },
+    });
+    routeTransition.current = transition;
+    const clear = () => {
+      releaseLabels();
+      if (routeTransition.current === transition) routeTransition.current = null;
+    };
+    void transition.ready.catch(() => {});
+    void transition.finished.then(clear, clear);
   };
 
   const bgType = skin.background?.type ?? 'none';
   const contourParams = skin.background?.contour;
   const windParams = skin.background?.wind;
+  const texture = skin.texture;
+  const useDefaultAtmosphere = bgType === 'none' && !hasSkinWallpaper(texture);
 
   return (
     <ErrorBoundary>
       <ConfirmProvider>
-      {skin.texture?.layers.includes('video') && skin.texture.video && (
-        <VideoBackground params={skin.texture.video} />
-      )}
-      {bgType === 'contour' && contourParams && (
-        <ContourBackground params={contourParams} />
-      )}
-      {bgType === 'wind' && windParams && (
-        <WindBackground params={windParams} />
-      )}
-      <div style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden' }}>
-        <Sidebar
-          activePage={activePage}
-          collapsed={sidebarCollapsed}
-          onNavigate={page => { setActivePage(page); setNavigationTarget(null); }}
-          onToggle={() => setSidebarCollapsed(value => !value)}
-        />
-        <div className="main-content" style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-          <Header title={t(pageInfo.title)} subtitle={t(pageInfo.subtitle)} onNavigate={handleNavigate} />
-          <div style={{ flex: 1, overflow: 'hidden' }}>
-            <PageContent page={activePage}
-              preselectSession={navigationTarget?.page === activePage ? navigationTarget.id : null}
-              onClearPreselect={() => setNavigationTarget(null)} onNavigate={handleNavigate} />
+        <div ref={backgroundLayers} style={{ display: 'contents' }}>
+          {useDefaultAtmosphere && <DefaultAtmosphere scene={atmosphereScene} lineOpacity={skin.atmosphereLineOpacity ?? 1} />}
+          {texture?.layers.includes('video') && texture.video?.id && (
+            <VideoBackground params={texture.video} />
+          )}
+          {bgType === 'contour' && contourParams && <ContourBackground params={contourParams} />}
+          {bgType === 'wind' && windParams && <WindBackground params={windParams} />}
+          {texture?.layers.includes('grid') && <div className="skin-grid-overlay" aria-hidden="true" />}
+        </div>
+        <div className="app-surfaces"
+          style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden' }}>
+          <Sidebar
+            activePage={requestedPage}
+            collapsed={sidebarCollapsed}
+            onNavigate={handleNavigate}
+            onWarm={page => { void preloadWorkspacePage(page)?.catch(() => {}); }}
+            onToggle={() => setSidebarCollapsed(value => !value)}
+          />
+          <div className="main-content"
+            onPointerDownCapture={() => routeTransition.current?.skipTransition()}
+            onKeyDownCapture={() => routeTransition.current?.skipTransition()}
+            style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+            <Header title={t(pageInfo.title)} subtitle={t(pageInfo.subtitle)} onNavigate={handleNavigate} />
+            <div ref={workspaceViewport} className="workspace-viewport" aria-busy={requestedPage !== activePage}>
+              {navigationError && <div role="alert" className="agent-detail__error"
+                style={{ position: 'absolute', top: 8, right: 18, zIndex: 2 }}>
+                {t('nav.loadPageFailed', { page: t(PAGE_TITLES[navigationError].title) })}
+              </div>}
+              <BackdropSourceContext.Provider value={activePage === 'chat' || activePage === 'cyclone' || activePage === 'convection' ? backgroundLayers : null}>
+                <PageContent page={activePage}
+                  preselectSession={navigationTarget?.page === activePage ? navigationTarget.id : null}
+                  onClearPreselect={() => setNavigationTarget(current => current === navigationTarget ? null : current)}
+                  onNavigate={handleNavigate} />
+              </BackdropSourceContext.Provider>
+            </div>
           </div>
         </div>
-      </div>
       </ConfirmProvider>
     </ErrorBoundary>
   );

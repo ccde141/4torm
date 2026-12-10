@@ -75,6 +75,56 @@ test('closing /api/tools/exec aborts the running executor', async (t) => {
   assert.equal(await fs.readFile(marker, 'utf8'), 'aborted');
 });
 
+test('a disconnected request cannot start a detached executor after catalog lookup', async t => {
+  const app = Fastify();
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-disconnected-tool-catalog-'));
+  app.decorate('dataDir', dataDir);
+  app.decorate('projectRoot', path.dirname(dataDir));
+  const catalogRead = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const disconnected = Promise.withResolvers<void>();
+  const catalogSettled = Promise.withResolvers<void>();
+  let executions = 0;
+  const realRead = fs.readFile.bind(fs);
+  t.mock.method(fs, 'readFile', async (...args: Parameters<typeof fs.readFile>) => {
+    if (args[0] === path.join(dataDir, 'tools', 'registry.json')) {
+      catalogRead.resolve();
+      await proceed.promise;
+      return '[]';
+    }
+    return realRead(...args);
+  });
+  const realReadDir = fs.readdir.bind(fs);
+  t.mock.method(fs, 'readdir', async (...args: Parameters<typeof fs.readdir>) => {
+    if (args[0] === path.join(dataDir, 'skills')) {
+      setImmediate(catalogSettled.resolve);
+      return [];
+    }
+    return realReadDir(...args);
+  });
+  app.addHook('onRequest', (_req, reply, done) => {
+    reply.raw.once('close', disconnected.resolve);
+    done();
+  });
+  await app.register(toolRoutes, { prefix: '/api/tools', backgroundGraceMs: 0,
+    executeTool: async () => { executions += 1; return 'fixture completed'; } });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(async () => { await app.close(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const address = app.server.address();
+  assert.ok(address && typeof address !== 'string');
+  const req = http.request({ host: '127.0.0.1', port: address.port, path: '/api/tools/exec', method: 'POST',
+    headers: { 'content-type': 'application/json' } });
+  req.on('error', () => {});
+  req.end(JSON.stringify({ tool: 'run_command', args: { command: 'fixture' },
+    observation: { scope: 'conversation', ownerId: 'disconnected-catalog-owner' } }));
+  await catalogRead.promise;
+  req.destroy();
+  await disconnected.promise;
+  proceed.resolve();
+  await catalogSettled.promise;
+  assert.equal(executions, 0);
+});
+
 test('terminating an observed command cancels its owned runner', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-tool-route-terminate-'));
   const dataDir = path.join(root, 'data');
@@ -95,10 +145,14 @@ test('terminating an observed command cancels its owned runner', async (t) => {
     method: 'POST', url: '/api/tools/exec',
     payload: {
       tool: 'run_command', args: { command: 'wait' }, observation: { scope: 'conversation', ownerId: 'owner-a' },
+      includeBackgroundControlHint: false,
     },
   });
   assert.equal(response.statusCode, 200);
-  assert.match(response.json().result, /后台运行/);
+  const receipt = response.json();
+  assert.match(receipt.result, /后台运行/);
+  assert.ok(receipt.result.includes(`executionId: ${receipt.executionId}`));
+  assert.doesNotMatch(receipt.result, /inspect_execution|wait_execution|terminate_execution/);
   const run = await waitForObservation('owner-a', 'wait');
 
   const foreign = await app.inject({ method: 'POST', url: `/api/tools/observations/${run.id}/terminate?scope=conversation&ownerId=owner-b` });
@@ -179,6 +233,7 @@ test('声明 detachable 的自定义工具使用同一后台生命周期', async
   const payload = response.json();
   assert.equal(response.statusCode, 200);
   assert.match(payload.result, /后台运行/);
+  assert.match(payload.result, /inspect_execution.*wait_execution.*terminate_execution/);
   assert.equal(executionObserver.get(payload.executionId)?.command, 'long_custom_tool');
   assert.equal(executionObserver.get(payload.executionId)?.promoted, true);
 

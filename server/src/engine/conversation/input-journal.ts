@@ -87,7 +87,9 @@ function validCheckpoint(value: unknown, ids: Set<string>): value is InputCheckp
   return typeof checkpoint.closed === 'boolean' && Array.isArray(checkpoint.includedIds)
     && checkpoint.includedIds.every(id => typeof id === 'string' && ids.has(id))
     && Array.isArray(checkpoint.context) && checkpoint.context.length <= 1_000
-    && checkpoint.context.every(validContextMessage);
+    && checkpoint.context.every(message => validContextMessage(message) && (message.humanInputId === undefined
+      || (message.role === 'user' && message.origin === 'human'
+        && typeof message.humanInputId === 'string' && ids.has(message.humanInputId))));
 }
 
 function validContextMessage(value: unknown): value is ContextMessage {

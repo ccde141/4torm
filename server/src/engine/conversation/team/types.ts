@@ -20,7 +20,7 @@ export interface MemberRun {
   id: string;
   runtimeId: string;
   task: string;
-  status: 'running' | TeamOutcome;
+  status: 'running' | 'snapshot' | TeamOutcome;
   startedAt?: string;
   updatedAt?: string;
   phase?: string;
@@ -29,6 +29,7 @@ export interface MemberRun {
   stopReason?: string;
 }
 export interface TeamMessage {
+  branchHistory?: boolean;
   id: string;
   memberId: string;
   runId: string;
@@ -47,6 +48,7 @@ export interface TeamMember extends MemberDefinition {
   run?: MemberRun;
 }
 export interface MemberReport {
+  branchHistory?: boolean;
   createdAt?: string;
   delivery?: { runId: string; includedAt?: string };
   requestId?: string;

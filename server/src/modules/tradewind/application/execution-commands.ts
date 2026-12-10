@@ -1,6 +1,7 @@
 export interface TradewindStartCommand {
   workflowId: string;
   initialInput?: string;
+  entryInput?: 'provided';
   mode?: 'manual' | 'auto';
   profileId?: string;
 }
@@ -23,7 +24,7 @@ export interface TradewindStartReceipt {
 export interface TradewindCommands {
   start(input: TradewindStartCommand, actor: TradewindCommandActor): Promise<TradewindStartReceipt>;
   stop(input: ExecutionCommand): Promise<{ stopped: true; executionId: string }>;
-  submitHumanGate(input: ExecutionCommand & { nodeId: string; content?: string }): Promise<{
+  submitHumanGate(input: ExecutionCommand & { nodeId: string; content?: string; reviewRevision?: string }, reviewer?: string): Promise<{
     accepted: true;
     nodeId: string;
   }>;
@@ -41,4 +42,8 @@ export interface TradewindCommands {
 
 export interface RoundCommand { executionId?: string; nodeId: string; runId: string }
 export interface ExecutionCommand { executionId: string }
+
+export function humanGateReviewer(context: { actor: { type: string; id: string }; requestId: string }): string {
+  return JSON.stringify([context.actor.type, context.actor.id, context.requestId]);
+}
 type RoundReceipt<K extends 'aborted' | 'paused'> = { nodeId: string; runId: string } & Record<K, true>;

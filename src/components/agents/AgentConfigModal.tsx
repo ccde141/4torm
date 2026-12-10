@@ -1,6 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
+import { AGENT_PROMPT_PROFILES, DEFAULT_AGENT_PROMPT_PROFILE,
+  type AgentPromptProfile } from '../../../server/src/shared/agent-prompt-profile';
 import { updateAgentConfig, createAgent, updateAgent } from '../../store/agent';
 import { getAllModels } from '../../llm';
+import { GlassOptionPicker } from '../common/GlassOptionPicker';
 import type { Agent, AgentConfig } from '../../types';
 import AgentConfigTabs, { type AgentConfigTab } from './AgentConfigTabs';
 import AgentPermissionField from './AgentPermissionField';
@@ -31,6 +34,9 @@ export default function AgentConfigModal(props: Props) {
   const [name, setName] = useState(agent?.name ?? '');
   const [role, setRole] = useState(agent?.role ?? '');
   const [description, setDescription] = useState(agent?.description ?? '');
+  const persistedProfile = agent?.config?.promptProfile;
+  const [promptProfile, setPromptProfile] = useState<AgentPromptProfile>();
+  const promptFieldId = useId();
   const [rolePrompt, setRolePrompt] = useState(agent?.config?.rolePrompt ?? (isCreate ? t('config.exampleRole') : ''));
   const [compactionPrompt, setCompactionPrompt] = useState(agent?.config?.compactionPrompt ?? '');
   const [workspace, setWorkspace] = useState(agent?.config?.workspace ?? (isCreate ? '' : `data/agents/${(agent as Agent).id}/.workspace/`));
@@ -43,9 +49,12 @@ export default function AgentConfigModal(props: Props) {
   const [avatarRemoved, setAvatarRemoved] = useState(false);
   const [avatarError, setAvatarError] = useState('');
   const [allModels, setAllModels] = useState<{ key: string; label: string }[]>([]);
-  const { allTools, checkedTools, setCheckedTools, catalogError } = useToolSelection(agent?.config, isCreate, tab === 'tools');
+  const { allTools, checkedTools, setCheckedTools, toolGrants, toolsChanged, markToolsSaved, usesAllTools,
+    catalogReady, catalogError, retryCatalog } = useToolSelection(agent?.config, isCreate, tab === 'tools');
   const { allSkills, checkedSkills, setCheckedSkills, skillPreviews } = useSkillSelection(agent?.config, isCreate);
   const mcp = useMcpToolCatalog(tab === 'tools');
+
+  useEffect(() => setPromptProfile(undefined), [persistedProfile]);
 
   useEffect(() => {
     getAllModels().then(setAllModels);
@@ -61,10 +70,9 @@ export default function AgentConfigModal(props: Props) {
   }, [embedded, onClose]);
 
   const handleSave = async () => {
-    if (saving || saved) return;
-    const config: AgentConfig = { masterPrompt: '', rolePrompt, compactionPrompt,
-      temperature: agent?.config?.temperature, tools: [...checkedTools],
-      toolMode: 'selected', skills: [...checkedSkills],
+    if (saving || saved || (isCreate && !catalogReady)) return;
+    const config: AgentConfig = { masterPrompt: '', promptProfile, rolePrompt, compactionPrompt,
+      temperature: agent?.config?.temperature, ...toolGrants, skills: [...checkedSkills],
       workspace: workspace || undefined, sandboxLevel };
     setSaveError('');
     setSaving(true);
@@ -75,16 +83,16 @@ export default function AgentConfigModal(props: Props) {
         savedAgent = await createAgent({ name: name || t('config.defaultName'), role, description, model, config });
       } else {
         const a = agent as Agent;
-        await updateAgentConfig(a.id, config, model, {
+        savedAgent = await updateAgentConfig(a.id, config, model, {
           name, role, description,
-        });
-        savedAgent = { ...a, name, role, description, model, config };
+        }, !toolsChanged);
       }
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : 'Agent 保存失败');
       setSaving(false);   // 失败：恢复，允许重试
       return;
     }
+    if (!isCreate) markToolsSaved(savedAgent.config ?? config);
     try {
       if (avatarDraft) {
         const version = await uploadAgentAvatar(savedAgent.id, avatarDraft);
@@ -130,11 +138,10 @@ export default function AgentConfigModal(props: Props) {
                 <input type="text" className="config-input config-input-full" value={description} onChange={e => setDescription(e.target.value)} placeholder={t('config.descriptionPlaceholder')} />
               </div>
               <div className="config-field" style={{ marginBottom: 'var(--space-4)' }}>
-                <label className="config-label">{t('config.model')}</label>
-                <select className="config-input config-input-full" value={model} onChange={e => setModel(e.target.value)}>
-                  <option value="">{t('config.notSelected')}</option>
-                  {allModels.map(m => (<option key={m.key} value={m.key}>{m.label}</option>))}
-                </select>
+                <span className="config-label">{t('config.model')}</span>
+                <GlassOptionPicker label={t('config.model')} value={model} onChange={setModel}
+                  options={[{ value: '', label: t('config.notSelected') },
+                    ...allModels.map(({ key, label }) => ({ value: key, label }))]} />
               </div>
               <div className="config-field" style={{ marginBottom: 'var(--space-4)' }}>
                 <label className="config-label">{t('config.workspace')}<span className="config-hint">{t('config.workspaceHint')}</span></label>
@@ -188,8 +195,27 @@ export default function AgentConfigModal(props: Props) {
 
           {tab === 'prompt' && (
             <div className="config-field" style={{ marginTop: 'var(--space-4)' }}>
-              <label className="config-label">{t('config.rolePrompt')}<span className="config-hint">{t('config.rolePromptHint')}</span></label>
-              <textarea className="config-textarea" value={rolePrompt}
+              <fieldset className="agent-prompt-profile" disabled={saving}>
+                <legend className="config-label">{t('config.promptProfile')}</legend>
+                <div className="agent-prompt-profile__options">
+                  {AGENT_PROMPT_PROFILES.map(profile => {
+                    const optionId = `${promptFieldId}-${profile}`;
+                    return <label className="agent-prompt-profile__option" key={profile}>
+                      <input type="radio" name={`${promptFieldId}-profile`} value={profile}
+                        checked={(promptProfile ?? persistedProfile ?? DEFAULT_AGENT_PROMPT_PROFILE) === profile}
+                        onChange={() => setPromptProfile(profile)}
+                        aria-labelledby={optionId} aria-describedby={`${optionId}-hint`} />
+                      <span>
+                        <strong id={optionId}>{t(`config.promptProfile.${profile}`)}</strong>
+                        <span className="config-hint" id={`${optionId}-hint`}>{t(`config.promptProfile.${profile}.hint`)}</span>
+                      </span>
+                    </label>;
+                  })}
+                </div>
+              </fieldset>
+              <label className="config-label" htmlFor={`${promptFieldId}-role`}>{t('config.rolePrompt')}
+                <span className="config-hint">{t('config.rolePromptHint')}</span></label>
+              <textarea className="config-textarea" id={`${promptFieldId}-role`} value={rolePrompt}
                 onChange={e => setRolePrompt(e.target.value)} rows={5}
                 placeholder={t('config.exampleRole')} />
               <label className="config-label" style={{ marginTop: 'var(--space-4)' }}>{t('config.compactionPrompt')}</label>
@@ -202,31 +228,36 @@ export default function AgentConfigModal(props: Props) {
           {tab === 'tools' && (
             <div className="config-field" style={{ marginTop: 'var(--space-4)' }}>
               <label className="config-label">{t('config.tools')}<span className="config-hint">{t('config.toolsHint')}</span></label>
-              {catalogError && <div className="agent-avatar-field__error" role="alert">
-                {t('config.toolCatalogFailed', { error: catalogError })}
-              </div>}
+              {usesAllTools && <p className="agent-tool-grants__hint">{t('config.allToolGrants')}</p>}
               <button type="button" className="config-btn config-btn-cancel" disabled={mcp.loading} onClick={mcp.refresh}>
                 {locale === 'en-US' ? (mcp.loading ? 'Loading MCP tools…' : 'Refresh MCP tools')
                   : (mcp.loading ? '正在获取 MCP 工具…' : '刷新 MCP 工具')}
               </button>
               {mcp.error && <div className="agent-avatar-field__error" role="alert">{mcp.error}</div>}
-              <AgentToolCapabilities allTools={allTools} checkedTools={checkedTools}
-                mcpGroups={mcp.groups} onChange={setCheckedTools} />
+              {catalogReady && <AgentToolCapabilities allTools={allTools} checkedTools={checkedTools}
+                mcpGroups={mcp.groups} onChange={setCheckedTools} />}
             </div>
           )}
+          {(tab === 'tools' || isCreate) && (catalogError
+            ? <div className="agent-tool-grants__load">
+              <span className="agent-avatar-field__error" role="alert">{t('config.toolCatalogFailed', { error: catalogError })}</span>
+              <button type="button" className="config-btn config-btn-cancel" onClick={retryCatalog}>{t('config.retryToolCatalog')}</button>
+            </div>
+            : !catalogReady && <p className="agent-tool-grants__hint" role="status">{t('config.loadingToolCatalog')}</p>)}
         </div>
 
         {saveError && <div className="agent-avatar-field__error" role="alert">{saveError}</div>}
         <div className="config-modal-footer">
           <button className="config-btn config-btn-cancel" onClick={close} disabled={saving}>
             {embedded ? t('dashboard.detail.backOverview') : t('common.cancel')}</button>
-          <button className={`config-btn config-btn-save ${saved ? 'config-btn-done' : ''}`} onClick={handleSave} disabled={saving || saved}>{saved ? t('config.saved') : saving ? t('config.saving') : isCreate ? t('config.createTitle') : t('config.save')}</button>
+          <button className={`config-btn config-btn-save ${saved ? 'config-btn-done' : ''}`} onClick={handleSave}
+            disabled={saving || saved || (isCreate && !catalogReady)}>{saved ? t('config.saved') : saving ? t('config.saving') : isCreate ? t('config.createTitle') : t('config.save')}</button>
         </div>
     </>
   );
   if (embedded) return content;
-  return <div className="config-modal-overlay" onClick={close}>
-    <div className="config-modal" onClick={e => e.stopPropagation()} style={{ maxHeight: '85vh' }}>
+  return <div className="config-modal-overlay secondary-panel-backdrop" onClick={close}>
+    <div className="config-modal glass-panel-backing" onClick={e => e.stopPropagation()} style={{ maxHeight: '85vh' }}>
       <div className="config-modal-header">
         <div><h3>{t('config.createTitle')}</h3>
           <p className="config-modal-subtitle">{t('config.stepByStep')}</p></div>

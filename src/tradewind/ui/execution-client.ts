@@ -47,9 +47,9 @@ export async function resumeNodeRound(
 }
 
 export async function abortMeetingRound(
-  nodeId: string, runId: string, fallback = '停止会议轮次失败',
+  executionId: string, nodeId: string, runId: string, fallback = '停止会议轮次失败',
 ): Promise<void> {
-  await invokeFeature('tradewind', 'abortMeetingRound', { nodeId, runId }, fallback);
+  await invokeFeature('tradewind', 'abortMeetingRound', { executionId, nodeId, runId }, fallback);
 }
 
 export async function sendNodeMessage(

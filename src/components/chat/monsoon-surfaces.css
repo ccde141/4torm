@@ -1,0 +1,108 @@
+@import './monsoon-code.css';
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Session and model menus live outside the workspace in the document top layer. */
+  :where(.monsoon-workspace, .monsoon-session-menu, .monsoon-model-popup) {
+    --work-enter-time: 288ms;
+    --work-exit-time: 176ms;
+    --motion-panel-exit: var(--work-exit-time);
+    --motion-fold-duration: 336ms;
+  }
+}
+
+/* Shared selection surfaces for Monsoon's Agent and session entries. */
+.monsoon-sidebar-surface {
+  position: relative; display: flex; flex: none; min-height: 0;
+  width: 280px; border-right: 1px solid var(--border-color);
+}
+.monsoon-agent-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--glass-text-secondary);
+}
+.monsoon-agent-item--active {
+  color: var(--color-text);
+  font-weight: var(--font-semibold);
+}
+/* Keep the sidebar entries' sizing while applying the shared frame. */
+.monsoon-workspace .monsoon-sidebar .work-tile {
+  position: relative;
+  --work-sheen: transparent;
+  --work-cut: 7px;
+  --work-radius: 8px;
+  border: 1px solid var(--work-stroke);
+  border-radius: var(--work-radius);
+  background: var(--work-tile-fill);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-small-text-shadow);
+  backdrop-filter: var(--glass-rail-item-filter);
+  -webkit-backdrop-filter: var(--glass-rail-item-filter);
+}
+.monsoon-workspace .monsoon-sidebar .work-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(115deg, rgb(225 236 250 / .085), transparent 62%);
+  opacity: 0;
+  transition: opacity var(--work-hover-time) var(--work-ease);
+}
+.monsoon-workspace .monsoon-sidebar .work-tile:is(:active, [aria-pressed="true"], [aria-current="true"])::before {
+  opacity: 1;
+  transition-duration: var(--work-press-time);
+}
+@media (hover: hover) {
+  .monsoon-workspace .monsoon-sidebar .work-tile:hover { --work-sheen: transparent; }
+  .monsoon-sidebar .work-tile:hover::before { opacity: .65; }
+}
+.monsoon-workspace .monsoon-sidebar .monsoon-session-item.work-tile {
+  --work-cut: 10px;
+  --work-radius: 12px;
+}
+/* A pointer press or keyboard focus takes priority over the row's staggered WAAPI fade. */
+.monsoon-session-row :is(.monsoon-session-item, .monsoon-session-more):is(:active, :focus-visible, [aria-current="true"], [aria-expanded="true"]) {
+  opacity: 1 !important;
+}
+.monsoon-sidebar .work-tile[data-indicator] {
+  --work-inlay: var(--work-lamp) calc(var(--work-cut) * .65),
+    transparent calc(var(--work-cut) + .5px);
+}
+.monsoon-workspace :is(.monsoon-sidebar, .monsoon-toolbar-actions) .work-control {
+  transition: var(--work-control-transition);
+}
+.monsoon-workspace :is(.monsoon-sidebar, .monsoon-toolbar-actions) .work-control:active:not(:disabled):not([aria-disabled="true"]) {
+  transition-duration: var(--work-press-time);
+}
+/* The hit target stays under the pointer as the newly selected content opens. */
+.monsoon-workspace .monsoon-sidebar .work-control:enabled:is(:hover, :active) {
+  translate: none;
+}
+.monsoon-sidebar .icon-add-btn:is(:hover, :active),
+.monsoon-toolbar-actions :is(.chat__workspace-btn, .chat__send-btn, .chat__stop-btn):is(:hover, :active):not(:disabled),
+.monsoon-toolbar-actions :is(.chat__send-btn, .chat__stop-btn):disabled {
+  transform: none;
+}
+
+.monsoon-session-item.session-item--active .session-item__title {
+  color: var(--color-text);
+}
+.monsoon-sidebar .monsoon-session-item :is(.session-item__meta, .session-item__tokens) {
+  color: var(--glass-text-muted);
+}
+
+/* Keep the side strokes off the scrollport's clip edge. */
+.monsoon-sidebar .session-list,
+.monsoon-agent-list {
+  padding: 6px 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .monsoon-workspace .monsoon-sidebar .work-tile::before { transition: none; }
+}

@@ -25,8 +25,12 @@ export default function RoomTimeline({ history, roundFeed, dispatches, highlight
   mediaScope?: ToolMediaScope;
 }) {
   const liveTurns = new Set((roundFeed ?? []).flatMap(message => message.turnId ? [message.turnId] : []));
+  // The saved human input has no turn ID. The acceptance event carries its canonical timestamp.
+  const input = roundFeed?.find(message => message.isHuman);
+  const storedInput = input?.timestamp === undefined ? undefined : history.findLast(message =>
+    message.isHuman && message.timestamp === input.timestamp && message.content === input.content);
   const messages: TimelineEntry[] = [
-    ...history.filter(message => !message.turnId || !liveTurns.has(message.turnId))
+    ...history.filter(message => message !== storedInput && (!message.turnId || !liveTurns.has(message.turnId)))
       .map((message, index) => ({ key: message.key, turnId: message.turnId, message, index, prefix: 'h' as const })),
     ...(roundFeed || []).map((message, index) => ({ key: message.key, turnId: message.turnId, message, index, prefix: 'r' as const })),
   ];
@@ -45,7 +49,7 @@ export default function RoomTimeline({ history, roundFeed, dispatches, highlight
         onOpenSeat={() => onOpenSeat(item.dispatch.targetSeatId)} />;
     }
     const { message, index, prefix } = item.message;
-    return <RoomFeedRow key={`${prefix}-${message.key}`} m={message} idx={index} prefix={prefix}
+    return <RoomFeedRow key={message.turnId ?? `${prefix}-${message.key}`} m={message} idx={index} prefix={prefix}
       editing={prefix === 'h' && editingMessageIndex === message.sourceIndex}
       editContent={editMessageContent} onEditContent={onEditContent}
       onStartEdit={() => onStartEdit(message)} onSaveEdit={onSaveEdit}

@@ -16,7 +16,7 @@ export default function TideTaskEditor({ value, onChange, onSave, onCancel, savi
 }) {
   const id = useId();
   const { t } = useLocale();
-  return <form className="tide-form tide-form--editor" aria-label={t('tide.detail.edit')} aria-busy={saving}
+  return <form className="glass-panel-backing tide-form tide-form--editor" aria-label={t('tide.detail.edit')} aria-busy={saving}
     onSubmit={event => { event.preventDefault(); onSave(); }}>
     <fieldset className="tide-form__body" disabled={saving}>
       <div className="tide-form__field">
@@ -24,7 +24,7 @@ export default function TideTaskEditor({ value, onChange, onSave, onCancel, savi
         <input id={`${id}-name`} value={value.name} onChange={event => onChange({ name: event.target.value })} />
       </div>
       <div className="tide-form__columns">
-        <section className="tide-form__section" aria-labelledby={`${id}-schedule`}>
+        <section className="glass-panel-backing tide-form__section" aria-labelledby={`${id}-schedule`}>
           <h3 id={`${id}-schedule`}><TideIcon name="calendar" />{t('tide.detail.schedule')}</h3>
           <TideScheduleFields value={value} onChange={onChange} />
           <div className="tide-form__editor-options">
@@ -39,7 +39,7 @@ export default function TideTaskEditor({ value, onChange, onSave, onCancel, savi
             {selfLoop && <p className="tide-form__hint">{t('tide.create.selfLoopDescription')}</p>}
           </div>
         </section>
-        <section className="tide-form__section tide-form__instructions">
+        <section className="glass-panel-backing tide-form__section tide-form__instructions">
           <label className="tide-form__section-label" htmlFor={`${id}-prompt`}><TideIcon name="message" />{t('tide.create.promptLabel')}</label>
           <textarea id={`${id}-prompt`} rows={8} value={value.prompt} onChange={event => onChange({ prompt: event.target.value })} />
         </section>

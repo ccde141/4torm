@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { CollaborationActivityFeed } from './activity.js';
 import { frameworkErrorFromUnknown } from '../shared/framework-error.js';
 import { observationOutput, observationSourceError } from './observation-output.js';
 import { inspectOperationFact, verifiedOperationOutput } from './operation-output.js';
-import { AgentToolOutput } from './contracts.js';
+import { AgentToolOutput, isCollaborationFeatureId } from './contracts.js';
 import {
   resolveObservationQuery,
   resolveOutputBudget,
@@ -13,8 +14,12 @@ import type {
   CollaborationFeature,
   CollaborationPermission,
   FeatureManifest,
+  FeatureArtifactSnapshot,
   FeatureModule,
   ModuleCall,
+  ModuleMethodKind,
+  ModuleOutputMode,
+  OperationReceiptExtension,
   ObservationEnvelope,
   ObservationQueryInput,
   OperationIdentity,
@@ -44,7 +49,8 @@ export class CollaborationRouter {
   private readonly modules = new Map<CollaborationFeature, FeatureModule>();
 
   constructor(modules: FeatureModule[] = [], private readonly presencePort?: AgentPresencePort,
-    private readonly settingsPort?: GlobalSettingsPort) {
+    private readonly settingsPort?: GlobalSettingsPort,
+    readonly activity = new CollaborationActivityFeed()) {
     for (const featureModule of modules) this.register(featureModule);
   }
 
@@ -58,12 +64,19 @@ export class CollaborationRouter {
 
   register(featureModule: FeatureModule): void {
     const feature = featureModule.manifest.id;
+    if (!isCollaborationFeatureId(feature)) {
+      throw routerError('FEATURE_MODULE_ID_INVALID', 'validation', '功能模组标识无效');
+    }
     if (this.modules.has(feature)) {
       throw routerError('FEATURE_MODULE_DUPLICATE', 'conflict', '功能模组重复注册', feature);
     }
     validateModule(featureModule);
     this.assertUniqueAgentTools(featureModule);
     this.modules.set(feature, featureModule);
+  }
+
+  registeredFeatures(): CollaborationFeature[] {
+    return [...this.modules.keys()];
   }
 
   prepareTransport(
@@ -107,7 +120,9 @@ export class CollaborationRouter {
 
   agentAccess(feature: CollaborationFeature, methodId: string): {
     tool: string;
+    kind: ModuleMethodKind;
     permission: CollaborationPermission;
+    outputMode: ModuleOutputMode;
   } {
     const method = this.modules.get(feature)?.manifest.methods
       .find(candidate => candidate.id === methodId);
@@ -115,7 +130,7 @@ export class CollaborationRouter {
       throw routerError('FEATURE_AGENT_METHOD_UNAVAILABLE', 'permission',
         '此功能调用口未向 Agent 开放', feature);
     }
-    return { tool: method.agentTool.name, permission: method.permission };
+    return { tool: method.agentTool.name, kind: method.kind, permission: method.permission, outputMode: method.output.mode };
   }
 
   private assertUniqueAgentTools(featureModule: FeatureModule): void {
@@ -170,7 +185,7 @@ export class CollaborationRouter {
     };
   }
 
-  async invoke(call: ModuleCall, context: CollaborationContext): Promise<unknown> {
+  async invoke(call: ModuleCall, context: CollaborationContext, beforeInvoke?: () => Promise<void>): Promise<unknown> {
     assertEnabled(call.feature, context);
     const featureModule = this.modules.get(call.feature);
     if (!featureModule) {
@@ -184,6 +199,11 @@ export class CollaborationRouter {
     const handler = featureModule.handlers[method.id]!;
     const input = parseInput(handler, call.input, call.feature, method.id);
     const budget = resolveOutputBudget(method.output.budget, call.budget);
+    context.signal?.throwIfAborted();
+    if (beforeInvoke) {
+      await beforeInvoke();
+      context.signal?.throwIfAborted();
+    }
     const output = await handler.invoke({ ...context, budget }, input);
     // An operation handle is accepted only after its owning fact port can inspect it.
     return method.output.mode === 'operation'
@@ -237,7 +257,7 @@ export class CollaborationRouter {
       );
     }
     const fact = await inspectOperationFact(
-      featureModule.operations, feature, 'inspectOperation', identity,
+      featureModule.operations, feature, 'inspectOperation', identity, context.signal, context,
     );
     if (!fact) {
       throw routerError('FEATURE_OPERATION_NOT_FOUND', 'not_found', '运行句柄不存在或已被更新', feature);
@@ -263,9 +283,43 @@ export class CollaborationRouter {
       );
     }
     const result = await waitForOperation(
-      featureModule.operations, feature, identity, timeoutMs, context.signal,
+      featureModule.operations, feature, identity, timeoutMs, context,
     );
     return { ...result, fact: selectProbe(result.fact, { audience: context.audience }) };
+  }
+
+  subscribeOperation(
+    feature: CollaborationFeature, identity: OperationIdentity,
+    context: CollaborationContext, listener: () => void,
+  ): (() => void) | undefined {
+    assertEnabled(feature, context);
+    assertPermission('observe', context, feature);
+    return this.modules.get(feature)?.operations?.subscribe?.(identity, listener);
+  }
+
+  artifactReadAction(feature: CollaborationFeature): string | undefined {
+    return this.modules.get(feature)?.artifact?.readAction;
+  }
+
+  async readArtifact(feature: CollaborationFeature, resourceId: string, revision: string,
+    context: CollaborationContext): Promise<FeatureArtifactSnapshot> {
+    assertEnabled(feature, context);
+    assertPermission('observe', context, feature);
+    const port = this.modules.get(feature)?.artifact;
+    if (!port) throw routerError('FEATURE_ARTIFACT_UNAVAILABLE', 'not_found', '功能区未提供可交接的产物', feature);
+    context.signal?.throwIfAborted();
+    const snapshot = await port.read(resourceId, revision, context);
+    if (snapshot.artifactId !== resourceId || snapshot.revision !== revision) {
+      throw routerError('FEATURE_ARTIFACT_VERSION_CHANGED', 'conflict', '产物标识或版本已变化', feature);
+    }
+    return snapshot;
+  }
+
+  async operationReceiptExtension(feature: CollaborationFeature, fact: ProbeItem,
+    context: CollaborationContext): Promise<OperationReceiptExtension | undefined> {
+    assertEnabled(feature, context);
+    assertPermission('observe', context, feature);
+    return this.modules.get(feature)?.operations?.receiptExtension?.(structuredClone(fact), context);
   }
 
   async listOperationRecords(

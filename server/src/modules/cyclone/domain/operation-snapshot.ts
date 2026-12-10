@@ -54,6 +54,10 @@ export interface CycloneRunSnapshot extends CycloneExecutionSnapshot {
   status: CycloneRunStatus;
   updatedAt: string;
   error?: string;
+  /** The persisted question and context left by this round. */
+  pendingInput?: string;
+  /** Set only when this round is answering the same persisted question. */
+  continuesRunId?: string;
   /** Agents that actually started a room turn, captured at execution time. */
   agentIds?: string[];
 }

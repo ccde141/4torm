@@ -3,7 +3,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 type DetailPhase = 'opening' | 'open' | 'closing';
 type Bounds = { left: number; top: number; width: number; height: number };
 type Frame = { left: string; top: string; width: string; height: string;
-  opacity: string; clipPath: string; borderRadius: string };
+  opacity: string; clipPath: string; borderRadius: string; backdropFilter: string };
 interface DetailMotion {
   element: HTMLDialogElement;
   previous: HTMLElement | null;
@@ -39,11 +39,12 @@ function sourceFrame(seatId: string): Frame | undefined {
   }
   if (right <= left || bottom <= top) return;
   const crop = [top - bounds.top, bounds.right - right, bounds.bottom - bottom, left - bounds.left];
+  const style = getComputedStyle(element);
   return { ...frameAt(bounds), clipPath: 'inset(' + crop.map(value => Math.max(0, value) + 'px').join(' ') + ')',
-    borderRadius: getComputedStyle(element).borderRadius };
+    borderRadius: style.borderRadius, backdropFilter: style.backdropFilter };
 }
 
-function frameAt(bounds: Bounds, opacity = '1'): Frame {
+function frameAt(bounds: Bounds, opacity = '1'): Omit<Frame, 'backdropFilter'> {
   return { left: bounds.left + 'px', top: bounds.top + 'px', width: bounds.width + 'px',
     height: bounds.height + 'px', opacity, clipPath: 'inset(0px 0px 0px 0px)', borderRadius: '16px' };
 }
@@ -52,7 +53,7 @@ function captureFrame(element: HTMLElement): Frame {
   const style = getComputedStyle(element);
   return { ...frameAt(element.getBoundingClientRect(), style.opacity),
     clipPath: style.clipPath === 'none' ? 'inset(0px 0px 0px 0px)' : style.clipPath,
-    borderRadius: style.borderRadius };
+    borderRadius: style.borderRadius, backdropFilter: style.backdropFilter };
 }
 
 function placeFrame(element: HTMLElement, frame: Frame) {
@@ -60,7 +61,7 @@ function placeFrame(element: HTMLElement, frame: Frame) {
 }
 
 function clearFrame(element: HTMLElement) {
-  for (const property of ['inset', 'margin', 'left', 'top', 'width', 'height', 'opacity', 'clip-path', 'border-radius',
+  for (const property of ['inset', 'margin', 'left', 'top', 'width', 'height', 'opacity', 'clip-path', 'border-radius', 'backdrop-filter',
     '--cy-detail-width', '--cy-detail-height']) element.style.removeProperty(property);
 }
 
@@ -125,8 +126,9 @@ function playMotion(motion: DetailMotion, from: Frame, to: Frame, duration: numb
     return;
   }
   try {
+    const easing = getComputedStyle(motion.element).getPropertyValue('--ease-emphasized').trim();
     motion.animation = motion.element.animate([from, to], {
-      duration, easing: 'cubic-bezier(.05,.7,.1,1)', fill: 'both',
+      duration, easing, fill: 'both',
     });
     motion.animation.onfinish = finish;
     motion.timer = window.setTimeout(finish, duration + 100);

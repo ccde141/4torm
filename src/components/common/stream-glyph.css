@@ -1,0 +1,173 @@
+.stream-glyph {
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.15em;
+  overflow: visible;
+}
+/* A second vector stroke keeps the moving lines visible over pale wallpaper. */
+.stream-glyph__outline { stroke: rgb(7 11 16 / .78); stroke-width: 2.65; }
+
+.stream-glyph__vane, .stream-glyph__echo, .stream-glyph__revision, .stream-glyph__pencil {
+  transform-box: view-box;
+  transform-origin: 8px 8px;
+}
+.stream-glyph__pencil { transform-origin: 4px 11.6px; }
+
+.stream-glyph[data-active] .stream-glyph__pressure {
+  stroke-dasharray: 10 6;
+  animation: stream-pressure 1.6s linear infinite;
+}
+.stream-glyph[data-active] .stream-glyph__pressure--lower { animation-delay: -.8s; }
+.stream-glyph[data-active] .stream-glyph__vane { animation: stream-vane 1.6s cubic-bezier(.45, 0, .25, 1) infinite; }
+.stream-glyph[data-active] .stream-glyph__filament {
+  stroke-dasharray: 6 2;
+  animation: stream-filament 1s linear infinite;
+}
+.stream-glyph[data-active] .stream-glyph__rays > path { animation: stream-ray 1.35s ease-out infinite; }
+.stream-glyph[data-active] .stream-glyph__rays > :nth-child(2) { animation-delay: -.45s; }
+.stream-glyph[data-active] .stream-glyph__rays > :nth-child(3) { animation-delay: -.9s; }
+.stream-glyph[data-active] .stream-glyph__pencil { animation: stream-pencil 1.2s cubic-bezier(.45, 0, .25, 1) infinite; }
+.stream-glyph[data-active] .stream-glyph__ink-line {
+  stroke-dasharray: 12;
+  animation: stream-underline 1.2s ease-out infinite;
+}
+.stream-glyph[data-active] .stream-glyph__scan { animation: stream-scan 1.3s linear infinite; }
+.stream-glyph[data-active] .stream-glyph__revision { animation: stream-revision 1.2s ease-out infinite; }
+.stream-glyph[data-active] .stream-glyph__command { animation: stream-command 1s steps(1, end) infinite; }
+.stream-glyph[data-active] .stream-glyph__echo { animation: stream-echo 1.25s cubic-bezier(.22, .75, .35, 1) infinite; }
+.stream-glyph[data-active] .stream-glyph__echo--outer { animation-delay: -.5s; }
+.stream-glyph[data-active] .stream-glyph__link {
+  stroke-dasharray: 2.5 5.5;
+  animation: stream-link 1.15s linear infinite;
+}
+.stream-glyph[data-active] .stream-glyph__receiver { animation: stream-receiver 1.15s ease-out infinite; }
+
+@keyframes stream-pressure {
+  0% { opacity: .58; stroke-dashoffset: 0; }
+  50% { opacity: 1; }
+  100% { opacity: .58; stroke-dashoffset: -16; }
+}
+@keyframes stream-vane {
+  0%, 100% { transform: rotate(-19deg); }
+  45% { transform: rotate(20deg); }
+}
+@keyframes stream-filament { to { stroke-dashoffset: -8; } }
+@keyframes stream-ray { 0%, 100% { opacity: .2; } 26%, 43% { opacity: 1; } }
+@keyframes stream-pencil {
+  0%, 100% { transform: translateX(-.8px) rotate(-5deg); }
+  44% { transform: translate(.8px, -.35px) rotate(5deg); }
+}
+@keyframes stream-underline {
+  0% { stroke-dashoffset: 9; }
+  60%, 100% { stroke-dashoffset: 0; }
+  100% { opacity: .2; }
+}
+@keyframes stream-scan {
+  0%, 100% { transform: translateY(-2.7px); }
+  50% { transform: translateY(2.9px); }
+}
+@keyframes stream-revision {
+  0%, 100% { transform: scale(.78); opacity: .4; }
+  38% { transform: scale(1.18); opacity: 1; }
+}
+@keyframes stream-command { 0%, 100% { opacity: 1; } 50% { opacity: .16; } }
+@keyframes stream-echo {
+  0% { opacity: .85; transform: scale(.72); }
+  30% { opacity: 1; }
+  100% { opacity: .22; transform: scale(1.17); }
+}
+@keyframes stream-link { 0% { stroke-dashoffset: 8; } 100% { stroke-dashoffset: 0; } }
+@keyframes stream-receiver { 0%, 100% { opacity: .46; } 68% { opacity: 1; } }
+
+.stream-caret {
+  display: none;
+  opacity: 0;
+  vertical-align: -.18em;
+  margin-inline-start: 2px;
+  transform: skewX(-10deg);
+  transition: opacity 120ms ease-out, display 120ms allow-discrete;
+}
+.stream-caret .stream-glyph__outline { stroke-width: 3; }
+.stream-caret[data-active] {
+  display: inline-block;
+  opacity: 1;
+  animation: stream-caret-breathe 1.1s ease-in-out infinite;
+}
+@keyframes stream-caret-breathe {
+  0%, 100% { opacity: 1; transform: skewX(-10deg) scaleY(1); }
+  50% { opacity: .22; transform: skewX(-10deg) scaleY(.8); }
+}
+
+.stream-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  min-inline-size: 0;
+}
+.stream-feedback__main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-inline-size: 0;
+  flex: 1;
+}
+.stream-feedback__copy, .stream-feedback__target, .stream-feedback__tool {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stream-feedback__copy--rotate { animation: stream-copy-arrive 220ms var(--ease-emphasized, ease-out) both; }
+@keyframes stream-copy-arrive { from { opacity: 0; transform: translateY(3px); } }
+.stream-feedback__tool, .stream-feedback__fact {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+.stream-feedback__tool {
+  max-inline-size: 48%;
+  flex: 0 1 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--border-radius-xs, 5px);
+}
+.stream-feedback__target { color: var(--glass-text-secondary, currentColor); }
+.stream-feedback__fact { flex: none; white-space: nowrap; text-align: end; }
+
+.stream-feedback.stream-feedback--floating,
+.compaction-status {
+  padding: 6px 12px;
+  background: var(--glass-panel-surface);
+  -webkit-backdrop-filter: var(--glass-panel-filter);
+  backdrop-filter: var(--glass-panel-filter);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--border-radius-md, 10px);
+  box-shadow: var(--glass-panel-edge);
+  color: var(--color-text-primary);
+  text-shadow: var(--glass-small-text-shadow);
+}
+.stream-feedback--floating :is(.stream-feedback__fact, .stream-feedback__target) {
+  color: color-mix(in srgb, var(--color-text-primary) 82%, var(--color-text-secondary));
+}
+.stream-feedback--floating .stream-feedback__fact {
+  max-inline-size: 48%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.stream-feedback--floating .stream-feedback__tool {
+  background: rgb(225 236 250 / .10);
+  border-color: rgb(225 236 250 / .20);
+  color: var(--color-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-glyph *, .stream-caret, .stream-feedback__copy--rotate {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .stream-glyph__outline { display: none; }
+}

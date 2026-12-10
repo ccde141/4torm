@@ -103,6 +103,7 @@ test('provider configuration failure falls back to a marked canonical estimate',
 test('supervisor estimates observe pending information without consuming it or changing goal state', async t => {
   const { dataDir, workshop } = await fixture(t);
   const release = registerSupervisorTools(dataDir, { definitions: [],
+    definitionsFor: () => [],
     call: async () => { throw new Error('Read must not execute tools'); },
     report: async () => { throw new Error('Read must not send messages'); } });
   t.after(release);

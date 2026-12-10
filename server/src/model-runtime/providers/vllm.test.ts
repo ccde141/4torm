@@ -88,7 +88,7 @@ test('vLLM applies only request-owned generation controls', () => {
   assert.equal(explicit.temperature, 0.7);
 });
 
-test('vLLM auto fields inherit the loaded model and server defaults', () => {
+test('vLLM enables thinking by default and inherits other server defaults', () => {
   assert.equal(resolveMaxOutputTokens(identity), 2048);
   assert.equal(resolveRequestTemperature(identity), undefined);
   const body = normalizeChatRequestBody(identity, {
@@ -97,4 +97,25 @@ test('vLLM auto fields inherit the loaded model and server defaults', () => {
   for (const key of ['temperature', 'top_p', 'top_k', 'min_p', 'repetition_penalty', 'reasoning_effort']) {
     assert.equal(key in body, false);
   }
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true });
+});
+
+test('vLLM leaves thinking off when explicitly disabled by effort or template parameters', () => {
+  const source = { model: identity.model, messages: [] };
+  const configuredOff = normalizeChatRequestBody({ ...identity,
+    generationDefaults: { reasoningEffort: 'none' },
+  }, source);
+  assert.equal(configuredOff.reasoning_effort, 'none');
+  assert.equal(configuredOff.chat_template_kwargs, undefined);
+
+  const customOff = normalizeChatRequestBody({ ...identity,
+    customRequestParameters: { reasoning_effort: 'none' },
+  }, source);
+  assert.equal(customOff.reasoning_effort, 'none');
+  assert.equal(customOff.chat_template_kwargs, undefined);
+
+  const templateOff = normalizeChatRequestBody({ ...identity,
+    customRequestParameters: { chat_template_kwargs: { enable_thinking: false } },
+  }, { ...source, chat_template_kwargs: { custom: true } });
+  assert.deepEqual(templateOff.chat_template_kwargs, { custom: true, enable_thinking: false });
 });

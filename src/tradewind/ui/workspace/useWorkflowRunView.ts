@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { readWorkflowRun, type WorkflowRun } from './records/records-client';
 
 export function useWorkflowRunView(workflowId: string, activeExecutionId: string | null, phase: string) {
-  const [history, setHistory] = useState<Record<string, WorkflowRun>>({});
+  const [history, setHistory] = useState<Record<string, WorkflowRun | string>>({});
   const [accepted, setAccepted] = useState<Record<string, WorkflowRun>>({});
   const [refreshes, setRefreshes] = useState<Record<string, number>>({});
   const refresh = refreshes[workflowId] ?? 0;
-  const selected = history[workflowId];
-  const executionId = selected?.executionId ?? activeExecutionId;
+  const selection = history[workflowId];
+  const selected = typeof selection === 'object' ? selection : undefined;
+  const executionId = typeof selection === 'string' ? selection : selected?.executionId ?? activeExecutionId;
   const identity = `${workflowId}:${executionId ?? ''}`;
   const [snapshot, setSnapshot] = useState<{ identity: string; run?: WorkflowRun; error?: string }>({ identity: '' });
   useEffect(() => {
@@ -31,6 +32,7 @@ export function useWorkflowRunView(workflowId: string, activeExecutionId: string
       setHistory(previous => { const next = { ...previous }; delete next[value.workflowId]; return next; });
     },
     select: (value: WorkflowRun) => setHistory(previous => ({ ...previous, [value.workflowId]: value })),
+    selectExecution: (id: string, executionId: string) => setHistory(previous => ({ ...previous, [id]: executionId })),
     latest: (targetWorkflowId = workflowId) => {
       setHistory(previous => { const next = { ...previous }; delete next[targetWorkflowId]; return next; });
       setRefreshes(previous => ({ ...previous, [targetWorkflowId]: (previous[targetWorkflowId] ?? 0) + 1 }));

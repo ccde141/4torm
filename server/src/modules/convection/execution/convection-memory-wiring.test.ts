@@ -12,11 +12,10 @@ test('对流参与者的 native 与 text 双路径都执行私有记忆工具', 
   }
 });
 
-test('对流参与者召回记忆并把记忆工具加入本轮授权清单', () => {
+test('对流把参会者的主动记忆工具加入本轮授权清单', () => {
   const context = read('participant-context.ts');
   const round = read('public-round.ts');
   assert.match(context, /withConvectionMemoryTools/);
-  assert.match(context, /buildConvectionMemoryPrompt/);
   assert.match(round, /toolDefs\.map\(tool => tool\.name\)/);
 });
 
@@ -26,7 +25,7 @@ test('会长保持会议内私聊上下文且不接入长期记忆或工具循�
   assert.doesNotMatch(chair, /runConvectionReAct/);
   assert.match(chair, /callLLM/);
   assert.match(chair, /session\.chairMessages/);
-  assert.match(chair, /buildConvectionChairMessages\(session, agent\.name\)/);
+  assert.match(chair, /buildConvectionChairMessages\(session, agent\)/);
   const requestContext = read('request-context.ts');
   assert.match(requestContext, /buildConvectionChairContext\(session,/);
   assert.match(requestContext, /buildConvectionChairPrompt/);

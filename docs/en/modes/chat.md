@@ -2,19 +2,23 @@
 
 ## What Monsoon Is
 
-Monsoon is where you have an ongoing conversation with one agent. You can talk with it, ask it to read information, modify files, use tools, or organize a team for the current conversation when useful.
+Monsoon is where you have an ongoing conversation with one agent. You can talk with it, ask it to read information, modify files, use tools, or organize an agent team for the current conversation when useful.
 
 The same agent can have multiple independent conversations. Messages, execution details, the taskboard, and the selected model belong to each conversation. Those conversations share the agent's long-term configuration and default workspace from the console.
 
 ## Start a Conversation
 
-Open Monsoon and select an agent on the left. Open an existing conversation from the list, or use the plus button to create a new one. You can change the model for this conversation at the top without changing the agent's default model in the console.
+Open Monsoon and select an agent on the left. Open an existing conversation from the list, use the plus button to create a new one, or branch from an existing conversation to explore another direction. You can change the model for this conversation at the top without changing the agent's default model in the console.
+
+<DocVideo src="/media/monsoon-chat.mp4" caption="Switch agents, open an existing conversation, and watch live tool calls and streaming replies" />
 
 ## Send Images
 
 Select images with the attachment button, paste them, or drag them into the composer. You can preview and remove individual images before sending. A message sent while the agent is replying cannot include images; send them as a new message after the current run ends.
 
-A message can include up to four PNG, JPEG, WebP, or GIF images, each no larger than 8 MB. Images are saved with the conversation and remain viewable when you reopen it. The selected model must also support image input for the agent to understand them.
+A message can include up to 16 PNG, JPEG, WebP, or GIF images, each no larger than 8 MB. Images are saved with the conversation and remain viewable when you reopen it. The selected model must also support image input for the agent to understand them.
+
+When only some images can be sent, the conversation shows how many were sent and how many were left out. Use **Reattach unsent images** to put the remaining images from the original message back in the composer. For work that needs the whole set, select **Require all images** before sending. If the whole set cannot be sent, the turn stops before inference.
 
 Click an image preview to view the original image. The viewer provides **Open in new tab** and **Close image** buttons in the upper-right corner. You can also press **Esc** to exit. After closing the image, you can continue working in the window underneath.
 
@@ -32,11 +36,13 @@ Long-running commands that support background execution return an execution ID. 
 
 You can send additional text while the agent is replying. The message will be offered to the current run; if that run has just ended, it becomes the next turn. Input whose delivery has not been confirmed remains visible so you can check or handle it. Images and conversation commands such as `/compact` must wait until the current run ends.
 
-## Work with a Team
+## Work with an Agent Team
 
-For work that benefits from division of responsibility, the main agent can create a team in the current conversation and assign work. Members handle their assigned parts; the main agent coordinates them, checks their reports, and delivers the final result.
+For work that benefits from division of responsibility, the main agent can create an agent team in the current conversation and assign work. Members handle their assigned parts; the main agent coordinates them, checks their reports, and delivers the final result.
 
-The team entry at the top of the conversation shows members, assignments, member conversations, and reports.
+The Collaboration panel at the top of the conversation brings together this conversation's agent team assignments and work sent to other workspaces, letting you inspect members, assignments, member conversations, and reports in one place.
+
+<DocVideo src="/media/monsoon-collab.mp4" caption="Inspect live agent-team progress and expandable reports from the Collaboration panel" />
 
 ## Let an Agent Coordinate Across Workspaces
 
@@ -44,10 +50,12 @@ Describe your goal in Monsoon and let the agent choose a collaboration mode, div
 
 In the Console, select the agent card, open **Tools**, enable the Convection, Cyclone, Tradewind, or Tide capabilities you need, and save.
 
+In the composer, **Collaboration preference** defaults to **Auto**, which lets the agent choose how to handle the task. Choose **Agent Team** to favor splitting work among team members, or **Feature-area collaboration** to favor another workspace. You can change this after the current reply finishes. For requests sent to Cyclone or Tradewind, choose the coordinator model under **Settings → Delegation**.
+
 | Workspace | What the agent can do |
 |---|---|
 | **Convection** | Create meetings, arrange members and speaking order, start discussions, chat privately with the meeting assistant, and read selected discussion rounds. |
-| **Cyclone** | Set up workshops, seats, and rooms; configure a supervisor and delegate coordination or assign seats directly; inspect project activity, bulletins, and deliveries. |
+| **Cyclone** | Set up workshops, seats, and rooms; ask a supervisor to coordinate or assign work to individual seats; inspect project activity, bulletins, and deliveries. |
 | **Tradewind** | Create, adjust, and start either workflow mode; manage loop profiles; read runs, envelopes, and archived conversations; add information to nodes or meetings. You release pause points. |
 | **Tide** | Create interval or daily tasks, adjust, pause, enable, or run them immediately, and inspect records. Results stay in an independent Tide conversation or append to a designated Monsoon conversation. |
 

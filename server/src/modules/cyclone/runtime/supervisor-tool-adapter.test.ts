@@ -42,6 +42,7 @@ test('主管作用域工具从 manifest 派生并拒绝跨工作室和未知工�
   assert.ok(names.includes('retire_collaboration_seat'));
   assert.ok(names.includes('dispatch') && names.includes('contact_read'));
   assert.ok(!names.includes('list_collaboration_workshops') && !names.includes('create_collaboration_group'));
+  assert.ok(!names.includes('delete_collaboration_workshop') && !names.includes('stop_collaboration_execution'));
   assert.ok(port.definitions.every(tool => !Object.hasOwn(tool.parameters?.properties ?? {}, 'workshopId')));
   assert.equal((await port.call(workshop.id, 'update_collaboration_seat', {
     workshopId: other.id, seatId: otherSeat.id, duty: '不可注入',
@@ -49,7 +50,7 @@ test('主管作用域工具从 manifest 派生并拒绝跨工作室和未知工�
   assert.equal((await port.call(workshop.id, 'update_collaboration_seat', {
     seatId: otherSeat.id, duty: '不可跨项目',
   })).ok, false);
-  assert.equal((await port.call(workshop.id, 'deleteWorkshop', {})).ok, false);
+  assert.equal((await port.call(workshop.id, 'delete_collaboration_workshop', {})).ok, false);
   assert.equal((await loadSeat(dataDir, other.id, otherSeat.id))?.duty, undefined);
   assert.equal((await loadSeat(dataDir, workshop.id, seat.id))?.duty, undefined);
 });
@@ -134,6 +135,34 @@ test('主管压缩和移除工位复用原接口，历史归档可恢复', async
   assert.match(archived.messages[0].content, /保留的项目摘要/);
   const backups = await fs.readdir(workshopBakDir(dataDir, workshop.id));
   assert.ok(backups.some(name => name.endsWith('.json')));
+});
+
+test('旧 Agent 目标默认无管理权限，拒绝直接调用和混合公告操作', async t => {
+  const { dataDir, feature, workshop, seat, port } = await fixture(t);
+  await mutateSupervisor(dataDir, workshop.id, current => {
+    current.goalOrigin = { kind: 'agent', agentId: 'agent-b', sessionId: 'old-goal' };
+  });
+  const reset = await port.call(workshop.id, 'reset_collaboration_seat', { seatId: seat.id });
+  assert.equal(reset.ok, false);
+  const retire = await port.call(workshop.id, 'retire_collaboration_seat', { seatId: seat.id });
+  assert.equal(retire.ok, false);
+  assert.ok(await loadSeat(dataDir, workshop.id, seat.id));
+
+  const post = await port.call(workshop.id, 'post_collaboration_bulletin', { text: '原有公告' });
+  assert.equal(post.ok, true, post.result);
+  const { entry } = JSON.parse(post.result) as { entry: { id: string } };
+  const mutate = (operations: unknown[]) => port.call(workshop.id, 'update_collaboration_bulletin',
+    { operations: JSON.stringify(operations) });
+  assert.equal((await mutate([{ op: 'update', id: entry.id, text: '可编辑公告' }])).ok, true);
+  assert.equal((await mutate([{ op: 'add', text: '不应部分写入' }, { op: 'remove', id: entry.id }])).ok, false);
+  assert.deepEqual((await feature.workshops.bulletin(workshop.id)).entries.map(item => item.text), ['可编辑公告']);
+
+  await mutateSupervisor(dataDir, workshop.id, current => {
+    current.goalOrigin = { kind: 'agent', agentId: 'agent-b', sessionId: 'authorized-goal', allowAdminister: true };
+  });
+  const authorized = await port.call(workshop.id, 'retire_collaboration_seat', { seatId: seat.id });
+  assert.equal(authorized.ok, true, authorized.result);
+  assert.equal(await loadSeat(dataDir, workshop.id, seat.id), null);
 });
 
 test('主管联络只寻址活动工位且不读取其他岗位的联络票据', async t => {

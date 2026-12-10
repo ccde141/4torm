@@ -1,5 +1,5 @@
 import type {
-  ModuleMethodHandler, ModuleMethodManifest,
+  ModuleAudience, ModuleMethodHandler, ModuleMethodManifest,
 } from '../../../engine/collaboration/contracts.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type {
@@ -9,6 +9,7 @@ import type {
 
 const idSchema = { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$' };
 const textSchema = { type: 'string', minLength: 1, maxLength: 2_000 };
+const scopeSchema = { enum: ['public', 'chair'], description: 'Agent 可读取 public；chair 仅供内部调用。' };
 
 export function convectionDiscussionManifests(): ModuleMethodManifest[] {
   return [{
@@ -42,10 +43,10 @@ export function convectionDiscussionManifests(): ModuleMethodManifest[] {
     audiences: ['agent', 'internal'],
     agentTool: {
       name: 'read_discussion',
-      description: '读取会议公共发言或会议助理私聊的最新快照；运行中包含已生成的部分文字与未完成提示。',
+      description: '读取已发布的会议公开发言与当前公开轮次状态。',
     },
     inputSchema: { type: 'object', additionalProperties: false, required: ['sessionId'],
-      properties: { sessionId: idSchema, scope: { enum: ['public', 'chair'] } } },
+      properties: { sessionId: idSchema, scope: scopeSchema } },
     output: { mode: 'inline', budget: {
       items: { default: 20, max: 50 }, textChars: { default: 8_000, max: 16_000 },
       textLines: { default: 160, max: 320 },
@@ -54,20 +55,20 @@ export function convectionDiscussionManifests(): ModuleMethodManifest[] {
     id: 'listDiscussionRounds', kind: 'query', permission: 'observe',
     audiences: ['agent', 'internal'],
     agentTool: { name: 'list_discussion_rounds',
-      description: '按时间倒序列出会议的公开轮次或会议助理私聊轮次，返回状态和轮次 ID。' },
+      description: '按时间倒序列出会议公开轮次，返回状态和轮次 ID。' },
     inputSchema: { type: 'object', additionalProperties: false, required: ['sessionId'],
-      properties: { sessionId: idSchema, scope: { enum: ['public', 'chair'] },
+      properties: { sessionId: idSchema, scope: scopeSchema,
         cursor: { type: 'string' } } },
     output: { mode: 'inline', budget: { items: { default: 20, max: 50 } } },
   }, {
     id: 'readDiscussionRound', kind: 'query', permission: 'observe',
     audiences: ['agent', 'internal'],
     agentTool: { name: 'read_discussion_round',
-      description: '按轮次 ID 读取一次发话及串行回复；运行中包含最新草稿，旧归档按原文读取。' },
+      description: '按轮次 ID 读取已发布的公开发言，包括已归档轮次。' },
     inputSchema: { type: 'object', additionalProperties: false,
       required: ['sessionId', 'roundId'], properties: {
         sessionId: idSchema, roundId: { type: 'string', minLength: 1 },
-        scope: { enum: ['public', 'chair'] },
+        scope: scopeSchema,
       } },
     output: { mode: 'inline', budget: { items: { default: 20, max: 50 },
       textChars: { default: 8_000, max: 16_000 },
@@ -88,22 +89,33 @@ export function convectionDiscussionHandlers(
     },
     readDiscussion: {
       parse: parseSession,
-      invoke: (context, input) => discussions.read(
-        (input as { sessionId: string }).sessionId, context.budget,
-        (input as { scope: 'public' | 'chair' }).scope,
-      ),
+      invoke: (context, input) => {
+        const value = input as ReturnType<typeof parseSession>;
+        return discussions.read(value.sessionId, context.budget, value.scope,
+          publishedOnly(context.audience, value.scope));
+      },
     },
     listDiscussionRounds: { parse: parseRoundList,
       invoke: (context, input) => {
         const value = input as { sessionId: string; scope: 'public' | 'chair'; cursor?: string };
-        return discussions.listRounds(value.sessionId, value.scope, context.budget, value.cursor);
+        return discussions.listRounds(value.sessionId, value.scope, context.budget, value.cursor,
+          publishedOnly(context.audience, value.scope));
       } },
     readDiscussionRound: { parse: parseRoundRead,
       invoke: (context, input) => {
         const value = input as { sessionId: string; roundId: string; scope: 'public' | 'chair' };
-        return discussions.readRound(value.sessionId, value.roundId, value.scope, context.budget);
+        return discussions.readRound(value.sessionId, value.roundId, value.scope, context.budget,
+          publishedOnly(context.audience, value.scope));
       } },
   };
+}
+
+function publishedOnly(audience: ModuleAudience, scope: 'public' | 'chair'): boolean {
+  if (audience === 'agent' && scope === 'chair') throw frameworkError({
+    code: 'CONVECTION_CHAIR_PRIVATE', kind: 'permission', message: '会议助理私聊仅供主持人查看',
+    source: 'convection.discussions', retryable: false,
+  });
+  return audience === 'agent';
 }
 
 function parseRoundList(value: unknown): { sessionId: string; scope: 'public' | 'chair'; cursor?: string } {

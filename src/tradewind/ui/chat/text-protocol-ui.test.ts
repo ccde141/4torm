@@ -1,18 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import test from 'node:test';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const files = [
-  path.join(here, 'parser.ts'),
-  path.join(here, 'AgentChatWindow.tsx'),
-  path.join(here, '../meeting/MeetingMessageItem.tsx'),
-];
-
-for (const file of files) {
-  const source = fs.readFileSync(file, 'utf8');
-  assert.doesNotMatch(source, /<(?:action|answer|think|result)\b/i);
-}
-
-console.log('tradewind agent chat text protocol UI ok');
+test('node and meeting chat render projected messages without interpreting legacy protocol tags', () => {
+  for (const file of ['./AgentChatWindow.tsx', './AgentChatView.tsx', '../meeting/MeetingMessageItem.tsx']) {
+    const source = fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /<(?:action|answer|think|result)\b/i, file);
+  }
+});

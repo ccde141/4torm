@@ -1,0 +1,37 @@
+:where(.app-surfaces) :is(.chat__message--assistant, .chat__message--user) .chat__bubble,
+:where(.app-surfaces) :is(.tw-chat-row--assistant, .tw-chat-row--user) .tw-chat-bubble {
+  background: var(--glass-reading-surface);
+  border-color: var(--glass-border);
+  backdrop-filter: var(--glass-bubble-filter);
+  -webkit-backdrop-filter: var(--glass-bubble-filter);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-panel-text-shadow);
+  -webkit-text-stroke: var(--glass-reading-text-stroke);
+  paint-order: stroke fill;
+}
+
+:where(.app-surfaces .chat__bubble, .app-surfaces .tw-chat-bubble) :is(.md-rendered a, .md-inline-code) {
+  color: var(--glass-reading-accent);
+}
+
+.app-surfaces .chat__input-area,
+:root .conversation-composer-surface {
+  background: transparent;
+  border-block-start-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root .conversation-composer-surface textarea::placeholder {
+  color: var(--glass-text-secondary);
+  text-shadow: var(--glass-small-text-shadow);
+}
+
+.app-surfaces .chat__input {
+  background: var(--glass-panel-surface);
+  border-color: var(--glass-border-hover);
+  backdrop-filter: var(--glass-panel-filter);
+  -webkit-backdrop-filter: var(--glass-panel-filter);
+  box-shadow: var(--glass-panel-edge), 0 8px 28px rgb(3 6 12 / 0.24);
+  text-shadow: var(--glass-small-text-shadow);
+}

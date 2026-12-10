@@ -8,7 +8,7 @@ export default function SeatEditorLoading({ error, onRetry, onCancel }: {
   const { t } = useLocale();
   return (
     <div className="cyclone__seat-editor-scroll">
-      <section className="cyclone__seat-editor mo-enter-fade-up" aria-live="polite">
+      <section className="cyclone__seat-editor glass-panel-backing" aria-live="polite">
         <h2 className="cyclone__seat-editor-title">{t('cyclone.seat.settings')}</h2>
         {error ? (
           <>

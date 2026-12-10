@@ -11,13 +11,22 @@ export interface MainCapability extends FrameworkCapabilityDescriptor {
 /** 能力选择、正文注入与工具可见性共用同一份登记。 */
 export const MAIN_CAPABILITIES: MainCapability[] = [
   {
+    id: 'delegation',
+    title: '功能区委托',
+    tools: ['start_delegation', 'instruct_delegation', 'inspect_delegation', 'list_delegations', 'wait_delegation',
+      'pause_delegation', 'resume_delegation', 'accept_delegation', 'read_delegation_receipt',
+      'prepare_delegation_artifact', 'handoff_delegation'],
+    route: '按授权交办功能区检查、配置或组织工作，沿委托跟进并核验交付。接收区的执行另需授权。',
+    guidance: guidance.delegation,
+  },
+  {
     id: 'coordination',
     title: '协作总览',
     tools: ['framework_status', 'framework_guide', 'inspect_operation', 'wait_operation',
       'find_operation_records', 'read_operation_record'],
     route: '需要判断已有工作、等待执行变化，或按时间与 ID 找回历史运行记录。',
     guidance: guidance.coordination,
-    examples: [{ scenario: '接续上一轮仍在运行的委托',
+    examples: [{ scenario: '接续上一轮已有运行句柄的工作',
       actions: ['framework_status', 'inspect_operation', 'wait_operation'],
       confirmation: '按返回的运行 ID 确认状态；等待超时不等于任务失败。' }],
   },
@@ -42,9 +51,9 @@ export const MAIN_CAPABILITIES: MainCapability[] = [
   },
   {
     id: 'team',
-    title: '工作队',
+    title: 'Agent 团队',
     tools: ['team_start', 'team_create', 'team_dispatch', 'team_read', 'team_wait', 'team_ack', 'team_review', 'team_dismiss', 'team_message', 'team_stop'],
-    route: '有一个可独立交付或复核的责任单元，就可启动成员；上下文隔离与专业分工也能降低风险。',
+    route: '适用于本会话内独立开展的调查、实现或复核。',
     guidance: MAIN_TEAM,
     examples: [{ scenario: '成员已完成调查，主线需要核验并继续派工',
       actions: ['team_read', 'team_review', 'team_ack', 'team_dispatch'],
@@ -81,52 +90,33 @@ export const MAIN_CAPABILITIES: MainCapability[] = [
   },
 ];
 
-function capabilityEntry(capability: MainCapability, hasGuide: boolean): string {
+function capabilityRoute(capability: MainCapability): string {
   if (capability.id === 'team') {
-    if (capability.tools.includes('team_start')) {
-      return '边界清楚且可独立验收时，用 `team_start` 派出一名成员，自己继续主线；取得回报后核验并合成。';
-    }
-    if (capability.tools.includes('team_dispatch')) return '已有成员 ID 时，用 `team_dispatch` 继续派工。';
-    if (capability.tools.includes('team_create')) return '可用 `team_create` 建立成员；当前没有派工入口。';
-    if (capability.tools.includes('team_read')) return '起手：`team_read` 查看已有成员及回报。';
-    return '';
+    if (capability.tools.includes('team_start')) return `${capability.route} 用 \`team_start\` 创建成员并派工。`;
+    if (capability.tools.includes('team_dispatch')) return '有成员 ID 时，用 `team_dispatch` 继续派工。';
+    if (capability.tools.includes('team_create')) return '用 `team_create` 先建立成员。';
+    if (capability.tools.includes('team_read')) return '用 `team_read` 查看已有成员与回报。';
+    return '按本轮开放的 Agent 团队工具跟进已有成员。';
   }
-  if (MAIN_CAPABILITIES.some(entry => entry.id === capability.id) || !hasGuide) return '';
-  return `起手：用 \`framework_guide\` 读取 \`${capability.id}\` 的工作指南；准备操作时传 view="tools" 查看已开放操作，再传 action 展开字段。`;
+  if (capability.id === 'delegation' && !capability.tools.includes('start_delegation')) {
+    return '按本轮开放的工具跟进、交接和验收已有委托。';
+  }
+  return capability.route;
 }
 
-export function renderCapabilityRouter(
-  capabilities: MainCapability[], options: { includeWorkShape?: boolean } = {},
-): string {
+export function renderCapabilityRouter(capabilities: MainCapability[]): string {
   if (!capabilities.length) return '';
-  const collaboration = capabilities.some(capability =>
-    ['cyclone', 'convection', 'tradewind', 'tide'].includes(capability.id)
-    || (capability.id === 'team' && capability.tools.some(tool =>
-      ['team_start', 'team_dispatch'].includes(tool))));
-  const canStartTeam = capabilities.some(capability =>
-    capability.id === 'team' && capability.tools.includes('team_start'));
   const hasGuide = capabilities.some(capability => capability.tools.includes('framework_guide'));
-  const cards = capabilities.map(capability => {
-    const entry = capabilityEntry(capability, hasGuide);
-    const route = capability.id === 'team' && !capability.tools.some(tool =>
-      ['team_start', 'team_dispatch'].includes(tool))
-      ? '需要查看已有成员或回报；创建成员与启动任务取决于当前开放的工具。'
-      : capability.route;
-    return `- \`${capability.id}\` · **${capability.title}**：${route}${entry ? ` ${entry}` : ''}`;
-  }).join('\n');
+  const cards = capabilities.map(capability =>
+    `- \`${capability.id}\` · **${capability.title}**：${capabilityRoute(capability)}`).join('\n');
+  const collaborationGuides = capabilities.filter(capability => capability.id === 'team' || capability.id === 'delegation')
+    .map(capability => `\`${capability.id}\``).join('、');
   const guideHint = hasGuide
-    ? '需要详细工作指南时调用 `framework_guide` 并传入能力 ID；准备实际操作时填写 view="tools" 查看当前开放操作，再用 action 展开单项字段。'
+    ? `用 \`framework_guide\` 按能力 ID 查看细则${collaborationGuides ? `，可查阅的协作主题包括 ${collaborationGuides}` : ''}。用 view="tools" 列出已开放操作，再用 action 查看字段。回答 4torm 用法或界面入口问题时，直接传 query 检索公开手册，或传 doc 与 section 精读小节。`
     : '';
   return [
     '## 选择可用能力',
-    options.includeWorkShape === false ? '' : collaboration
-      ? '处理可执行请求时，在第一个实质动作前初选工作形态；可以先做少量读取确认边界。发现新的独立责任单元、等待或复核需要时重新选择，不要把开工时的单干判断视为固定。简单交流和紧密串行任务可直接完成。'
-      : '需要检查状态、记录或长期知识时，从当前提供的能力中选择；无须为了使用能力而增加流程。',
-    canStartTeam && options.includeWorkShape !== false
-      ? '中等任务只要有一块独立且可验收的工作，就可考虑在亲自修改前用 `team_start` 派出成员。摸清边界后，若有两个可独立验收、不会争用同一文件或状态的工作面，默认在首次写入前用 `team_start` 派出其中一块，自己推进另一块并整合；无需先证明并行更快。例如，两个互不依赖的模块各有测试时，一块交成员、一块留主线；不要只因源文件少就排除分工。单点修改、强串行依赖或交接成本明显更高时直接完成。'
-      : '',
     cards, guideHint,
-    '这些能力可以组合使用，但应明确各自负责的状态与工作，避免重复执行或产生多个相互矛盾的事实来源。',
   ].filter(Boolean).join('\n\n');
 }
 

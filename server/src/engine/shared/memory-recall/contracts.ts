@@ -11,11 +11,13 @@ export interface RecallDocument extends RecallRecord { content: string; updated?
 /** Features supply their own archival bridge; the shared kernel never opens feature stores. */
 export interface RecallSources {
   sync(agentId: string, signal?: AbortSignal): Promise<void>;
-  list(agentId: string): Promise<RecallRecord[]>;
+  list(agentId: string, kind?: RecallRecord['kind']): Promise<RecallRecord[]>;
   read(agentId: string, id: string): Promise<RecallDocument | null>;
   readOriginal?(agentId: string, id: string, offset: number, limit: number): Promise<{ content: string; total: number } | null>;
   sessionVersion?(agentId: string, sessionId: string): Promise<string | null>;
 }
+/** The source feature verifies work records before they are offered to any caller. */
+export type WorkRecallSource = Pick<RecallSources, 'sync' | 'list' | 'read' | 'readOriginal' | 'sessionVersion'>;
 export interface RecallCard {
   id: string; revision: string; level: 'L1' | 'L2'; text: string; title: string; kind: RecallRecord['kind'];
   sessionId?: string; date?: string; sequence?: number;

@@ -5,7 +5,7 @@ import { callLLM, resolveNativeMode } from '../shared/llm-bridge.js';
 import { execToolUnifiedOutcome } from '../shared/exec-tool.js';
 import { legacyToolArguments } from '../shared/tool-arguments.js';
 import { execTaskBoard } from '../shared/taskboard.js';
-import { buildMemoryToolDefs, execMemoryTool, recallMemory, MEMORY_TOOL_NAMES } from '../shared/agent-memory.js';
+import { buildMemoryToolDefs, execMemoryTool, MEMORY_TOOL_NAMES } from '../shared/agent-memory.js';
 import { isFrameworkCapabilityToolName } from '../../shared/framework-capability.js';
 import { SuspendSignal, runReActLoopNative, type LLMCaller, type ToolCaller } from '../shared/react/native-loop.js';
 import { runReActLoop } from '../shared/react/text-loop.js';
@@ -15,8 +15,10 @@ import { buildSupervisorPrompt } from './supervisor-prompt.js';
 import { createSupervisorCompactionCaller } from './supervisor-compaction.js';
 import { toSeatProgressEvent } from './loop-event-forwarder.js';
 import { recordSeatAssistantResult, unclaimedSeatContent } from './seat-reasoning.js';
+import { describeDelegatedAnswer } from './seat-tool-registration.js';
 import { hasSupervisorReceiptEvidence } from './supervisor-information.js';
 import { workshopWorkspace } from './paths.js';
+import { loadWorkshop } from './workshop-store.js';
 import { supervisorTools } from './supervisor-tools.js';
 import { consumeSupervisorInformation, loadSupervisor, mutateSupervisor, readPendingSupervisorInformation,
   hasEstablishedSupervisorGoal, supervisorTaskboardFile, type SupervisorData,
@@ -34,24 +36,26 @@ const MEMORY_TOOL: ToolDef = { name: 'supervisor_memory',
   } } };
 function forbidden(name: string): boolean { return GLOBAL_ACTIONS.has(name) || isFrameworkCapabilityToolName(name); }
 
-export type SupervisorTurnInput = ({ mode: 'chat' | 'resume' | 'information'; text: string }
+export type SupervisorTurnInput = ({ mode: 'chat' | 'information'; text: string }
+  | { mode: 'resume'; text: string; delegatedAnswer?: import('./types.js').CycloneDelegatedAskAnswer }
   | { mode: 'delegated'; text: string; origin: Extract<SupervisorGoalOrigin, { kind: 'agent' }> })
   & { inputMessageId?: string };
 
 /** Prompt and tool assembly is read-only and shared with status input estimates. */
 export async function buildSupervisorRequestContext(dataDir: string, workshopId: string,
-  supervisor: SupervisorData, agent: LoadedAgent, native: boolean, taskHint: string) {
+  supervisor: SupervisorData, agent: LoadedAgent, native: boolean) {
   const scoped = supervisorTools(dataDir);
+  const scopedNames = new Set(scoped.definitions.map(tool => tool.name));
   const definitions = [
-    ...(await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode)).filter(tool => !forbidden(tool.name)),
+    ...(await loadAgentToolDefs(dataDir, agent.tools, agent.skills, agent.toolMode))
+      .filter(tool => !forbidden(tool.name) && !scopedNames.has(tool.name)),
     ...buildSeatVirtualToolDefs({ allowAsk: true, allowDelegate: false }).filter(tool => tool.name !== 'bulletin'),
-    MEMORY_TOOL, ...scoped.definitions, ...buildMemoryToolDefs(),
+    MEMORY_TOOL, ...scoped.definitionsFor(supervisor.goalOrigin), ...buildMemoryToolDefs(),
   ];
   const tools = [...new Map(definitions.map(tool => [tool.name, tool])).values()];
+  const workshopTitle = (await loadWorkshop(dataDir, workshopId))?.title;
   const messages: SupervisorMessage[] = [
-    { role: 'system', content: [buildSupervisorPrompt(dataDir, workshopId, supervisor, agent, tools, native),
-      await recallMemory(dataDir, agent.id, taskHint),
-      '项目资料和纠正写入 supervisor_memory；绑定 Agent 的 recall_search、recall_read、memory_manage 用于跨项目通用经验，勿将本项目个例泛化到所有项目。'].filter(Boolean).join('\n\n') },
+    { role: 'system', content: buildSupervisorPrompt(dataDir, workshopId, supervisor, agent, tools, native, workshopTitle) },
     ...supervisor.messages,
   ];
   return { scoped, tools, messages };
@@ -67,18 +71,21 @@ export async function runSupervisorTurn(dataDir: string, workshopId: string, inp
     throw new Error('主管当前没有可自动接续的已确认目标');
   }
   if (input.mode !== 'resume' && supervisor.pending) throw new Error('主管正在等待人类回答');
-  const native = (await resolveNativeMode(dataDir, agent.model)).native;
-  const { scoped, tools, messages } = await buildSupervisorRequestContext(dataDir, workshopId, supervisor, agent, native, input.text);
-  applyInput(supervisor, messages, input);
   if (input.mode !== 'information') {
     if (input.mode === 'delegated') {
       supervisor.goalOrigin = input.origin;
       supervisor.humanIntentEstablished = false;
+    } else if (input.mode === 'resume' && input.delegatedAnswer && !hasEstablishedSupervisorGoal(supervisor)) {
+      supervisor.goalOrigin = { kind: 'agent', agentId: input.delegatedAnswer.source.agentId,
+        sessionId: input.delegatedAnswer.source.requestId };
     } else if (input.mode === 'chat' || !hasEstablishedSupervisorGoal(supervisor)) {
       supervisor.goalOrigin = { kind: 'human' };
       supervisor.humanIntentEstablished = true;
     }
   }
+  const native = (await resolveNativeMode(dataDir, agent.model)).native;
+  const { scoped, tools, messages } = await buildSupervisorRequestContext(dataDir, workshopId, supervisor, agent, native);
+  applyInput(supervisor, messages, input);
   let clearNotice = input.mode !== 'information';
   const ingest = async () => {
     const incoming = await readPendingSupervisorInformation(dataDir, workshopId);
@@ -113,7 +120,7 @@ export async function runSupervisorTurn(dataDir: string, workshopId: string, inp
       }
     }
   };
-  onEvent({ type: 'input-accepted' });
+  onEvent({ type: 'input-accepted', timestamp: messages.at(-1)?.timestamp });
   const llm: LLMCaller = { prepare: async () => { markInternalNotices(); },
     call: (context, _options, onChunk, abort, defs, onReasoning, onToolProgress) => {
     markInternalNotices();
@@ -189,6 +196,17 @@ function applyInput(supervisor: SupervisorData, messages: SupervisorMessage[], i
   if (input.mode === 'resume') {
     const pending = supervisor.pending;
     if (!pending) throw new Error('主管没有等待回答的问题');
+    if (input.delegatedAnswer) {
+      const { source } = input.delegatedAnswer;
+      const response = describeDelegatedAnswer(source, input.text);
+      messages.push(pending.native && pending.pendingToolCallId
+        ? { role: 'tool', origin: 'framework', toolCallId: pending.pendingToolCallId,
+          content: response, delegatedAnswer: source, inputMessageId: input.inputMessageId }
+        : { role: 'user', origin: 'framework', content: response, delegatedAnswer: source,
+          inputMessageId: input.inputMessageId });
+      supervisor.pending = undefined;
+      return;
+    }
     messages.push(pending.native && pending.pendingToolCallId
       ? { role: 'tool', origin: 'human', toolCallId: pending.pendingToolCallId, content: input.text }
       : { role: 'user', content: `人类回答：${input.text}`, origin: 'human' });
@@ -197,7 +215,7 @@ function applyInput(supervisor: SupervisorData, messages: SupervisorMessage[], i
     inputMessageId: input.inputMessageId,
     supervisorGoalOrigin: input.origin,
     content: `[委托目标：Agent ${input.origin.agentId}；会话 ${input.origin.sessionId}。这是框架 Agent 的委托，不是人类直接发言。]\n${input.text}` });
-  else messages.push({ role: 'user', origin: 'human', content: input.text, inputMessageId: input.inputMessageId,
+  else messages.push({ role: 'user', origin: 'human', content: input.text, timestamp: new Date().toISOString(), inputMessageId: input.inputMessageId,
     supervisorGoalOrigin: { kind: 'human' } });
 }
 async function persistMessages(dataDir: string, workshopId: string, messages: SupervisorMessage[],

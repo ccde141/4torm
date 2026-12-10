@@ -37,6 +37,7 @@ export function tradewindProfileHandlers(admin: TradewindWorkflowAdmin): Record<
     }, invoke: async (context, input) => {
       const value = input as { workflowId: string } & TextPageInput;
       const catalog = await admin.readProfileCatalog(value.workflowId);
+      if (context.audience === 'human') return catalog;
       return { workflowId: catalog.workflowId,
         ...agentOutputPage(catalog.profiles, value, context.budget, catalog.revision) };
     } },
@@ -58,7 +59,8 @@ export function tradewindProfileHandlers(admin: TradewindWorkflowAdmin): Record<
 function method(id: string, name: string, permission: 'observe' | 'design', description: string,
   required: string[], properties: Record<string, unknown>): ModuleMethodManifest {
   return { id, kind: permission === 'observe' ? 'query' : 'command', permission,
-    audiences: ['agent', 'internal'], agentTool: { name, description },
+    audiences: permission === 'observe' ? ['human', 'agent', 'internal'] : ['agent', 'internal'],
+    agentTool: { name, description },
     inputSchema: { type: 'object', additionalProperties: false, required, properties },
     output: { mode: 'inline', budget: { textChars: { default: 8_000, max: 16_000 },
       textLines: { default: 160, max: 320 } } } };

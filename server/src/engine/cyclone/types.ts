@@ -23,16 +23,25 @@ import type { ToolRegistrationProposal } from '../shared/tool-registration';
 export type { ContextMessage };
 
 export interface SeatContextMessage extends ContextMessage {
+  /** 接收消息时记录的 ISO 时间，旧历史可缺省。 */
+  timestamp?: string;
   compactionId?: string;
   kind?: 'dispatch-receipt';
   dispatchId?: string;
   /** Stable identity of the accepted private-chat input, shared with its live activity. */
   inputMessageId?: string;
+  /** Framework provenance when a coordinator resumes a saved question on behalf of the delegator. */
+  delegatedAnswer?: CycloneDelegatedAnswerSource;
   /** 本轮原生思考流，仅供重载展示；LLM 请求仍只映射 ContextMessage 标准字段。 */
   reasoning?: string;
 }
 
-export type CycloneInputIdentity = Pick<SeatContextMessage, 'inputMessageId' | 'dispatchId'>;
+export interface CycloneDelegatedAnswerSource { agentId: string; requestId: string }
+export interface CycloneDelegatedAskAnswer {
+  source: CycloneDelegatedAnswerSource;
+  expectedPendingRevision: string;
+}
+export type CycloneInputIdentity = Pick<SeatContextMessage, 'inputMessageId' | 'dispatchId' | 'delegatedAnswer'>;
 
 /** 工位职责名片默认值（空 duty 兜底，借信风 DEFAULT_ROLE 同款语义） */
 export const DEFAULT_DUTY = '补位协作者，可处理任意交办事务。专业事务请交给对应专业工位。';

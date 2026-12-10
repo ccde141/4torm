@@ -1,6 +1,6 @@
 import { createBackendEventSource } from '../../../lib/backend-client';
 
-export type CycloneChangeScope = 'workshop' | 'room' | 'bulletin' | 'activity' | 'dispatch';
+export type CycloneChangeScope = 'workshop' | 'room' | 'bulletin' | 'activity' | 'dispatch' | 'taskboard';
 export type CycloneChangeEvent = { type: 'change'; workshopId: string;
   scope: CycloneChangeScope; id?: string; revision: number };
 export type CycloneFeedEvent = CycloneChangeEvent | { type: 'sync' } | { type: 'disconnected' };
@@ -16,7 +16,7 @@ function publish(event: CycloneFeedEvent): void {
 function parseChange(value: unknown): CycloneChangeEvent | null {
   if (!value || typeof value !== 'object') return null;
   const event = value as Record<string, unknown>;
-  const scopes: CycloneChangeScope[] = ['workshop', 'room', 'bulletin', 'activity', 'dispatch'];
+  const scopes: CycloneChangeScope[] = ['workshop', 'room', 'bulletin', 'activity', 'dispatch', 'taskboard'];
   if (event.type !== 'change' || typeof event.workshopId !== 'string'
     || !scopes.includes(event.scope as CycloneChangeScope)
     || (event.id !== undefined && typeof event.id !== 'string')

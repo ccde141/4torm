@@ -4,25 +4,27 @@ Skills are reusable domain knowledge and working methods assignable to different
 
 ## Using Skills
 
-Enable skills in an agent's Console configuration. Installed skills are selected by default for new agents; existing agents retain their saved selection.
+Enable skills in an agent's Console configuration. For a new agent, only the `browser` skill is preselected when installed. You can deselect it. Existing agents retain their saved choices.
 
 Instructions do not permanently consume context. An agent loads an enabled skill with `use_skill` when relevant. Bundled tools are added automatically, while their write, delete, and command capabilities still apply normally and remain visible in skill preview.
 
-## SkillMeta
+![Skills management and grouped skill list](/images/extend/skills.webp)
+
+## Skill Metadata (SkillMeta)
+
+Skill metadata is saved in `config.json`. The server uses the directory name as the `id` and sets `hasTools` automatically when it finds `tools.json`.
 
 ```typescript
 export interface SkillMeta {
-  id: string
-  name: string
-  description: string
-  category: string
-  version: string
-  author: string
-  hasTools: boolean
+  id: string;          // directory name and unique ID (e.g. "web-search")
+  name: string;        // display name
+  description: string; // what the skill does
+  category: string;    // category (free text)
+  version: string;     // version number
+  author: string;      // author
+  hasTools: boolean;   // whether tools.json exists (detected at runtime)
 }
 ```
-
-`id` is the unique directory name. `hasTools` is detected dynamically by the server.
 
 ## Storage Layout
 
@@ -37,25 +39,33 @@ data/skills/{skillId}/
 
 ## Writing SKILL.md
 
-`SKILL.md` tells an agent how to use the skill. `use_skill` returns it as a tool result only when needed. It is ordinary Markdown with no required structure; role, workflow, output format, and constraints are useful sections.
+`SKILL.md` tells an agent how to use the skill. The built-in `use_skill` tool returns these instructions when the agent needs them. They can later be compacted with the conversation.
+
+Use ordinary Markdown. A role, workflow, output format, and constraints can help the agent apply the skill. For example:
 
 ```markdown
-# Code Review
+# Release Check
 
-Review submitted code for correctness, security, and maintainability.
+Review the release materials for issues that would block publication.
+
+## Checks
+1. Verify that all required configuration is present.
+2. Check that links in the release materials open.
+3. Check public files for keys or other sensitive information.
 
 ## Output
-
-For each issue: `[severity] file:line — problem and suggested fix`
+Report each issue on its own line: `[severity] file:location — problem and suggested fix`
 ```
 
 ## Create and Manage Skills
 
 Use **New Skill** to set a stable folder name, display name, category, description, and `SKILL.md`. Folder names allow lowercase letters, digits, hyphens, and underscores.
 
+The Skills page groups skills by category. You can choose an existing category or create one directly from the skill card without editing `config.json`.
+
 Agents may also create complete directories under `data/skills/`, containing at least `config.json` and `SKILL.md`. Automatic scanning hot-loads them without a separate registration confirmation. Skills with tools also provide `tools.json` and `executors/`.
 
-New skills appear in agent settings but are not added to existing agents automatically; future agents select currently installed skills by default.
+New skills appear in agent settings. Enable them for agents that need them.
 
 External guide-only packages can be installed with `npm run skill:install -- --source <skill-directory-or-SKILL.md> --data-dir <data-directory>`. The installer generates metadata while retaining the guide and supported relative file references. It refuses to overwrite an existing skill, does not execute scripts or install dependencies, and grants no external tools. Skills using MCP still require a connected service and explicit agent tool selection. See the [visual desktop example](./mcp#visual-desktop-example).
 
@@ -87,58 +97,63 @@ Skills may bundle dedicated tools through `tools.json` and an `executors/` direc
 ]
 ```
 
-### Executor Lookup and Skill Tool Shadowing
+### Tool Lookup and Override Order
 
-Definitions are resolved in this order:
-
-```text
-1. server/src/tools/framework/catalog.json
-2. data/tools/registry.json
-3. data/skills/*/tools.json
-```
-
-Framework and global custom tools therefore cannot be overridden by a skill. Executor locations depend on the definition's source:
+When an agent calls a tool, definitions are resolved in this order:
 
 ```text
-Skill tool: data/skills/{skillId}/executors/{fileName}.js
-Global tool: data/tools/executors/{fileName}.js
+1. Built-in tools
+2. Global custom tools (data/tools/registry.json)
+3. Skill-bundled tools (data/skills/*/tools.json)
 ```
+
+The definition's source determines where its executor script is loaded from:
+
+```text
+Skill tool  → data/skills/{skillId}/executors/{executorFile}.js
+Global tool → data/tools/executors/{executorFile}.js
+```
+
+A skill cannot override a built-in or global custom tool. If a custom tool and a skill tool share a name, the system reports a conflict. A skill tool missing its own executor fails explicitly and never falls back to a global script with the same name.
 
 ### Differences from Global Tools
 
-| Property | Global tool | Skill tool |
-|----------|-------------|------------|
+| Property | Global custom tool (`registry.json`) | Skill tool (`tools.json`) |
+|---|---|---|
 | Location | `data/tools/` | `data/skills/{id}/` |
-| Independent | Yes | No, belongs to a skill |
-| UI | Tools page | Skills page with tool badge |
-| Definition merge | Direct registration | Indirect through skill |
-| Executor location | Global | Skill-local |
+| Independent | Yes | Belongs to a skill |
+| Management UI | Tools page | Skills page, marked with a tool badge |
+| Enablement | Selected individually in the Console | Added automatically with the skill |
+| Executor location | Global `executors/` | The skill's own `executors/` |
 
 ## Assign Skills to Agents
 
-`AgentConfig.skills?: string[]` stores skill IDs. The Console displays installed skills as toggles and saves selections under `data/agents/{agentId}/.workspace/config.json`. `/api/skills/list` sets `hasTools: true` when `tools.json` exists.
+Open the **Skills** tab in the agent's Console configuration to enable or disable installed skills. The selected skill IDs are saved in the `skills` field of `data/agents/{agentId}/.workspace/config.json`.
+
+When a skill directory contains `tools.json`, the interface shows a tool badge. Enabling the skill also enables its bundled tools.
 
 ## Runtime Loading
 
 ### On-Demand Instructions
 
-Assigning a skill does not inject `SKILL.md` into the system prompt. The built-in `use_skill` tool loads it when the agent decides it is needed. This avoids permanent token use and allows instructions to be compacted with the conversation.
+The description of `use_skill` lists the skill IDs available to the agent, such as `browser` and `git-ops`. The agent calls it to read `SKILL.md` when a task needs that skill. Only instructions the agent reads enter the current conversation. They can later be compacted with `/compact`.
 
-The loader rejects `/`, `\`, and `..` in names to prevent traversal while permitting normal hyphenated IDs. Its tool description dynamically lists skills available to the current agent.
+The loader rejects `/`, `\`, and `..` in skill names to prevent access outside the skill directory. Hyphenated IDs such as `git-ops` are valid.
 
 ### Tool Assembly
 
-Before execution, `loadAgentToolDefs()` collects tools from every enabled skill, deduplicates by name, and merges them into the same tool assembly used by every collaboration workspace.
+Before execution, the system collects tool definitions from the agent's enabled skills, deduplicates them by name, and merges them into its available tool list.
 
 ## API Reference
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| `GET` | `/api/skills/list` | Scan `data/skills/` and return `SkillMeta[]` |
-| `GET` | `/api/storage/read?path=skills/{id}/SKILL.md` | Read a skill file |
+|---|---|---|
+| `GET` | `/api/skills/list` | Scan `data/skills/` and return skill metadata |
+| `GET` | `/api/storage/read?path=skills/{id}/SKILL.md` | Read the skill instructions |
+| `PATCH` | `/api/skills/{id}/category` | Update the skill's category |
 | `DELETE` | `/api/skills/{id}` | Delete after checking agent references |
 
-The frontend store exposes `listSkills()`, `getSkillMeta(id)`, `readSkillFile(id, file)`, and `readSkillToolDefs(id)`.
+To update a category, send the new `category` and the last category you read (`expectedCategory`) in the JSON body. If someone has changed the category in the meantime, the API returns `409`. Read the current category before deciding whether to apply the change.
 
 ## Quick Example
 

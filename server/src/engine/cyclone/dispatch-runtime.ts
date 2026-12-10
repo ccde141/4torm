@@ -48,7 +48,12 @@ function isQueueableSeatState(error: unknown): boolean {
   return message.includes('工位正在执行中') || message.includes('工位处于挂起状态');
 }
 
-async function defaultExecuteSeat(dataDir: string, item: CycloneDispatch): Promise<SeatExecutionResult> {
+async function defaultExecuteSeat(dataDir: string, item: CycloneDispatch, signal?: AbortSignal): Promise<SeatExecutionResult> {
+  const source = item.sourceKind ?? 'room';
+  const room = source === 'room' && item.sourceRoomId ? await loadRoom(dataDir, item.workshopId, item.sourceRoomId) : null;
+  const roomTitle = room?.title || item.sourceRoomId || '未记录标题';
+  const origin = source === 'room' ? `群聊「${roomTitle}」的参会成员「${item.sourceSeatTitle}」`
+    : `${source === 'supervisor' ? '工作室主管' : '工位'}「${item.sourceSeatTitle}」`;
   let awaitingHuman = false;
   let activity: DispatchActivity | undefined;
   let writes = Promise.resolve<unknown>(undefined);
@@ -72,17 +77,15 @@ async function defaultExecuteSeat(dataDir: string, item: CycloneDispatch): Promi
     activity = next;
     writes = writes.then(() => updateDispatch(dataDir, item.workshopId, item.id, { activity: next }));
   };
-  const origin = item.sourceKind === 'supervisor' ? '工作室主管'
-    : item.sourceKind === 'seat' ? '工位' : '群聊工位';
   let result;
   try {
     result = await chatSeatWithinExecution(
       dataDir,
       item.workshopId,
       item.targetSeatId,
-      `[异步派发：来自${origin}「${item.sourceSeatTitle}」]\n\n${item.task}`,
+      `[异步派发：来自${origin}]\n\n${item.task}`,
       onEvent,
-      undefined,
+      signal,
       { dispatchId: item.id },
     );
   } finally {
@@ -161,9 +164,10 @@ export async function executeDispatchRecord(
   dataDir: string,
   item: CycloneDispatch,
   deps?: DispatchExecutionDeps,
+  signal?: AbortSignal,
 ): Promise<'completed' | 'awaiting_human' | 'queued' | 'failed'> {
   const resolved = {
-    executeSeat: (current: CycloneDispatch) => defaultExecuteSeat(dataDir, current),
+    executeSeat: (current: CycloneDispatch) => defaultExecuteSeat(dataDir, current, signal),
     getCompletedRoundSeq: (current: CycloneDispatch) => defaultCompletedRoundSeq(dataDir, current),
     acquireTarget: (current: CycloneDispatch) => tryAcquireSeatLock(current.workshopId, current.targetSeatId),
     targetPending: async (current: CycloneDispatch) => {
@@ -184,11 +188,14 @@ export async function executeDispatchRecord(
   if (!release) return 'queued';
   let admitted = false;
   try {
+    signal?.throwIfAborted();
     if (await resolved.targetPending(eligible)) return 'queued';
+    signal?.throwIfAborted();
     const claim = await claimDispatch(dataDir, item.workshopId, item.id);
     if (!claim.claimed || !claim.item) return storedResult(claim.item);
     admitted = true;
     item = claim.item;
+    signal?.throwIfAborted();
     const result = await resolved.executeSeat(item);
     const executionIds = await retainDispatchExecutions(dataDir, item, result.executionIds ?? []);
     if (result.termination.status === 'waiting') {
@@ -212,6 +219,11 @@ export async function executeDispatchRecord(
     });
     return 'completed';
   } catch (error) {
+    if (signal?.aborted) {
+      if (!admitted) return 'queued';
+      await persistFailedTermination(dataDir, item, { status: 'aborted' });
+      return 'failed';
+    }
     if (!admitted && isQueueableSeatState(error)) {
       return 'queued';
     }

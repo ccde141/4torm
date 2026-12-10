@@ -1,3 +1,4 @@
+import { NodeIcon } from '../canvas/nodes/NodePresentation';
 /**
  * 节点拖拽面板 — 从这里拖出节点到画布
  */
@@ -27,7 +28,7 @@ export function NodePalette({ orchestration = 'strict' }: { orchestration?: 'str
               className="tw-palette__icon"
               style={{ color: item.color }}
             >
-              {item.icon}
+              <NodeIcon type={item.type} />
             </span>
             <span className="tw-palette__label">{t(item.labelKey)}</span>
           </div>

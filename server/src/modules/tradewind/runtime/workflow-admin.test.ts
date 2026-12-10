@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { FrameworkError } from '../../../engine/shared/framework-error.js';
+import { resumeTradewindExecution, startTradewindExecution } from '../../../services/tradewind-execution.js';
 import { createTradewindWorkflowAdmin } from './workflow-admin.js';
+import { createTradewindWorkflowStore } from './workflow-store.js';
+import { createTradewindWorkflowWrites } from './workflow-writes.js';
 
 const graph = {
   nodes: [{ id: 'entry', type: 'entry', label: '入口', position: { x: 0, y: 0 }, config: {} }],
@@ -48,14 +51,57 @@ test('工作流保存和删除由同一管理端口完成', async () => {
   }
 });
 
-test('工作流损坏时真实报错而不是伪装为空列表', async () => {
+test('工作流删除和运行入口互斥，防止使用删除前的定义启动或恢复', { timeout: 5000 }, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tradewind-admin-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const workflowId = 'wf-1';
+  const store = createTradewindWorkflowStore(dataDir);
+  const writes = createTradewindWorkflowWrites(store);
+  const definitionRead = Promise.withResolvers<never>();
+  const removing = Promise.withResolvers<void>();
+  const finishRemove = Promise.withResolvers<void>();
+  const admin = createTradewindWorkflowAdmin(dataDir, undefined, store, { ...writes,
+    async remove(id, revision) {
+      removing.resolve();
+      await finishRemove.promise;
+      return writes.remove(id, revision);
+    },
+  });
+  const saved = await admin.save({ workflowId, name: '发布', graph, expectedRevision: null });
+  const start = { dataDir, workflowId, trigger: { source: 'user' as const } };
+  const starting = startTradewindExecution({ ...start, readDefinition: () => definitionRead.promise });
+  const startResult = assert.rejects(starting, /未能读取定义/);
+  try {
+    await assert.rejects(admin.delete(workflowId, saved.revision), errorCode('TRADEWIND_WORKFLOW_RUNNING'));
+  } finally {
+    definitionRead.reject(new Error('未能读取定义'));
+  }
+  await startResult;
+  assert.equal((await admin.load(workflowId)).revision, saved.revision);
+
+  const deleting = admin.delete(workflowId, saved.revision);
+  await removing.promise;
+  try {
+    await assert.rejects(startTradewindExecution({ ...start, graph }), errorCode('TRADEWIND_WORKFLOW_DELETING'));
+    await assert.rejects(resumeTradewindExecution({ dataDir, workflowId, executionId: 'archived',
+      expectedCheckpointRevision: 1 }), errorCode('TRADEWIND_WORKFLOW_DELETING'));
+  } finally {
+    finishRemove.resolve();
+  }
+  assert.deepEqual(await deleting, { deleted: true, workflowId });
+  await assert.rejects(admin.load(workflowId), errorCode('TRADEWIND_WORKFLOW_NOT_FOUND'));
+});
+
+test('管理入口对损坏工作流的精确读写仍报告错误', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tradewind-admin-'));
   try {
     const base = path.join(dataDir, 'tradewind', 'workflows', 'broken');
     await fs.mkdir(base, { recursive: true });
     await fs.writeFile(path.join(base, 'definition.json'), '{broken');
     const admin = createTradewindWorkflowAdmin(dataDir, { open: async () => {} });
-    await assert.rejects(admin.list(), errorCode('TRADEWIND_WORKFLOW_DATA_INVALID'));
+    await assert.rejects(admin.load('broken'), errorCode('TRADEWIND_WORKFLOW_DATA_INVALID'));
+    await assert.rejects(admin.save({ workflowId: 'broken', name: '误覆盖', graph,
+      expectedRevision: null }), errorCode('TRADEWIND_WORKFLOW_DATA_INVALID'));
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }

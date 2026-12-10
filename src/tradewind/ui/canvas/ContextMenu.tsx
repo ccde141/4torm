@@ -1,3 +1,4 @@
+import { NodeIcon } from './nodes/NodePresentation';
 /**
  * 画布右键菜单 — 节点操作（删除/克隆/编辑）+ 画布空白操作（添加节点）
  */
@@ -129,7 +130,7 @@ function PaneMenu({ position, orchestration, onAddNode, onClose }: {
           className="tw-ctxmenu__item"
           onClick={() => { onAddNode(item.type, position); onClose(); }}
         >
-          <span className="tw-ctxmenu__icon">{item.icon}</span> {t(item.labelKey)}
+          <span className="tw-ctxmenu__icon" style={{ color: item.color }}><NodeIcon type={item.type} /></span> {t(item.labelKey)}
         </button>
       ))}
     </>

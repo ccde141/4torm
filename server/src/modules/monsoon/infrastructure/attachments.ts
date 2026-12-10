@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { agentSessionsDir } from '../../../services/data-paths.js';
 import type { ProviderImage } from '../../../engine/shared/types.js';
+import { MAX_MESSAGE_IMAGES } from '../../../shared/monsoon-attachments.js';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
@@ -115,7 +116,7 @@ export async function resolveConversationImages(
   sessionId: string,
   images: ConversationImageRef[],
 ): Promise<ResolvedConversationImages> {
-  if (images.length > 4) throw new Error('单条消息最多包含 4 张图片');
+  if (images.length > MAX_MESSAGE_IMAGES) throw new Error(`单条消息最多包含 ${MAX_MESSAGE_IMAGES} 张图片`);
   const resolved: ProviderImage[] = [];
   const missing: ConversationImageRef[] = [];
   for (const image of images) {

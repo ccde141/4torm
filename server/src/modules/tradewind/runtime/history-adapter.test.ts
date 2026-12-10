@@ -9,6 +9,7 @@ import { createTradewindHistoryPort } from './history-adapter.js';
 import { startTradewindExecution, stopActiveTradewindExecution,
   getActiveTradewindOrchestrator } from '../../../services/tradewind-execution.js';
 import type { WorkflowGraph } from '../../../engine/tradewind/foundation/types/index.js';
+import type { RunEventsPage } from '../application/history-port.js';
 
 const at = '2026-10-15T01:00:00.000Z';
 const context = { actor: { type: 'human' as const, id: 'local' }, audience: 'human' as const,
@@ -251,4 +252,95 @@ test('长交接载荷提供独立有界来源与目标摘要，不复制正文�
   assert.equal(page.items[2].target, undefined);
   const original = await port.event({ ...identity, eventOffset: first.eventOffset, offset: 0, maxChars: 16_384 });
   assert.deepEqual(JSON.parse(original.text), payload);
+});
+
+test('node-filtered handoff history includes sent and received routes with bounded human previews', async t => {
+  const { root, dir, port } = await fixture(t);
+  const identity = { workflowId: 'workflow-a', executionId: 'run-a' };
+  const write = (source: string, target: string, content?: string) => JSON.stringify({
+    timestamp: at, nodeId: target, eventTypeId: 'handoff-received',
+    payload: { source, target, ...(content === undefined ? {} : { content }) },
+  });
+  await fs.writeFile(path.join(dir, 'events.jsonl'), [
+    write('entry', 'writer', 'previous input'),
+    write('other', 'other-target', 'unrelated input'),
+    write('writer', 'reviewer', '文'.repeat(5_000)),
+    write('reviewer', 'writer'),
+  ].join('\n') + '\n');
+  const input = { ...identity, nodeId: 'writer', eventType: 'handoff-received', limit: 1 };
+  const first = await port.events(input);
+  assert.deepEqual(first.items[0]?.handoffContent, { content: 'previous input' });
+  assert.ok(first.nextCursor);
+  const next = await port.events({ ...input, limit: 3, cursor: first.nextCursor });
+  assert.deepEqual(next.items.map(item => [item.source, item.target, item.handoffContent]), [
+    ['writer', 'reviewer', { content: '文'.repeat(4_000), truncated: true }],
+    ['reviewer', 'writer', undefined],
+  ]);
+  await assert.rejects(port.events({ ...input, nodeId: 'reviewer', cursor: first.nextCursor }), /游标/);
+  await assert.rejects(port.events({ ...identity, limit: 3, cursor: first.nextCursor }), /游标/);
+  const unfiltered = await port.events({ ...identity, limit: 10 });
+  assert.equal(unfiltered.items[0]?.handoffContent, undefined);
+  assert.equal(unfiltered.items[0]?.preview.includes('previous input'), false);
+
+  const router = new CollaborationRouter([createTradewindFeature({ dataDir: root }).module]);
+  const call = { feature: 'tradewind', method: 'readWorkflowRunEvents', input };
+  const human = await router.invoke(call, context) as RunEventsPage;
+  assert.deepEqual(human.items[0]?.handoffContent, { content: 'previous input' });
+  const agent = await router.invoke(call, { ...context, actor: { type: 'agent', id: 'coordinator', actingAs: 'human' },
+    audience: 'agent' }) as RunEventsPage;
+  assert.equal(agent.items[0]?.handoffContent, undefined);
+  assert.equal(agent.items[0]?.preview.includes('previous input'), false);
+});
+
+test('运维视图从历史事实投影交接和关键事件，并保留独立分页与原始事件', async t => {
+  const { root, dir } = await fixture(t);
+  const identity = { workflowId: 'workflow-a', executionId: 'run-a' };
+  const route = { handoffId: 'handoff-1', source: 'writer', target: 'reviewer' };
+  const body = '请核对\n```powershell\nGet-Date\n```';
+  const rows = [
+    { nodeId: 'writer', eventTypeId: 'node-activate' },
+    { nodeId: 'writer', eventTypeId: 'tool-call', payload: { command: 'sample' } },
+    { nodeId: 'entry', eventTypeId: 'handoff', payload: { target: 'handoff' } },
+    { nodeId: 'writer', eventTypeId: 'handoff-sent', payload: route },
+    { nodeId: 'reviewer', eventTypeId: 'handoff-received', payload: { ...route, content: body } },
+    { nodeId: 'reviewer', eventTypeId: 'handoff-sent', payload: { ...route, handoffId: 'handoff-2' } },
+    { nodeId: 'reviewer', eventTypeId: 'node-error',
+      payload: { detail: 'x'.repeat(360), message: '节点需要检查输入\n堆栈详情' } },
+  ];
+  await fs.writeFile(path.join(dir, 'events.jsonl'), rows.map((event, index) =>
+    JSON.stringify({ ...event, timestamp: new Date(Date.parse(at) + index * 1000).toISOString() })).join('\n') + '\n');
+  const router = new CollaborationRouter([createTradewindFeature({ dataDir: root }).module]);
+  const agentContext = { ...context, actor: { type: 'agent' as const, id: 'coordinator', actingAs: 'human' as const },
+    audience: 'agent' as const };
+  const list = (options: Record<string, unknown> = {}, caller: typeof context | typeof agentContext = context) =>
+    router.invoke({ feature: 'tradewind', method: 'readWorkflowRunEvents', input: { ...identity, ...options } },
+      caller) as Promise<RunEventsPage>;
+
+  const handoffs = await list({ view: 'handoffs' });
+  assert.deepEqual(handoffs.items.map(event => [event.eventTypeId, event.handoffId, event.handoffContent]), [
+    ['handoff', undefined, undefined], ['handoff-sent', 'handoff-1', undefined],
+    ['handoff-received', 'handoff-1', { content: body }], ['handoff-sent', 'handoff-2', undefined],
+  ]);
+  assert.equal(handoffs.items[2].preview.includes(body), false);
+  const raw = await router.invoke({ feature: 'tradewind', method: 'readWorkflowRunEvent',
+    input: { ...identity, eventOffset: handoffs.items[2].eventOffset } }, context) as { text: string };
+  assert.deepEqual(JSON.parse(raw.text), { ...route, content: body });
+
+  const timeline = await list({ view: 'timeline', limit: 1 });
+  assert.ok(timeline.nextCursor);
+  const rest = await list({ view: 'timeline', cursor: timeline.nextCursor });
+  assert.deepEqual(rest.items.map(event => event.eventTypeId), rows.slice(2).map(event => event.eventTypeId));
+  assert.equal(rest.items.at(-1)?.message, '节点需要检查输入');
+  await assert.rejects(list({ view: 'handoffs', cursor: timeline.nextCursor }), /游标/);
+  await assert.rejects(list({ view: 'raw' }), /查询参数无效/);
+  const all = await list();
+  assert.deepEqual(all.items.map(event => event.eventTypeId), rows.map(event => event.eventTypeId));
+  assert.equal(all.items.at(-1)?.message, undefined);
+  assert.deepEqual((await list({ view: 'timeline', eventType: 'handoff' })).items.map(item => item.eventTypeId), ['handoff']);
+
+  const agentHandoffs = await list({ view: 'handoffs' }, agentContext);
+  assert.ok(agentHandoffs.items.every(event => !event.handoffContent && !event.handoffId));
+  const agentTimeline = await list({ view: 'timeline' }, agentContext);
+  assert.ok(agentTimeline.items.every(event => !event.message));
+  await assert.rejects(list({ view: 'handoffs', includeOperatorDetails: true }, agentContext), /查询参数无效/);
 });

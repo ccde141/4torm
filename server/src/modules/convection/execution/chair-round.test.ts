@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ConvectionSessionData } from '../infrastructure/session-store.js';
 import { applyChairReply } from './chair-round.js';
+import { buildConvectionChairContext } from './chair-context.js';
 
 function session(): ConvectionSessionData {
   return {
@@ -29,12 +30,20 @@ test('空正文仍先保存并推送提供商实际用量，然后报告协议�
 
 test('正常正文仍与用量一起落盘并发完成事件', async () => {
   const target = session();
+  target.chairActiveContext = [];
+  const system = { role: 'system' as const, content: '静态职责' };
   const events: string[] = [];
   const usage = { promptTokens: 700, completionTokens: 20, totalTokens: 720 };
-  await applyChairReply(target, { content: '答复', usage }, async () => {
+  const reply = {
+    content: '答复', reasoningContent: '分析',
+    reasoningEnvelope: { field: 'reasoning_details' as const,
+      value: [{ type: 'reasoning.encrypted', data: 'fixture-details' }] },
+    modelHistoryState: { providerId: 'fixture', model: 'chair', revision: 'config', chainId: 'chain' },
+  };
+  await applyChairReply(target, { ...reply, usage }, async () => {
     assert.equal(target.chairTokenUsage?.promptTokens, 700);
-    assert.equal(target.chairMessages.at(-1)?.content, '答复');
-  }, event => { events.push(event.type); }, 'run-a');
-  assert.equal(target.chairMessages.at(-1)?.runId, 'run-a');
+    assert.deepEqual(target.chairMessages.at(-1), { role: 'assistant', ...reply, runId: 'run-a' });
+  }, event => { events.push(event.type); }, 'run-a', [system]);
+  assert.deepEqual(buildConvectionChairContext(target, system).at(-1), { role: 'assistant', ...reply });
   assert.deepEqual(events, ['usage', 'chair-done']);
 });

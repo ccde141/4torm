@@ -131,7 +131,7 @@ export class CycloneRoomService {
   }
 
   async reset(workshopId: string, roomId: string,
-    options: { mode: 'clear' | 'summary'; scope: 'public' | 'chair' | 'both' }, signal?: AbortSignal) {
+    options: { mode: 'clear' | 'summary'; scope: 'public' | 'chair' | 'both'; isolateScope?: boolean }, signal?: AbortSignal) {
     this.assertIdle(workshopId, roomId);
     return this.withLock(workshopId, roomId, async () => {
       const room = await this.require(workshopId, roomId);
@@ -147,20 +147,27 @@ export class CycloneRoomService {
         }, async started => {
           const archivePath = options.mode === 'summary' ? await archiveCycloneCompaction(
             this.dataDir, workshopId, `room-${roomId}`, { type: 'cyclone-room-context-compact',
-              roomId, scope: options.scope, publicMessages: room.publicMessages,
-              publicExecutionDraft: room.publicExecutionDraft,
-              chairMessages: room.chairMessages, chairActiveContext: room.chairActiveContext,
+              roomId, scope: options.scope,
+              ...(!options.isolateScope || options.scope !== 'chair' ? {
+                publicMessages: room.publicMessages, publicExecutionDraft: room.publicExecutionDraft,
+              } : {}),
+              ...(!options.isolateScope || options.scope !== 'public' ? {
+                chairMessages: room.chairMessages, chairActiveContext: room.chairActiveContext,
+              } : {}),
               dispatchContextVersion: room.dispatchContextVersion }) : undefined;
           const summaries = options.mode === 'summary'
             ? await this.summarizeReset(workshopId, room, options.scope, signal) : {};
           signal?.throwIfAborted();
           const result = await resetRoomContext(this.dataDir, workshopId, roomId, {
-            scope: options.scope, ...summaries, preparedArchivePath: archivePath, signal,
+            scope: options.scope, isolateScope: options.isolateScope, ...summaries, preparedArchivePath: archivePath, signal,
             compaction: finishCycloneCompaction(started),
           });
           this.changes?.publish(workshopId, 'activity', roomId);
           return { ok: true, archivePath: result.archivePath,
-            archivedPublicCount: result.archivedPublicCount, archivedChairCount: result.archivedChairCount };
+            archivedPublicCount: result.archivedPublicCount, archivedChairCount: result.archivedChairCount,
+            remainingPublicCount: result.room?.publicMessages.length ?? 0,
+            remainingChairCount: result.room?.chairMessages?.length ?? 0,
+            publicSummaryUpdated: Boolean(summaries.publicSummary), chairSummaryUpdated: Boolean(summaries.chairSummary) };
         });
     });
   }
@@ -220,16 +227,18 @@ export class CycloneRoomService {
 
   async remove(workshopId: string, roomId: string): Promise<{ ok: true }> {
     this.assertIdle(workshopId, roomId);
-    try {
-      if (!await deleteRoom(this.dataDir, workshopId, roomId)) {
-        throw roomError('CYCLONE_ROOM_NOT_FOUND', 'not_found', '群聊不存在');
+    return this.withLock(workshopId, roomId, async () => {
+      try {
+        if (!await deleteRoom(this.dataDir, workshopId, roomId)) {
+          throw roomError('CYCLONE_ROOM_NOT_FOUND', 'not_found', '群聊不存在');
+        }
+      } catch (error) {
+        if (!(error instanceof RoomDeleteConflictError)) throw error;
+        throw roomError('CYCLONE_ROOM_DELETE_CONFLICT', 'conflict', error.message);
       }
-    } catch (error) {
-      if (!(error instanceof RoomDeleteConflictError)) throw error;
-      throw roomError('CYCLONE_ROOM_DELETE_CONFLICT', 'conflict', error.message);
-    }
-    this.changes?.publish(workshopId, 'room', roomId);
-    return { ok: true };
+      this.changes?.publish(workshopId, 'room', roomId);
+      return { ok: true };
+    });
   }
 
   private async settings(

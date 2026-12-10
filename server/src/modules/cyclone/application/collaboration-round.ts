@@ -2,11 +2,13 @@ import type { CycloneExecutionSnapshot } from '../domain/operation-snapshot.js';
 import type { CycloneRoomActivity } from './room-activity.js';
 import type { CycloneRoomService } from './room-service.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import type { CycloneRoomIntroductionPort, StartRoomIntroductionInput } from './room-introduction.js';
 
 export interface StartCollaborationRoundInput {
   workshopId: string;
   roomId: string;
   message: string;
+  intros?: StartRoomIntroductionInput['intros'];
 }
 
 export interface PreparedCycloneRoomRound {
@@ -27,6 +29,7 @@ export class CycloneCollaborationRoundService {
     private readonly rooms: Pick<CycloneRoomService, 'require'>,
     private readonly reportFailure: BackgroundFailureReporter = defaultFailureReporter,
     private readonly activity?: CycloneRoomActivity,
+    private readonly introductions?: CycloneRoomIntroductionPort,
   ) {}
 
   async start(input: StartCollaborationRoundInput): Promise<CycloneExecutionSnapshot> {
@@ -37,7 +40,19 @@ export class CycloneCollaborationRoundService {
       source: 'cyclone.collaboration-round', retryable: false,
     });
     const prepared = await this.rounds.prepare(input);
-    const activity = this.activity?.begin(prepared.execution, input.message);
+    return this.launch(prepared, input.message);
+  }
+
+  async introduce(input: StartRoomIntroductionInput): Promise<CycloneExecutionSnapshot> {
+    if (!this.introductions) throw frameworkError({
+      code: 'CYCLONE_ROOM_INTRO_UNAVAILABLE', kind: 'conflict', message: '入会发言服务不可用',
+      source: 'cyclone.collaboration-round', retryable: false,
+    });
+    return this.launch(await this.introductions.prepare(input), '');
+  }
+
+  private launch(prepared: PreparedCycloneRoomRound, message: string): CycloneExecutionSnapshot {
+    const activity = this.activity?.begin(prepared.execution, message);
     try {
       void prepared.run(event => activity?.emit(event as Record<string, unknown>))
         .catch(error => this.reportFailure(error))

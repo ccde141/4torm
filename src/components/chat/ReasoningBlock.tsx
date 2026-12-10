@@ -4,17 +4,21 @@
  * 显示模型的原生 reasoning 通道（reasoning_content/reasoning/thinking），
  * 与正文物理分开。无原生思考的模型 reasoningContent 为空 → 不渲染。
  *
- * 常规模式：流式期间展开，落定后折叠；预览模式：默认限高可见，折叠与高度独立控制。
+ * 常规模式随流式状态决定默认展开，预览模式默认限高可见。调用方可覆盖默认展开态。
  */
 
-import { useId, useState } from 'react';
+import { Fragment, useId, useState } from 'react';
 import { useLocale } from '../../i18n/LocaleContext';
 import { reasoningSegments } from '../../engine/chat/stream-retention';
 import BoundedText from '../../engine/text-display/BoundedText';
+import { TextLeaf } from '../../engine/text-display/TextLeaf';
 import { needsTextPaging } from '../../engine/text-display/text-pages';
 import { useProcessFade } from './useProcessFade';
+import { FoldBody } from '../common/ControlPrimitives';
+import { StreamCaret, StreamGlyph } from '../common/StreamGlyph';
 import './turn-process.css';
 import './reasoning-preview.css';
+import './process-scroll.css';
 
 interface Props {
   reasoning: string;
@@ -22,27 +26,27 @@ interface Props {
   /** 是否正在流式输出（决定光标 + 默认展开态） */
   isStreaming: boolean;
   /**
-   * 覆盖默认展开态。不传时：流式默认展开、落定默认折叠（对话/工位用）。
-   * 仅影响常规模式；预览模式默认展开正文。
+   * 覆盖默认展开态。不传时，常规模式随流式状态，预览模式展开。
    */
   defaultOpen?: boolean;
   /** Show a scrollable preview with separate visibility and height controls. */
   preview?: boolean;
+  /** Project the actual scroll offsets for previews with position-based edge masks. */
+  trackEdgeDistance?: boolean;
 }
 
-export default function ReasoningBlock({ reasoning, isStreaming, defaultOpen, breaks, preview = false }: Props) {
+export default function ReasoningBlock({ reasoning, isStreaming, defaultOpen, breaks, preview = false, trackEdgeDistance }: Props) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const { t, locale } = useLocale();
   const id = useId();
-  const expanded = manualOpen ?? false;
-  const { viewport, content } = useProcessFade(!!reasoning && preview && previewOpen, expanded, preview && isStreaming);
+  const open = manualOpen ?? defaultOpen ?? (preview || isStreaming);
+  const { viewport, content } = useProcessFade(!!reasoning && preview && open, expanded, preview && isStreaming, trackEdgeDistance);
   if (!reasoning) return null;
 
-  // 默认态：显式 defaultOpen 优先，否则流式展开/落定折叠。用户手动点过以手动为准。
-  const open = preview ? previewOpen : (manualOpen ?? defaultOpen ?? isStreaming);
   const heightLabel = expanded ? (locale === 'en-US' ? 'Limit height' : '限高预览')
     : (locale === 'en-US' ? 'Full height' : '完整高度');
+  const cursor = isStreaming && <StreamCaret />;
 
   return (
     <div className={`reasoning-block${open ? ' reasoning-block--open' : ''}${preview ? ' reasoning-block--preview' : ''}`}>
@@ -50,38 +54,39 @@ export default function ReasoningBlock({ reasoning, isStreaming, defaultOpen, br
       <button
         type="button"
         className="reasoning-block__header"
-        onClick={() => preview ? setPreviewOpen(value => !value) : setManualOpen(!open)}
+        onClick={() => setManualOpen(!open)}
         aria-expanded={open}
         aria-controls={id}
       >
-        <span className="reasoning-block__arrow" aria-hidden="true">{open ? '▼' : '▶'}</span>
-        {preview && <svg className="reasoning-block__icon" width="14" height="14" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 18V5M9 3a3 3 0 0 0-3 3v1a4 4 0 0 0-2 7 4 4 0 0 0 2 7 3 3 0 0 0 6-1 3 3 0 0 0 6 1 4 4 0 0 0 2-7 4 4 0 0 0-2-7V6a3 3 0 0 0-6-1M8 10a3 3 0 0 1-2-3M16 10a3 3 0 0 0 2-3" />
-        </svg>}
+        <span className="reasoning-block__arrow" aria-hidden="true">▶</span>
         <span className="reasoning-block__label">
           {isStreaming ? t('chat.reasoning.active') : t('chat.reasoning.done')}
         </span>
-        {isStreaming && <span className="reasoning-block__spinner" />}
+        <span className={`reasoning-block__icon${isStreaming ? ' reasoning-block__spinner' : ''}`}>
+          <StreamGlyph kind="reasoning" active={isStreaming} />
+        </span>
       </button>
       {preview && open && <button type="button" className="reasoning-block__height-control"
-        aria-controls={id} aria-pressed={expanded} onClick={() => setManualOpen(!expanded)}>{heightLabel}</button>}
+        aria-controls={id} aria-pressed={expanded} onClick={() => {
+          setManualOpen(true);
+          setExpanded(value => !value);
+        }}>{heightLabel}</button>}
       </div>
-      {(preview || open) && (
-        <div id={id} ref={preview ? viewport : undefined} hidden={preview && !open}
-          className={`reasoning-block__body${preview ? ' reasoning-block__preview-body' : ''}${preview && expanded ? ' is-expanded' : ''}`}
+      <FoldBody id={id} open={open} keepMounted={preview}>
+        <div ref={preview ? viewport : undefined}
+          className={`reasoning-block__body${preview ? ' reasoning-block__preview-body' : ''}${preview && expanded ? ' is-expanded' : ''}${preview && trackEdgeDistance ? ' process-scroll-edges' : ''}`}
           tabIndex={preview ? 0 : undefined} role={preview ? 'region' : undefined}
           aria-label={preview ? t('chat.reasoning.done') : undefined}>
           <div ref={preview ? content : undefined}>
             {needsTextPaging(reasoning)
-              ? <BoundedText text={reasoning} followTail={isStreaming} />
-              : reasoningSegments(reasoning, breaks).map((text, index) => <span key={index}>
-              {index > 0 && <hr className="turn-process-reasoning-divider" />}{text}
-            </span>)}
-            {isStreaming && <span className="thinking-cursor" />}
+              ? <><BoundedText text={reasoning} followTail={isStreaming} />{cursor}</>
+              : reasoningSegments(reasoning, breaks).map((text, index, segments) => <Fragment key={index}>
+                {index > 0 && <hr className="turn-process-reasoning-divider" />}
+                <div className="reasoning-block__segment"><TextLeaf text={text} />{index === segments.length - 1 && cursor}</div>
+              </Fragment>)}
           </div>
         </div>
-      )}
+      </FoldBody>
     </div>
   );
 }

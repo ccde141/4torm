@@ -20,7 +20,7 @@ These permissions automatically constrain only built-in file tools. `run_command
 Write, edit, delete, and command tools are marked dangerous for capability identification and workspace restrictions, not per-call confirmation.
 
 - Agent permission controls built-in file paths.
-- Cyclone `plan` rooms expose read-only tools.
+- Cyclone `plan` rooms omit tools marked dangerous from each speaker's tool list. Contacts, bulletin actions, and memory tools retain their own permissions.
 - `run_command` rejects selected high-risk system commands and limits maximum runtime.
 
 ## Sensitive Data
@@ -30,5 +30,7 @@ Most runtime data is excluded by `.gitignore`, especially secrets:
 - `data/providers.json` — model-provider API keys;
 - `data/mcp/servers.json` — MCP configuration and possible credentials; and
 - `data/agents/`, `data/cyclone/`, `data/convection/sessions/`, `data/tradewind/`, and `data/tide/` — agent registries, conversations, workspaces, and runs.
+
+Built-in file tools reject direct reads, edits, or deletions of `data/providers.json` and `data/mcp/servers.json`. Manage these files through the model and MCP settings pages.
 
 See [Data Layout](./data-layout) for the complete boundary. Git exclusion is not encryption or backup.

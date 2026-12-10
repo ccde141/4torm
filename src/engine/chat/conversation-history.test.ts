@@ -46,6 +46,19 @@ test('structured tool arguments survive stream projection, persistence and histo
   assert.deepEqual(JSON.parse(call?.arguments ?? '{}'), args);
 });
 
+test('legacy tool-step history keeps readable reasoning even without an answer', () => {
+  const history = buildConversationHistory([{
+    id: 'legacy', role: 'assistant', content: '', timestamp: '2026-01-01T00:00:00.000Z',
+    reasoningContent: 'Next inspect the second file.',
+    toolSteps: [{ tool: 'read', args: { path: 'first' }, result: 'first result', status: 'done' }],
+  }]);
+  assert.deepEqual(history, [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'legacy-ts0', name: 'read', arguments: '{"path":"first"}' }] },
+    { role: 'tool', toolCallId: 'legacy-ts0', content: 'first result' },
+    { role: 'assistant', content: '', reasoningContent: 'Next inspect the second file.' },
+  ]);
+});
+
 test('recovered compaction retains display tools but feeds only later work into the model', () => {
   for (const hasLaterWork of [false, true]) {
     const timestamp = '2026-01-01T00:00:00.000Z';
@@ -121,7 +134,7 @@ test('用户消息中的图片随文字进入模型上下文', () => {
     timestamp: '2026-01-01T00:00:00.000Z',
   }]);
 
-  assert.deepEqual(history, [{ role: 'user', content: '看看这张图', images }]);
+  assert.deepEqual(history, [{ role: 'user', content: '看看这张图', messageId: 'user-1', images }]);
 });
 
 test('被停止的执行回灌已完成证据，并明确标记没有结果的工具与未完成状态', () => {

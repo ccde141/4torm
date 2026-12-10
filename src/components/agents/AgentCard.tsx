@@ -1,8 +1,10 @@
+import { useId } from 'react';
 import type { Agent } from '../../types';
+import { DEFAULT_AGENT_PROMPT_PROFILE } from '../../../server/src/shared/agent-prompt-profile';
 import type { AgentActivityView } from './dashboard-activity';
 import AgentAvatar from './AgentAvatar';
 import { activityPreview } from './agent-activity-view';
-import { activityStatusLabel, activitySummaryKey, cardDetails, featureKey, statusKey,
+import { activityStatusLabel, activitySummaryKey, agentActivityTone, cardDetails, featureKey, statusKey,
   workspaceDisplayLabel } from './agent-card-view';
 import { useLocale } from '../../i18n/LocaleContext';
 import '../../styles/components/agent-card.css';
@@ -19,24 +21,28 @@ export default function AgentCard({
   agent, activity, onClick, deleting = false, expanded = false,
 }: AgentCardProps) {
   const { t, locale } = useLocale();
+  const styleId = useId();
   const events = activityPreview(activity);
   const summaryKey = activitySummaryKey(activity);
   const details = cardDetails(agent, activity);
   const workspace = workspaceDisplayLabel(details.workspace);
+  const profile = agent.config?.promptProfile ?? DEFAULT_AGENT_PROMPT_PROFILE;
   return (
     <button type="button"
       data-agent-card={agent.id}
-      className={`agent-card agent-card--${activity.kind}${expanded ? ' agent-card--source-hidden' : ''}${deleting ? ' agent-card--deleting' : ''}`}
+      className={`agent-card work-surface work-control glass-panel-backing agent-card--${activity.kind}${expanded ? ' agent-card--source-hidden' : ''}${deleting ? ' agent-card--deleting' : ''}`}
+      aria-haspopup="dialog"
       aria-label={t('dashboard.card.open', { name: agent.name })}
+      aria-describedby={styleId}
       aria-busy={deleting} disabled={deleting}
       onClick={event => onClick(agent, event.currentTarget)}>
       <span className="agent-card__header">
         <AgentAvatar agent={agent} className="agent-card__avatar" fallback={agent.name[0]} />
         <span className="agent-card__info">
-          <strong className="agent-card__name">{agent.name}</strong>
+          <strong data-workspace-caption className="agent-card__name">{agent.name}</strong>
           <small className="agent-card__role">{agent.role}</small>
         </span>
-        <span className="agent-card__status">
+        <span className="agent-card__status" data-work-tone={agentActivityTone[activity.kind]}>
           <i className="agent-card__status-dot" aria-hidden="true" />
           {deleting ? t('agent.deleting') : activityStatusLabel(activity, t)}
         </span>
@@ -63,6 +69,11 @@ export default function AgentCard({
         <span className="agent-card__meta-row">
           <small>{t('agent.workspace')}</small>
           <span title={workspace}>{workspace}</span>
+        </span>
+        <span className="agent-card__meta-row">
+          <small>{t('config.promptProfile.short')}</small>
+          <span id={styleId} className="agent-card__work-style" data-agent-style={profile}>
+            {t(`config.promptProfile.${profile}`)}</span>
         </span>
       </span>
     </button>

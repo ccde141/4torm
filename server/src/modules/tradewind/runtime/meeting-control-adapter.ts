@@ -15,10 +15,11 @@ import { getMeetingFileName, getMeetingRoundUsageFileName, getMeetingsDir } from
 import { activeMeetings, type ActiveMeeting } from '../../../engine/tradewind/nodes/meeting.js';
 import { broadcastToMeeting, setMeetingIdentity, type MeetingBroadcastEvent } from '../../../engine/tradewind/streaming/meeting-broadcast.js';
 import type {
-  MeetingIdentity, MeetingMessageCommand, MeetingOrderCommand, MeetingParticipantCommand,
+  MeetingIdentity, MeetingMessageCommand, MeetingMessageOptions, MeetingOrderCommand, MeetingParticipantCommand,
   TradewindMeetingCommands,
 } from '../application/meeting-commands.js';
 import type { MeetingStreamEvent } from '../../../engine/tradewind/execution/meeting-handlers.js';
+import type { MeetingContextTarget } from '../application/context-commands.js';
 
 import { sameTradewindDataRoot } from '../../../services/tradewind-execution-registry.js';
 type Scoped<T> = T & { dataDir: string; requestSignal?: AbortSignal };
@@ -30,7 +31,7 @@ export function createTradewindMeetingCommands(dataDir: string): TradewindMeetin
     join: async input => updateParticipant({ ...input, dataDir }, 'join'),
     leave: async input => updateParticipant({ ...input, dataDir }, 'leave'),
     reorder: async input => reorderParticipants({ ...input, dataDir }),
-    speak: (input, options) => speakMeeting({ ...input, dataDir, requestSignal: options?.signal }),
+    speak: (input, options) => speakMeeting({ ...input, dataDir, requestSignal: options?.signal }, options?.actor),
     messageChair: (input, options) => messageMeetingChair({ ...input, dataDir, requestSignal: options?.signal }),
   };
 }
@@ -50,6 +51,9 @@ async function finishMeeting(input: Scoped<MeetingIdentity>): Promise<{ minutes:
     meeting.session.publicMessages.push({
       speaker: '[会长总结]', content: result.minutes, timestamp: Date.now(),
     });
+    try { await archiveMeeting(input.nodeId, meeting); }
+    catch (error) { meeting.session.publicMessages.pop(); throw error; }
+    meeting.signal.throwIfAborted();
     meeting.session.phase = 'ended';
     broadcastMeeting(meeting, { type: 'phase-change', phase: 'ended' });
     meeting.resolve(result);
@@ -59,12 +63,13 @@ async function finishMeeting(input: Scoped<MeetingIdentity>): Promise<{ minutes:
       meeting.session.phase = 'discussion';
       broadcastMeeting(meeting, { type: 'phase-change', phase: 'discussion' });
     }
+    if (meeting.signal.aborted) throw meetingError('TRADEWIND_MEETING_END_CANCELLED', 'cancelled', '会议结束已取消', error);
     if (error instanceof FrameworkError) throw error;
     throw meetingError('TRADEWIND_MEETING_END_FAILED', 'internal', '结束会议失败', error);
   }
 }
 
-async function speakMeeting(input: Scoped<MeetingMessageCommand>) {
+async function speakMeeting(input: Scoped<MeetingMessageCommand>, actor?: MeetingMessageOptions['actor']) {
   const meeting = requireEditableMeeting(input);
   if (activeChairTurns.has(chairKey(input)) && /^\/(compact|reset)$/.test(input.message.trim())) {
     throw meetingError('TRADEWIND_CHAIR_BUSY', 'conflict', '会议助理正在处理上一条消息');
@@ -79,6 +84,7 @@ async function speakMeeting(input: Scoped<MeetingMessageCommand>) {
   const onGlobalAbort = () => roundAbort.abort();
   const onRequestAbort = () => roundAbort.abort(input.requestSignal?.reason);
   const historyCommand = /^\/(compact|reset)$/.test(input.message.trim());
+  let archived = false;
   meeting.signal.addEventListener('abort', onGlobalAbort, { once: true });
   if (historyCommand) input.requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
   try {
@@ -90,15 +96,23 @@ async function speakMeeting(input: Scoped<MeetingMessageCommand>) {
     }
     await handleSpeak({
       dataDir: meeting.dataDir, workspace: meeting.workspace, session: meeting.session,
-      humanMessage: input.message, signal: roundAbort.signal, teamRoster: meeting.teamRoster,
+      humanMessage: input.message, actor, signal: roundAbort.signal, teamRoster: meeting.teamRoster,
       onEvent: event => broadcastMeeting(meeting, event),
     });
     await archiveMeeting(input.nodeId, meeting);
+    archived = true;
+    roundAbort.signal.throwIfAborted();
     const done = { type: 'round-done' as const, messages: meetingDisplayMessages(meeting.session) };
     broadcastMeeting(meeting, done);
     return { completed: true as const, nodeId: input.nodeId, runId: roundIdentity.runId };
   } catch (error) {
-    if ((error instanceof Error && error.name === 'AbortError') || cancelledCompaction(meeting, 'public')) {
+    if (!historyCommand && roundAbort.signal.aborted) {
+      if (!archived) await archiveMeeting(input.nodeId, meeting);
+      finishMeetingCompactions(meeting.session, true, '会议轮次已停止', 'public');
+      broadcastMeeting(meeting, { type: 'round-done', messages: meetingDisplayMessages(meeting.session) });
+      throw meetingError('TRADEWIND_MEETING_ROUND_CANCELLED', 'cancelled', '会议轮次已停止', error);
+    }
+    if ((historyCommand && error instanceof Error && error.name === 'AbortError') || cancelledCompaction(meeting, 'public')) {
       finishMeetingCompactions(meeting.session, true, '压缩已停止', 'public');
       broadcastMeeting(meeting, { type: 'round-done', messages: meetingDisplayMessages(meeting.session) });
       throw meetingError('TRADEWIND_COMPACTION_CANCELLED', 'cancelled', '压缩已停止', error);
@@ -111,8 +125,8 @@ async function speakMeeting(input: Scoped<MeetingMessageCommand>) {
   } finally {
     meeting.signal.removeEventListener('abort', onGlobalAbort);
     input.requestSignal?.removeEventListener('abort', onRequestAbort);
-    meeting.session.busy = false;
     if (meeting.roundIdentity?.runId === roundIdentity.runId) {
+      meeting.session.busy = false;
       meeting.roundAbort = null; meeting.roundIdentity = null;
     }
   }
@@ -128,8 +142,9 @@ async function messageMeetingChair(input: Scoped<MeetingMessageCommand>) {
   );
   activeChairTurns.add(chairKey(input));
   clearMeetingCompactionNotice(meeting.session);
+  const compaction = input.message.trim() === '/compact';
   try {
-    if (input.message.trim() === '/compact') {
+    if (compaction) {
       const chair = await loadAgent(meeting.dataDir, meeting.session.chairAgentId);
       if (!chair) throw meetingError('AGENT_NOT_FOUND', 'not_found', '会长 Agent 不存在');
       const signal = input.requestSignal
@@ -140,9 +155,12 @@ async function messageMeetingChair(input: Scoped<MeetingMessageCommand>) {
     await handleChair({ dataDir: meeting.dataDir, session: meeting.session,
       humanMessage: input.message, signal: meeting.signal,
       onEvent: event => broadcastMeeting(meeting, event) });
+    meeting.signal.throwIfAborted();
     return { completed: true as const, nodeId: input.nodeId };
   } catch (error) {
-    if ((error instanceof Error && error.name === 'AbortError') || cancelledCompaction(meeting, 'chair')) {
+    if (!compaction && meeting.signal.aborted) throw meetingError(
+      'TRADEWIND_CHAIR_MESSAGE_CANCELLED', 'cancelled', '会议助理回复已取消', error);
+    if ((compaction && error instanceof Error && error.name === 'AbortError') || cancelledCompaction(meeting, 'chair')) {
       finishMeetingCompactions(meeting.session, true, '压缩已停止', 'chair');
       throw meetingError('TRADEWIND_COMPACTION_CANCELLED', 'cancelled', '压缩已停止', error);
     }
@@ -208,7 +226,7 @@ function requireEditableMeeting(input: Scoped<MeetingIdentity>): ActiveMeeting {
   if (meeting.session.phase !== 'discussion') throw meetingError(
     'TRADEWIND_MEETING_NOT_EDITABLE', 'conflict', '会议当前不可调整',
   );
-  if (meeting.session.busy) throw meetingError(
+  if (meeting.session.busy || meeting.roundIdentity) throw meetingError(
     'TRADEWIND_MEETING_ROUND_ACTIVE', 'conflict', '会议轮次仍在进行',
   );
   return meeting;
@@ -263,4 +281,59 @@ function chairKey(input: Scoped<MeetingIdentity>): string {
 
 function broadcastMeeting(meeting: ActiveMeeting, event: MeetingBroadcastEvent): void {
   broadcastToMeeting(meeting.session.nodeId, event, meeting.executionId);
+}
+
+export function compactScopedMeeting(input: Scoped<MeetingContextTarget>) {
+  return withExclusiveMeetingContext(input, async (meeting, signal) => {
+    if (input.scope === 'public') return compactMeetingManually(meeting.dataDir, meeting.session, signal);
+    const chair = await loadAgent(meeting.dataDir, meeting.session.chairAgentId);
+    if (!chair) throw meetingError('AGENT_NOT_FOUND', 'not_found', '会长 Agent 不存在');
+    return compactChairManually(meeting.dataDir, meeting.session, chair, signal);
+  });
+}
+
+export function resetScopedMeeting(input: Scoped<MeetingContextTarget>) {
+  return withExclusiveMeetingContext(input, async (meeting, signal) => {
+    const receipt = await resetMeetingHistory(input.nodeId, meeting, input.scope, signal);
+    broadcastMeeting(meeting, { type: 'history-updated', target: input.scope,
+      messages: meetingDisplayMessages(meeting.session), chairMessages: meeting.session.chairMessages });
+    return receipt;
+  });
+}
+
+async function withExclusiveMeetingContext<T>(
+  input: Scoped<MeetingContextTarget>, run: (meeting: ActiveMeeting, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const meeting = requireMeeting(input);
+  if (meeting.session.phase !== 'discussion' && meeting.session.phase !== 'ended') {
+    throw meetingError('TRADEWIND_MEETING_NOT_EDITABLE', 'conflict', '会议当前不可调整');
+  }
+  if (meeting.session.busy || meeting.roundIdentity) {
+    throw meetingError('TRADEWIND_MEETING_ROUND_ACTIVE', 'conflict', '会议轮次仍在进行');
+  }
+  const key = chairKey(input);
+  if (activeChairTurns.has(key)) throw meetingError('TRADEWIND_CHAIR_BUSY', 'conflict', '会议助理正在处理上一条消息');
+  if (!meeting.runDir) throw meetingError('TRADEWIND_MEETING_CONTEXT_NOT_PERSISTED', 'conflict', '当前会议没有可写入的上下文归档');
+  const signal = input.requestSignal ? AbortSignal.any([meeting.signal, input.requestSignal]) : meeting.signal;
+  let release!: () => void;
+  meeting.pendingContextWrite = new Promise(resolve => { release = resolve; });
+  meeting.session.busy = true;
+  activeChairTurns.add(key);
+  try {
+    signal.throwIfAborted();
+    clearMeetingCompactionNotice(meeting.session);
+    return await run(meeting, signal);
+  } catch (error) {
+    const aborted = signal.aborted || (error instanceof Error && error.name === 'AbortError');
+    const failure = aborted
+      ? meetingError('TRADEWIND_MEETING_CONTEXT_CANCELLED', 'cancelled', '会议上下文操作已停止', error)
+      : interactionFailure(error, 'TRADEWIND_MEETING_CONTEXT_FAILED', '会议上下文操作失败');
+    finishMeetingCompactions(meeting.session, aborted, failure.message, input.scope);
+    throw failure;
+  } finally {
+    activeChairTurns.delete(key);
+    meeting.session.busy = false;
+    delete meeting.pendingContextWrite;
+    release();
+  }
 }

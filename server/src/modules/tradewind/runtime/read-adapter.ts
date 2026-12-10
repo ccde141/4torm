@@ -3,6 +3,7 @@ import { readNodeDisplayHistory } from '../../../engine/tradewind/execution/node
 import path from 'node:path';
 import { activeNodeRunners } from '../../../engine/tradewind/nodes/agent.js';
 import { activeMeetings } from '../../../engine/tradewind/nodes/meeting.js';
+import { activeHumanGates } from '../../../engine/tradewind/nodes/human-gate.js';
 import { tradewindRunDir } from '../../../services/data-paths.js';
 import { getActiveTradewindOrchestrator } from '../../../services/tradewind-execution.js';
 import { sameTradewindDataRoot } from '../../../services/tradewind-execution-registry.js';
@@ -17,6 +18,7 @@ import type { ContextMessage } from '../../../engine/shared/types.js';
 import { estimateCurrentInput } from '../../../engine/shared/llm-bridge.js';
 import { estimateMeetingCurrentInput } from '../../../engine/tradewind/execution/meeting-current-input.js';
 import { meetingDisplayMessages } from '../../../engine/tradewind/execution/meeting-display.js';
+import { readHumanGateReview } from './human-gate-review.js';
 
 export function createTradewindReadPort(dataDir: string): TradewindReadPort {
   return {
@@ -30,17 +32,22 @@ export function createTradewindReadPort(dataDir: string): TradewindReadPort {
     },
     nodeSnapshot: (nodeId, identity) => nodeSnapshot(dataDir, nodeId, identity),
     meetingStatus: (nodeId, identity) => meetingStatus(nodeId, identity, dataDir),
-    agentNodeConversation: input => agentNodeConversation(dataDir, input),
+    agentNodeConversation: (input, reviewer) => agentNodeConversation(dataDir, input, reviewer),
     agentMeetingConversation: input => readAgentMeetingConversation(dataDir, input),
   };
 }
 
 async function agentNodeConversation(
-  dataDir: string, input: { workflowId: string; executionId: string; nodeId: string; limit: number },
+  dataDir: string, input: { workflowId: string; executionId: string; nodeId: string; limit: number; envelopeCursor?: string },
+  reviewer?: string,
 ) {
   const active = getActiveTradewindOrchestrator({ ...input, dataDir });
   const sameExecution = active?.getWorkflowId() === input.workflowId
     && active.getExecutionId() === input.executionId;
+  const gate = sameExecution ? activeHumanGates.get(input.nodeId, input.executionId) : undefined;
+  if (gate && reviewer) return { workflowId: input.workflowId, executionId: input.executionId, nodeId: input.nodeId,
+    status: 'waiting', humanGate: readHumanGateReview(gate, reviewer, input.envelopeCursor) };
+  if (input.envelopeCursor !== undefined) throw missing('对应关卡当前没有待审信封');
   const runner = sameExecution ? activeNodeRunners.get(input.nodeId, input.executionId) : undefined;
   if (runner) return projectAgentNodeConversation(runner.getSnapshot(), input);
   const runDir = tradewindRunDir(dataDir, input.workflowId, input.executionId);

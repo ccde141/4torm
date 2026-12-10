@@ -120,13 +120,17 @@ test('工位虚拟公告工具只允许读取和新增，旧 update/remove 调�
     ['add', 'update', 'remove']);
 });
 
-test('工位公告提示只教授 get/add 并说明改写和删除由人类执行', () => {
-  const section = buildBulletinSection({ entries: [], updatedAt: 0 });
+test('工位公告提示遵循可用工具及群聊同步权威', () => {
+  const board = { entries: [], updatedAt: 0 };
+  const section = buildBulletinSection(board);
   assert.match(section, /get/);
   assert.match(section, /add/);
-  assert.match(section, /改写和删除仅人类/);
+  assert.match(section, /该工具不支持改写或删除/);
+  assert.doesNotMatch(section, /高于单次对话/);
   assert.doesNotMatch(section, /update\(id/);
   assert.doesNotMatch(section, /remove\(id/);
+  assert.match(buildBulletinSection(board, { requiresHumanDirection: true }), /只在人类授意时同步/);
+  assert.doesNotMatch(buildBulletinSection(board, { readOnly: true }), /bulletin|\badd\b/);
 });
 
 async function pendingFixture(t: TestContext) {

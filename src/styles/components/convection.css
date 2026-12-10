@@ -5,21 +5,25 @@
  */
 
 .conv {
+  --conv-reading-border: color-mix(in srgb, var(--glass-border-hover) 88%, var(--color-text-primary));
   display: flex;
   height: 100%;
+}
+
+.conv :is(.convection-turn__answer, .convection-turn__preparation, .conv__chair-bubble--assistant) {
+  -webkit-text-stroke: var(--glass-reading-text-stroke);
+  paint-order: stroke fill;
 }
 
 /* ─── Left: Session List ──────────────────────────────── */
 
 .conv__sidebar {
-  width: 240px;
+  width: clamp(9rem, 17vw, 15rem);
+  flex-shrink: 0;
   border-right: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
-  /* 暗玻璃镶边：浅色背景图下文字仍有可控暗底 */
-  background: var(--glass-bg-strong);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  position: relative;
 }
 
 .conv__sidebar-header {
@@ -40,32 +44,49 @@
 
 .conv__sessions {
   flex: 1;
+  container-type: inline-size;
   overflow-y: auto;
   padding: 0 var(--space-3) var(--space-3);
 }
 
 .conv__session-card {
+  --conv-card-lamp: var(--work-idle-lamp);
+  --conv-card-lamp-strength: 44%;
+  --conv-card-inlay: color-mix(in srgb, var(--conv-card-lamp) var(--conv-card-lamp-strength), transparent) 5px, transparent 8px;
+  position: relative;
+  backdrop-filter: var(--glass-rail-item-filter);
+  -webkit-backdrop-filter: var(--glass-rail-item-filter);
   display: flex;
   align-items: flex-start;
   gap: var(--space-1);
   margin-bottom: var(--space-2);
-  background: var(--glass-bg);
+  background-color: var(--glass-rail-item-surface);
+  background-image: linear-gradient(135deg, var(--conv-card-inlay)), linear-gradient(315deg, var(--conv-card-inlay));
   border: 1px solid var(--glass-border);
   border-radius: var(--border-radius-md);
   overflow: hidden;
   transition:
-    background var(--duration-fast) var(--ease-out-expo),
+    background-color var(--duration-fast) var(--ease-out-expo),
     border-color var(--duration-fast) var(--ease-out-expo);
 }
 
 .conv__session-card:hover {
-  background: var(--glass-bg-hover);
+  background-color: color-mix(in srgb, var(--glass-rail-item-surface), white 5%);
   border-color: var(--glass-border-hover);
 }
 
 .conv__session-card--active {
-  background: var(--color-accent-subtle);
-  border-color: var(--color-accent);
+  --conv-card-lamp-strength: 62%;
+  background-color: color-mix(in srgb, var(--glass-rail-item-surface), white 10%);
+  border-color: color-mix(in srgb, var(--rail-mark) 46%, var(--glass-border-hover));
+}
+
+.conv__session-card:has(.conv__room-status[data-work-tone="working"]) {
+  --conv-card-lamp: var(--work-working-lamp);
+}
+
+.conv__session-card:has(.conv__room-status[data-work-tone="attention"]) {
+  --conv-card-lamp: var(--work-attention-lamp);
 }
 
 .conv__session-card-main {
@@ -74,7 +95,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
+  padding: var(--space-3);
   border: none;
   background: transparent;
   color: inherit;
@@ -82,8 +103,24 @@
   text-align: left;
 }
 
+.conv__session-card-main:focus-visible,
+.conv__session-card-del:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.conv__session-card-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  width: 100%;
+  padding-inline-end: 24px;
+}
+
 .conv__session-card-title {
   font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -92,7 +129,11 @@
 }
 
 .conv__session-card-del {
-  margin: var(--space-2) var(--space-2) 0 0;
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 5px;
+  width: 24px;
+  height: 24px;
   background: none;
   border: none;
   color: var(--color-text-tertiary);
@@ -117,30 +158,100 @@
 .conv__session-card-meta {
   width: 100%;
   font-size: var(--text-xs);
-  color: var(--color-text-secondary);
+  color: var(--glass-text-secondary);
   display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
   justify-content: space-between;
+  line-height: 1.4;
 }
 
-.conv__session-card-id {
-  font-family: var(--font-mono);
+.conv__session-card .conv__room-status {
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.conv__room-status[data-work-tone="idle"] {
+  color: var(--glass-text-secondary);
+}
+
+.conv__session-card .conv__room-status[data-work-tone] .ui-status-pill__dot {
+  width: 4px;
+  height: 4px;
+  opacity: .72;
+  animation: none;
+}
+
+.conv__room-overflow {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 120px;
+}
+
+.conv__room-round,
+.conv__room-time,
+.conv__session-card-tokens {
+  font-variant-numeric: tabular-nums;
+}
+
+.conv__room-round,
+.conv__session-card-tokens {
+  flex: none;
+  white-space: nowrap;
 }
 
 .conv__session-card-tokens {
-  color: var(--color-text-secondary);
+  margin-inline-start: auto;
+}
+
+@container (max-width: 155px) {
+  .conv__room-progress {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .conv__room-progress .conv__room-status {
+    width: 100%;
+    white-space: normal;
+  }
+
+  .conv__room-status .conv__room-overflow {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .conv__room-round {
+    margin-inline-start: 12px;
+  }
+
+  .conv__room-time {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv__session-card,
+  .conv__session-card-del {
+    transition: none;
+  }
 }
 
 /* ─── Middle: Chat Area ───────────────────────────────── */
 
 .conv__main {
+  --conv-reading-inset: max(var(--space-4), calc((100% - 1120px) / 2));
   flex: 2;
   display: flex;
   flex-direction: column;
-  min-width: 300px;
+  min-width: 0;
   /* 整个主面板无背板、直接浮在背景图上 → 文字统一加描边光晕 */
   text-shadow: var(--text-halo);
 }
@@ -159,12 +270,67 @@
   background: var(--color-accent);
 }
 
+.conv__meeting-head {
+  position: relative;
+  flex: none;
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-small-text-shadow);
+}
+
 .conv__header {
   padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--glass-border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-4);
+}
+
+.conv__meeting-title { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+
+.conv__meeting-actions {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.conv__meeting-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.conv__meeting-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  align-self: center;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+.conv__meeting-actions .conv__meeting-stop {
+  width: auto;
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--radius-md);
+  background: var(--glass-bg);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-shadow: inherit;
+}
+.conv__meeting-actions .conv__meeting-stop:hover:not(:disabled) {
+  background: var(--glass-bg-hover);
+  border-color: var(--color-accent);
 }
 
 .conv__header-title {
@@ -172,12 +338,6 @@
   font-size: var(--text-base);
   color: var(--color-text-primary);
   cursor: default;
-}
-
-.conv__header-id {
-  font-size: var(--text-xs);
-  color: var(--color-text-secondary);
-  font-family: var(--font-mono);
 }
 
 .conv__header-tokens {
@@ -271,40 +431,6 @@
   outline: none;
 }
 
-/* ─── Config Bar ──────────────────────────────────────── */
-
-.conv__config {
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--glass-border);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.conv__config-label {
-  color: var(--color-text-secondary);
-}
-
-.conv__config-select {
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--border-radius-sm);
-  padding: 2px 6px;
-  font-size: var(--text-xs);
-  color: var(--color-text-primary);
-  outline: none;
-}
-
-.conv__config-select:focus {
-  border-color: var(--color-accent);
-}
-
-.conv__config-divider {
-  color: var(--color-text-tertiary);
-}
-
 .cyclone-membership-event {
   align-self: center;
   display: inline-flex;
@@ -318,7 +444,7 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
   box-shadow: 0 5px 18px rgba(0, 0, 0, 0.1);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(calc(12px * var(--glass-blur-scale)));
   animation: cyclone-membership-arrive 220ms var(--ease-out-expo) both;
 }
 
@@ -336,48 +462,8 @@
 }
 
 @keyframes cyclone-membership-arrive {
-  from { opacity: 0; transform: translateY(5px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.conv__tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--color-accent-subtle);
-  border: 1px solid rgba(59, 130, 246, 0.3);
-  border-radius: var(--border-radius-full);
-  padding: 2px 10px;
-  font-size: var(--text-xs);
-  color: var(--color-accent);
-}
-
-.conv__tag-remove {
-  background: none;
-  border: none;
-  color: var(--color-error);
-  cursor: pointer;
-  font-size: var(--text-sm);
-  line-height: 1;
-  padding: 0;
-}
-
-.conv__tag-move {
-  background: none;
-  border: none;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: 11px;
-  line-height: 1;
-  padding: 0 2px;
-  transition: color var(--duration-fast) var(--ease-out-expo);
-}
-.conv__tag-move:hover:not(:disabled) {
-  color: var(--color-accent);
-}
-.conv__tag-move:disabled {
-  opacity: 0.3;
-  cursor: default;
+  from { transform: translateY(5px) scale(0.98); }
+  to { transform: translateY(0) scale(1); }
 }
 
 /* ─── Right: Chair Private ────────────────────────────── */
@@ -400,6 +486,10 @@
 .conv__chair-name {
   font-weight: var(--font-semibold);
   color: var(--color-text-primary);
+}
+
+.conv__chair-tab-draft {
+  writing-mode: vertical-rl;
 }
 
 .conv__chair-label {
@@ -487,10 +577,70 @@
 
 /* ─── Messages Container ──────────────────────────────── */
 
+.conv__reading-viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.conv__reading-viewport > .conv__messages {
+  z-index: 0;
+  padding-block: var(--monsoon-reading-fade);
+}
+
 .conv__messages {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-4);
+  padding: var(--space-4) var(--conv-reading-inset);
+}
+
+.conv__main > .chat__input-area { padding-inline: var(--conv-reading-inset); }
+.conv__main .chat__input {
+  background: var(--glass-panel-surface);
+  border-color: var(--glass-border-hover);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-panel-text-shadow);
+}
+.conv__messages .chat__message--user { max-width: min(85%, 46rem); }
+.conv__messages .chat__message--user > .chat__bubble {
+  background: var(--glass-reading-surface);
+  border-color: var(--glass-border-hover);
+  border-radius: var(--radius-lg);
+  border-start-end-radius: var(--radius-sm);
+  box-shadow: var(--glass-panel-edge);
+  text-shadow: var(--glass-panel-text-shadow);
+  overflow-wrap: anywhere;
+}
+.conv__messages .chat__message--user > .chat__bubble::after {
+  border-color: var(--color-text-primary);
+  border-inline-end-width: 2px;
+  mask-image: linear-gradient(to left, #000 3px, rgb(0 0 0 / .72) 10px, transparent 24px);
+  box-shadow: none;
+}
+.conv__messages .chat__message--user > .chat__avatar {
+  background: var(--glass-panel-surface);
+  border-color: var(--glass-border-hover);
+  box-shadow: none;
+}
+.conv__human-footer {
+  margin-top: var(--space-2);
+  display: flex;
+  justify-content: end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.conv__human-footer :is(.chat__timestamp, .chat__bubble-actions) { margin: 0; padding: 0; border: 0; }
+.conv__messages .chat__timestamp {
+  color: var(--glass-text-secondary);
+  opacity: 1;
+  text-shadow: var(--glass-small-text-shadow);
+}
+
+@media (max-width: 600px) {
+  .conv__messages .chat__message--user { max-width: 100%; }
 }
 
 /* ─── Bubble Content ──────────────────────────────────── */
@@ -503,8 +653,6 @@
 /* ─── Waiting Hint (heartbeat) ────────────────────────── */
 
 .conv__waiting-hint {
-  display: flex;
-  align-items: center;
   gap: 6px;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);

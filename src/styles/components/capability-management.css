@@ -1,10 +1,16 @@
 .capability-page {
   width: min(100%, 960px);
-  min-height: 100%;
+  height: 100%;
   margin: 0 auto;
+  position: relative;
+  --panel-backing-surface: var(--glass-bg-soft);
+  --panel-backing-filter: var(--glass-panel-filter);
+}
+
+.capability-page__scroll {
+  height: 100%;
+  overflow-y: auto;
   padding: var(--space-6);
-  background: var(--glass-bg-soft);
-  backdrop-filter: blur(var(--glass-blur));
 }
 
 .capability-header {
@@ -37,7 +43,9 @@
 .capability-panel {
   border: 1px solid color-mix(in srgb, var(--color-accent) 18%, var(--glass-border));
   border-radius: 14px;
-  background: var(--color-surface);
+  position: relative;
+  --panel-backing-surface: color-mix(in srgb, var(--color-surface) 25%, transparent);
+  --panel-backing-filter: var(--glass-inset-filter);
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.2);
 }
 
@@ -67,23 +75,31 @@
   align-items: center;
   justify-content: center;
   min-height: 34px;
-  padding: 6px 12px;
+  padding: 6px 13px;
   border: 1px solid var(--glass-border);
-  border-radius: 9px;
+  border-radius: 10px;
   background: color-mix(in srgb, var(--glass-bg-strong) 88%, transparent);
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-sm);
   font-weight: var(--font-medium);
   cursor: pointer;
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.12);
-  transition: transform var(--duration-fast) var(--ease-out-back), border-color var(--duration-fast), color var(--duration-fast), background-color var(--duration-fast);
+  backdrop-filter: var(--glass-control-filter);
+  box-shadow: var(--glass-panel-edge), 0 4px 14px rgba(3, 6, 12, 0.14);
+  transition: transform var(--duration-fast) var(--ease-out-expo), border-color var(--duration-fast) var(--ease-out-expo), color var(--duration-fast) var(--ease-out-expo), background-color var(--duration-fast) var(--ease-out-expo);
 }
 
 .capability-button--primary {
+  --portal-cut: 5px;
+  --portal-seam: black calc(var(--portal-cut) - 0.5px), transparent var(--portal-cut) calc(var(--portal-cut) + 1px), black calc(var(--portal-cut) + 1.5px);
+  border-radius: 2px 10px;
   background: var(--color-accent-subtle);
-  border-color: color-mix(in srgb, var(--color-accent) 42%, var(--glass-border));
+  border-color: color-mix(in srgb, var(--color-accent) 44%, var(--glass-border-hover));
   color: var(--color-accent);
+  mask-image: linear-gradient(135deg, var(--portal-seam)), linear-gradient(315deg, var(--portal-seam));
+  mask-composite: intersect;
+  -webkit-mask-image: linear-gradient(135deg, var(--portal-seam)), linear-gradient(315deg, var(--portal-seam));
+  -webkit-mask-composite: source-in;
 }
 
 .capability-button--secondary {
@@ -178,6 +194,7 @@
   border: 1px solid var(--glass-border);
   border-radius: 9px;
   background: color-mix(in srgb, var(--color-bg-primary) 58%, transparent);
+  backdrop-filter: var(--glass-control-filter);
   color: var(--color-text-primary);
   font: inherit;
 }
@@ -188,6 +205,7 @@
   border: 1px solid var(--glass-border);
   border-radius: 9px;
   background: color-mix(in srgb, var(--color-bg-primary) 58%, transparent);
+  backdrop-filter: var(--glass-control-filter);
   color: var(--color-text-tertiary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -212,12 +230,12 @@
 }
 
 @keyframes capability-record-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { transform: translateY(8px); }
+  to { transform: translateY(0); }
 }
 
 @media (max-width: 700px) {
-  .capability-page { padding: var(--space-4); }
+  .capability-page__scroll { padding: var(--space-4); }
   .capability-header { align-items: stretch; flex-direction: column; }
   .capability-actions { flex-wrap: wrap; }
 }

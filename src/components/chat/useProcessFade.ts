@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react';
 
 /** Follow both viewport and streaming-content size without per-token React updates. */
-export function useProcessFade(present: boolean, expanded: boolean, followLatest = false) {
-  const viewport = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
+export function useProcessFade<Viewport extends HTMLElement = HTMLDivElement, Content extends HTMLElement = HTMLDivElement>(
+  present: boolean, expanded: boolean, followLatest = false, trackEdgeDistance = false,
+) {
+  const viewport = useRef<Viewport>(null);
+  const content = useRef<Content>(null);
   useEffect(() => {
     const element = viewport.current;
     const inner = content.current;
@@ -12,8 +14,14 @@ export function useProcessFade(present: boolean, expanded: boolean, followLatest
     let pagePaused = false;
     let lastTop = element.scrollTop;
     const update = () => {
-      element.dataset.fadeTop = String(!expanded && element.scrollTop > 1);
-      element.dataset.fadeBottom = String(!expanded && element.scrollHeight - element.clientHeight - element.scrollTop > 1);
+      const before = expanded ? 0 : Math.max(0, element.scrollTop);
+      const after = expanded ? 0 : Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
+      element.dataset.fadeTop = String(before > 1);
+      element.dataset.fadeBottom = String(after > 1);
+      if (trackEdgeDistance) {
+        element.style.setProperty('--process-scroll-before', String(before));
+        element.style.setProperty('--process-scroll-after', String(after));
+      }
     };
     const onScroll = () => {
       if (element.scrollTop < lastTop - 1) pinned = false;
@@ -37,6 +45,6 @@ export function useProcessFade(present: boolean, expanded: boolean, followLatest
     element.addEventListener('scroll', onScroll, { passive: true });
     onResize();
     return () => { observer.disconnect(); paging.disconnect(); element.removeEventListener('scroll', onScroll); };
-  }, [present, expanded, followLatest]);
+  }, [present, expanded, followLatest, trackEdgeDistance]);
   return { viewport, content };
 }

@@ -28,3 +28,23 @@ test('background execution inspection succeeds even when completed job text cont
   assert.equal(outcome.ok, true);
   assert.match(outcome.result, /普通文本/);
 });
+
+test('aborting a background wait releases the caller and leaves the execution available', async t => {
+  const owner = { scope: 'conversation' as const, ownerId: 'wait-cancellation-fixture' };
+  const task = Promise.withResolvers<string>();
+  t.after(() => task.resolve('done'));
+  const { executionId } = await backgroundExecutions.start({ ...owner, label: 'wait fixture', graceMs: 0,
+    run: () => task.promise });
+  const input = { ...owner, tool: 'wait_execution' as const, args: { executionId, timeoutMs: '30000' } };
+  const waiter = new AbortController();
+  const waiting = executeBackgroundExecutionToolOutcome({ ...input, signal: waiter.signal });
+  waiter.abort();
+
+  await assert.rejects(waiting, { name: 'AbortError' });
+  const snapshot = await executeBackgroundExecutionToolOutcome({ ...input, args: { executionId, timeoutMs: '0' } });
+  assert.match(snapshot.result, /状态：running/);
+  task.resolve('done');
+  const completed = await executeBackgroundExecutionToolOutcome(input);
+  assert.match(completed.result, /状态：completed/);
+  assert.match(completed.result, /结果：done/);
+});

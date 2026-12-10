@@ -1,0 +1,48 @@
+/* Mask the scrollport, leaving its parent surface and the scrollbar intact. */
+.process-scroll-edges {
+  &:not(.is-expanded):is([data-fade-top='true'], [data-fade-bottom='true']) {
+    --process-fade-depth: 26;
+    --process-fade-edge: min(calc(var(--process-fade-depth) * 1px), 22%);
+    --process-fade-top-alpha: calc(1 - min(1, var(--process-scroll-before, 0) / var(--process-fade-depth)));
+    --process-fade-bottom-alpha: calc(1 - min(1, var(--process-scroll-after, 0) / var(--process-fade-depth)));
+    mask-image: linear-gradient(to bottom, rgb(0 0 0 / var(--process-fade-top-alpha)), #000 var(--process-fade-edge),
+      #000 calc(100% - var(--process-fade-edge)), rgb(0 0 0 / var(--process-fade-bottom-alpha))), linear-gradient(#000, #000);
+    mask-size: 100% 100%, 10px 100%;
+    mask-position: center, right;
+    mask-repeat: no-repeat;
+  }
+  @media (forced-colors: none) {
+    --process-scroll-thumb: rgb(151 165 179 / .55);
+    scrollbar-width: thin;
+    scrollbar-color: var(--process-scroll-thumb) transparent;
+    @supports selector(::-webkit-scrollbar) {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+      &::-webkit-scrollbar { width: 6px; height: 6px; }
+      &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+      &::-webkit-scrollbar-thumb { background: var(--process-scroll-thumb); }
+      &::-webkit-scrollbar-thumb:hover, &::-webkit-scrollbar-thumb:active { background: rgb(151 165 179 / .74); }
+    }
+  }
+}
+
+.process-scroll-text-surface {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--process-scroll-text-border, var(--glass-border-hover));
+  background: var(--process-scroll-text-surface, var(--glass-bg-soft));
+}
+.process-scroll-text-surface > .process-scroll-text {
+  box-sizing: border-box;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  white-space: pre-wrap;
+  font: var(--text-xs)/var(--leading-normal) var(--font-mono);
+}
+.process-scroll-text > span { display: block; }
+.process-scroll-text:focus-visible { outline: 1px solid var(--color-text-primary); outline-offset: -1px; }

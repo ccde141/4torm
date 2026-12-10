@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile } from '../engine/shared/atomic-io.js';
-import { readJsonFile } from './json-file-store.js';
 import type {
   ObservationKind,
   ObservationScope,
@@ -12,7 +11,7 @@ import type {
   ObservationViewer,
   VisualObservationState,
 } from './execution-observation-contract.js';
-import type { FrameworkErrorKind } from '../engine/shared/framework-error.js';
+import { frameworkError, type FrameworkErrorKind } from '../engine/shared/framework-error.js';
 
 export type {
   ObservationKind,
@@ -162,12 +161,11 @@ export class ExecutionObserver {
   }
 
   async restore(file: string): Promise<number> {
-    this.persistenceFile = file;
-    const raw = await readEntries(file);
+    this.persistenceFile = undefined;
+    const recovered = await readEntries(file);
     const now = this.now();
     let crashed = 0;
-    for (const entry of raw) {
-      if (!isObservation(entry)) continue;
+    for (const entry of recovered) {
       entry.kind ??= 'terminal';
       entry.viewer ??= 'terminal';
       this.trimOutput(entry);
@@ -179,9 +177,10 @@ export class ExecutionObserver {
         entry.errorKind = 'internal';
         crashed++;
       }
-      this.entries.set(entry.id, entry);
     }
-    if (crashed) await this.persist();
+    if (crashed) await this.persist(file, recovered);
+    for (const entry of recovered) this.entries.set(entry.id, entry);
+    this.persistenceFile = file;
     return crashed;
   }
 
@@ -200,11 +199,11 @@ export class ExecutionObserver {
     }, immediate ? 0 : 250);
   }
 
-  private async persist(): Promise<void> {
-    if (!this.persistenceFile) return;
-    await fs.mkdir(path.dirname(this.persistenceFile), { recursive: true });
-    await atomicWriteFile(this.persistenceFile, JSON.stringify(
-      [...this.entries.values()].filter(entry => isActive(entry.status) || this.isPromoted(entry)).slice(-120),
+  private async persist(file = this.persistenceFile, entries: Iterable<ExecutionObservation> = this.entries.values()): Promise<void> {
+    if (!file) return;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await atomicWriteFile(file, JSON.stringify(
+      [...entries].filter(entry => isActive(entry.status) || this.isPromoted(entry)).slice(-120),
     ));
   }
 
@@ -235,8 +234,21 @@ export class ExecutionObserver {
   }
 }
 
-async function readEntries(file: string): Promise<unknown[]> {
-  return (await readJsonFile<unknown[]>(file, 'execution-observer')) ?? [];
+async function readEntries(file: string): Promise<ExecutionObservation[]> {
+  let raw: string;
+  try { raw = await fs.readFile(file, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  try {
+    const entries: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!Array.isArray(entries) || !entries.every(isObservation)) throw new Error('Invalid observation store');
+    return entries;
+  } catch (error) {
+    throw frameworkError({ code: 'EXECUTION_OBSERVATIONS_CORRUPT', kind: 'io', message: '执行观察记录损坏',
+      source: 'execution-observer', retryable: false }, { cause: error });
+  }
 }
 
 function isObservation(value: unknown): value is ExecutionObservation {
@@ -246,6 +258,7 @@ function isObservation(value: unknown): value is ExecutionObservation {
     && typeof entry.ownerId === 'string' && typeof entry.command === 'string' && typeof entry.startedAt === 'number'
     && (entry.surfaceId === undefined || typeof entry.surfaceId === 'string')
     && ['running', 'waiting', 'cancelling', 'completed', 'failed', 'cancelled', 'crashed'].includes(entry.status ?? '') && Array.isArray(entry.output)
+    && entry.output.every(item => item && (item.stream === 'stdout' || item.stream === 'stderr') && typeof item.text === 'string')
     && (entry.kind === undefined || ['terminal', 'browser', 'computer'].includes(entry.kind))
     && (entry.viewer === undefined || ['terminal', 'browser', 'computer'].includes(entry.viewer))
     && (entry.errorCode === undefined || typeof entry.errorCode === 'string')

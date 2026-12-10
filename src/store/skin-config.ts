@@ -4,6 +4,12 @@ import { DEFAULT_BADGE, type SkinBadgeConfig } from './skin-badge';
 import { DEFAULT_VIDEO } from './skin-video-config';
 import type { SkinConfig, SkinTextureConfig, TextureBlend, TextureSize } from './skin';
 
+export const DEFAULT_GRID_OPACITY = 0.18;
+
+export function normalizeGridOpacity(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : undefined;
+}
+
 export const DEFAULT_TEXTURE: SkinTextureConfig = {
   layers: ['custom'], opacity: 0.5, blur: 0, blend: 'normal', size: 'cover',
   customImage: '/api/storage/file?path=skin-textures%2Fcustom-1780312588120.png',
@@ -11,7 +17,8 @@ export const DEFAULT_TEXTURE: SkinTextureConfig = {
 };
 
 export const DEFAULT_SKIN: SkinConfig = {
-  primaryColor: '#FFFFFF', secondaryColor: '#A9F8FE',
+  primaryColor: '#DCE6F4',
+  atmosphereLineOpacity: 1,
   texture: DEFAULT_TEXTURE, background: DEFAULT_BACKGROUND, badge: DEFAULT_BADGE,
 };
 
@@ -36,11 +43,13 @@ export function normalizeSkinConfig(raw: Partial<SkinConfig>): SkinConfig {
   const legacyVideo = legacyBackground?.video;
   const video = raw.texture?.video ?? legacyVideo;
   const videoOpacity = video?.opacity;
+  const gridOpacity = normalizeGridOpacity(raw.texture?.gridOpacity);
   const layers = normalizeTextureLayers(raw.texture);
   if (legacyBackground?.type === 'video' && !layers.includes('video')) layers.push('video');
   const texture: SkinTextureConfig = {
     layers,
     opacity: typeof raw.texture?.opacity === 'number' ? raw.texture.opacity : DEFAULT_TEXTURE.opacity,
+    ...(gridOpacity !== undefined ? { gridOpacity } : {}),
     blur: typeof raw.texture?.blur === 'number' ? raw.texture.blur : DEFAULT_TEXTURE.blur,
     blend: (raw.texture?.blend as TextureBlend) ?? DEFAULT_TEXTURE.blend,
     size: (raw.texture?.size as TextureSize) ?? 'cover',
@@ -64,5 +73,7 @@ export function normalizeSkinConfig(raw: Partial<SkinConfig>): SkinConfig {
     subtitle: typeof raw.badge?.subtitle === 'string' ? raw.badge.subtitle : DEFAULT_BADGE.subtitle,
   };
   return { primaryColor: raw.primaryColor || DEFAULT_SKIN.primaryColor,
-    secondaryColor: raw.secondaryColor || DEFAULT_SKIN.secondaryColor, texture, background, badge };
+    atmosphereLineOpacity: typeof raw.atmosphereLineOpacity === 'number' && Number.isFinite(raw.atmosphereLineOpacity)
+      ? Math.max(0, Math.min(2, raw.atmosphereLineOpacity)) : 1,
+    ...(raw.secondaryColor ? { secondaryColor: raw.secondaryColor } : {}), texture, background, badge };
 }

@@ -7,7 +7,7 @@ test('explicit human provenance protects quoted envelopes while framework user m
   assert.equal(isHumanContextMessage({ role: 'user', content: '[System: quoted] explain this', origin: 'human' }), true);
   assert.equal(isHumanContextMessage({ role: 'user', content: 'Continue the assigned work', origin: 'framework' }), false);
   assert.equal(isHumanContextMessage({ role: 'user', content: '[问题] please explain' }), true);
-  for (const content of ['[工作队回报 / framework event，不是人类新指令]\n[]',
+  for (const content of ['[工作队回报 / framework event，不是人类新指令]\n[]', '[Agent 团队回报 / framework event，不是人类新指令]\n[]',
     '[系统信息：来自工位「研究」的联络]\n内容', '[公共会议：研究员] 内容', '[协作信息：研究员；日期]\n内容',
     '【系统：续写指令】继续', formatTextToolResult('read', 'result', true)]) {
     assert.equal(isHumanContextMessage({ role: 'user', content }), false, content);

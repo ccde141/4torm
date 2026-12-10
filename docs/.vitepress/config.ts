@@ -3,14 +3,14 @@ import { defineConfig } from 'vitepress'
 // 4torm 文档站配置
 export default defineConfig({
   title: '4torm',
-  description: '多 Agent 协作框架 —— 让 AI 像公司员工一样长期存在，按需协作',
+  description: '多 Agent 协作工作台 —— 让 AI 像公司员工一样长期存在，按需协作',
   locales: {
     root: { label: '简体中文', lang: 'zh-CN' },
     en: {
       label: 'English',
       lang: 'en-US',
       link: '/en/',
-      description: 'A multi-agent collaboration framework for persistent AI teams',
+      description: 'A multi-agent collaboration workbench for persistent AI teams',
       themeConfig: {
         nav: [
           { text: 'Start', link: '/en/guide/introduction' },
@@ -40,8 +40,6 @@ export default defineConfig({
                 { text: 'Console and Agents', link: '/en/guide/agents' },
                 { text: 'Memory and Recall', link: '/en/guide/memory' },
                 { text: 'Core Concepts', link: '/en/guide/concepts' },
-                { text: 'Linux Desktop (中文)', link: 'https://github.com/ccde141/4torm/blob/master/LINUX.md' },
-                { text: 'Remote Backend (中文)', link: 'https://github.com/ccde141/4torm/blob/master/REMOTE.md' },
               ],
             },
           ],
@@ -131,12 +129,10 @@ export default defineConfig({
             { text: '介绍', link: '/guide/introduction' },
             { text: '快速开始', link: '/guide/getting-started' },
             { text: '模型提供商', link: '/guide/providers' },
-                { text: '故障排查', link: '/guide/troubleshooting' },
+            { text: '故障排查', link: '/guide/troubleshooting' },
             { text: '控制台与 Agent 管理', link: '/guide/agents' },
             { text: '记忆与召回', link: '/guide/memory' },
             { text: '核心概念', link: '/guide/concepts' },
-            { text: 'Linux 桌面版', link: 'https://github.com/ccde141/4torm/blob/master/LINUX.md' },
-            { text: '独立后端与远程客户端', link: 'https://github.com/ccde141/4torm/blob/master/REMOTE.md' },
           ],
         },
       ],

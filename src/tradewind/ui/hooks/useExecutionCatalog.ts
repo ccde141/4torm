@@ -5,20 +5,25 @@ import { subscribeAll, unsubscribeAll } from '../stream/unified-client';
 
 /** SSE requests reconciliation; central probes own the execution facts. */
 export function useExecutionCatalog() {
-  const [probes, setProbes] = useState<CollaborationProbeItem[]>([]);
+  const [snapshot, setSnapshot] = useState<{ probes: CollaborationProbeItem[]; revision: number }>({ probes: [], revision: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const generation = useRef(0);
   const pending = useRef<Promise<void> | null>(null);
   const invalidate = useCallback(() => { generation.current++; pending.current = null; }, []);
-  const refresh = useCallback(() => {
-    if (pending.current) return pending.current;
-    const request = generation.current;
+  const readBoundary = useCallback(() => generation.current, []);
+  const refresh = useCallback((fresh = false) => {
+    if (pending.current && !fresh) return pending.current;
+    const request = ++generation.current;
     const task = observeAllFeature('tradewind', { view: 'summary', limit: 100 }).then(items => {
       if (request !== generation.current) return;
-      setProbes(items); setError(null);
+      setSnapshot({ probes: items, revision: request }); setError(null);
     }).catch(cause => {
       if (request === generation.current) setError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => { if (pending.current === task) pending.current = null; });
+    }).finally(() => {
+      if (pending.current === task) pending.current = null;
+      if (request === generation.current) setLoading(false);
+    });
     pending.current = task;
     return task;
   }, []);
@@ -35,5 +40,5 @@ export function useExecutionCatalog() {
       unsubscribeAll(event); document.removeEventListener('visibilitychange', visible);
     };
   }, [refresh, invalidate]);
-  return { probes, error, refresh };
+  return { ...snapshot, error, loading, refresh, readBoundary };
 }

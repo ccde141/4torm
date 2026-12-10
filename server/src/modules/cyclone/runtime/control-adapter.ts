@@ -8,12 +8,12 @@ export function createCycloneCommands(
   runs?: CycloneRunRepository,
 ): CycloneCommands {
   const commands: CycloneCommands = {
-    begin: input => trackCyclonePreparationStart(commands, async () => {
+    begin: (input, respondingToPendingInput) => trackCyclonePreparationStart(commands, async () => {
       assertCycloneAcceptingPreparations(commands);
       const receipt = executions.begin(input);
       let persisted = false;
       try {
-        await runs?.start(receipt);
+        await runs?.start(receipt, respondingToPendingInput);
         persisted = true;
         assertCycloneAcceptingPreparations(commands);
         return receipt;
@@ -28,14 +28,14 @@ export function createCycloneCommands(
       }
     }),
     abort: async input => {
-      executions.abort(input.operationId, input.runId);
+      executions.abort(input.operationId, input.runId, input.workshopId);
       return { stopped: true, ...input };
     },
     finish: async input => {
       let persistenceError: unknown;
       try {
         await runs?.finish(
-          input.operationId, input.runId, input.status ?? 'completed', input.error, input.agentIds,
+          input.operationId, input.runId, input.status ?? 'completed', input.error, input.agentIds, input.pendingInput,
         );
       } catch (error) {
         persistenceError = error;

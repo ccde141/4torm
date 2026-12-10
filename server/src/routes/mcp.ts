@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { getAppContext } from '../services/app-context.js';
 import { normalizeMcpConfig } from '../engine/shared/mcp-config.js';
-import { readMcpConfigs, writeMcpConfigs } from '../engine/shared/mcp-config-store.js';
+import { readMcpConfigs, withMcpConfigUpdate, writeMcpConfigs } from '../engine/shared/mcp-config-store.js';
 import type { McpServerConfig } from '../engine/shared/mcp-types.js';
 import {
   disconnectServer,
@@ -58,24 +58,33 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
   app.post('/add', async (req, reply) => {
     const config = parseConfig(req.body, reply);
     if (!config) return;
-    const configs = await readMcpConfigs(dataDir);
-    if (configs.some(item => item.name === config.name)) {
+    const added = await withMcpConfigUpdate(dataDir, async () => {
+      const configs = await readMcpConfigs(dataDir);
+      if (configs.some(item => item.name === config.name)) return false;
+      await writeMcpConfigs(dataDir, [...configs, config]);
+      return true;
+    });
+    if (!added) {
       return reply.status(409).send({ error: `名称已存在：${config.name}` });
     }
-    await writeMcpConfigs(dataDir, [...configs, config]);
     return reply.send({ ok: true, config, connectionError: await connectionError(dataDir, config) });
   });
 
   app.post('/update', async (req, reply) => {
     const body = objectBody(req.body);
     const name = typeof body.name === 'string' ? body.name : '';
-    const configs = await readMcpConfigs(dataDir);
-    const index = configs.findIndex(item => item.name === name);
-    if (index < 0) return reply.status(404).send({ error: `未找到：${name}` });
-    const config = parseConfig({ ...configs[index], ...body, name, enabled: configs[index].enabled }, reply);
+    const config = await withMcpConfigUpdate(dataDir, async () => {
+      const configs = await readMcpConfigs(dataDir);
+      const index = configs.findIndex(item => item.name === name);
+      if (index < 0) return undefined;
+      const updated = parseConfig({ ...configs[index], ...body, name, enabled: configs[index].enabled }, reply);
+      if (!updated) return null;
+      configs[index] = updated;
+      await writeMcpConfigs(dataDir, configs);
+      return updated;
+    });
+    if (config === undefined) return reply.status(404).send({ error: `未找到：${name}` });
     if (!config) return;
-    configs[index] = config;
-    await writeMcpConfigs(dataDir, configs);
     return reply.send({ ok: true, config, connectionError: await connectionError(dataDir, config) });
   });
 
@@ -87,13 +96,16 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
     let imported: McpServerConfig[];
     try { imported = body.configs.map(normalizeMcpConfig); }
     catch (error) { return reply.status(400).send({ error: (error as Error).message }); }
-    const configs = await readMcpConfigs(dataDir);
-    const names = new Set(configs.map(config => config.name));
-    for (const config of imported) {
-      if (names.has(config.name)) return reply.status(409).send({ error: `名称已存在：${config.name}` });
-      names.add(config.name);
-    }
-    await writeMcpConfigs(dataDir, [...configs, ...imported]);
+    const duplicate = await withMcpConfigUpdate(dataDir, async () => {
+      const configs = await readMcpConfigs(dataDir);
+      const names = new Set(configs.map(config => config.name));
+      for (const config of imported) {
+        if (names.has(config.name)) return config.name;
+        names.add(config.name);
+      }
+      await writeMcpConfigs(dataDir, [...configs, ...imported]);
+    });
+    if (duplicate !== undefined) return reply.status(409).send({ error: `名称已存在：${duplicate}` });
     const failures: string[] = [];
     for (const config of imported) {
       const error = await connectionError(dataDir, config);
@@ -105,11 +117,15 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
   app.post('/remove', async (req, reply) => {
     const { name } = objectBody(req.body);
     if (typeof name !== 'string' || !name) return reply.status(400).send({ error: '缺少 name' });
-    const configs = await readMcpConfigs(dataDir);
-    const filtered = configs.filter(item => item.name !== name);
-    if (filtered.length === configs.length) return reply.status(404).send({ error: '未找到' });
-    await writeMcpConfigs(dataDir, filtered);
-    disconnectServer(name);
+    const removed = await withMcpConfigUpdate(dataDir, async () => {
+      const configs = await readMcpConfigs(dataDir);
+      const filtered = configs.filter(item => item.name !== name);
+      if (filtered.length === configs.length) return false;
+      await writeMcpConfigs(dataDir, filtered);
+      disconnectServer(name);
+      return true;
+    });
+    if (!removed) return reply.status(404).send({ error: '未找到' });
     return reply.send({ ok: true });
   });
 
@@ -118,13 +134,17 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
     const name = typeof body.name === 'string' ? body.name : '';
     const enabled = body.enabled;
     if (!name || typeof enabled !== 'boolean') return reply.status(400).send({ error: '缺少 name 或 enabled' });
-    const configs = await readMcpConfigs(dataDir);
-    const config = configs.find(item => item.name === name);
+    const config = await withMcpConfigUpdate(dataDir, async () => {
+      const configs = await readMcpConfigs(dataDir);
+      const updated = configs.find(item => item.name === name);
+      if (!updated) return;
+      updated.enabled = enabled;
+      await writeMcpConfigs(dataDir, configs);
+      if (!enabled) disconnectServer(name);
+      return updated;
+    });
     if (!config) return reply.status(404).send({ error: '未找到' });
-    config.enabled = enabled;
-    await writeMcpConfigs(dataDir, configs);
     if (enabled && !await reconnectEnabled(dataDir, config, reply)) return;
-    if (!enabled) disconnectServer(name);
     return reply.send({ ok: true, enabled });
   });
 

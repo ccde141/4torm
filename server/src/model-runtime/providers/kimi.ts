@@ -64,8 +64,8 @@ function normalizeThinking(
   if (family === 'k2.7-code') {
     body.thinking = { type: 'enabled', keep: 'all' };
   }
-  if (family === 'k2.6' && mode !== 'auto') {
-    body.thinking = mode === 'enabled' ? { type: 'enabled', keep: 'all' } : { type: 'disabled' };
+  if (family === 'k2.6') {
+    body.thinking = mode === 'disabled' ? { type: 'disabled' } : { type: 'enabled', keep: 'all' };
   }
   if (family === 'other' && mode !== 'auto') {
     throw new Error(`Kimi 模型 ${model} 未验证显式思考模式`);

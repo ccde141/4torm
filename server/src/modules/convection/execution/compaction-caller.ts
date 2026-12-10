@@ -8,7 +8,7 @@ import type { ContextMessage } from '../../../engine/shared/types.js';
 import type { LoadedAgent } from '../../../engine/shared/agent-loader.js';
 import type { LLMCaller } from '../../../engine/shared/react/native-loop.js';
 import { saveSession, sessionWorkspace, type ConvectionSessionData, type ConvectionMessage } from '../infrastructure/session-store.js';
-import { convectionRoundBoundaries, retainedConvectionRecords } from './compaction-context.js';
+import { convectionRoundBoundaries, publicHistoryExcerpt, retainedConvectionRecords } from './compaction-context.js';
 import type { ConvectionEventSink } from './stream-events.js';
 import { rememberChairContextBoundary, clearConvectionChairContext, convectionChairBoundaries } from './chair-context.js';
 import { recordConvectionCompaction } from '../application/compaction-progress.js';
@@ -70,8 +70,10 @@ async function commitCompaction(options: CallerOptions, plan: CompactionCommit, 
     rememberChairContextBoundary(next);
     next.chairTokenUsage = undefined;
   } else {
-    next.publicMessages = [{ speaker: '系统', content: `[对话历史摘要]\n${plan.summary}`, timestamp: Date.now(), compactionId: progress?.id },
-      ...retainedConvectionRecords(session.publicMessages, plan, 1)];
+    const retained = retainedConvectionRecords(session.publicMessages, plan, 1);
+    next.publicMessages = [{ speaker: '系统', agentId: options.agent.id, content: `[对话历史摘要]\n${plan.summary}`,
+      publicContent: publicHistoryExcerpt(session.publicMessages, retained),
+      timestamp: Date.now(), compactionId: progress?.id }, ...retained];
     retainConvectionDisplay({ ...session, publicExecutionDraft: undefined }, next, next.publicMessages[0]);
     if (options.displayDraft && progress?.id) {
       next.publicExecutionDraft = options.displayDraft({ id: progress.id, summary: plan.summary },

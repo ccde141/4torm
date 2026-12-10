@@ -3,7 +3,8 @@ import { useLocale } from '../../../i18n/LocaleContext';
 import type { MessageKey } from '../../../i18n/locale';
 import { renderTextWithCode } from '../../../engine/markdown';
 import type { CycloneDispatch } from './dispatch-timeline';
-import { formatSeatDispatchActivity } from './seat-dispatch-activity';
+import CycloneStreamFeedback from './CycloneStreamFeedback';
+import { dispatchStreamFeedback } from './cyclone-stream-feedback';
 
 const STATUS_KEY: Record<CycloneDispatch['status'], MessageKey> = {
   queued: 'cyclone.dispatch.targetStatus.queued',
@@ -16,22 +17,16 @@ const STATUS_KEY: Record<CycloneDispatch['status'], MessageKey> = {
 export function SeatOutboundDispatch({ item }: { item: CycloneDispatch }) {
   const { t } = useLocale();
   const active = item.status === 'queued' || item.status === 'running';
-  const activity = active ? formatSeatDispatchActivity(item, t) : null;
+  const feedback = dispatchStreamFeedback(item);
   return (
-    <article className="cyclone-dispatch cyclone-seat-dispatch" role="status">
-      <header className="cyclone-dispatch__header">
+    <article data-cyclone-message={`dispatch/${item.id}`} className="cyclone-dispatch cyclone-seat-dispatch">
+      <header className="cyclone-dispatch__header" role="status">
         <span className={`cyclone-dispatch__dot${active ? ' cyclone-dispatch__dot--active' : ''}`} />
         <strong>{t(STATUS_KEY[item.status])}</strong>
         <span className="cyclone-dispatch__target">→ {item.targetSeatTitle}</span>
       </header>
       <div className="cyclone-dispatch__task">{item.task}</div>
-      {activity && (
-        <div className="cyclone-dispatch__activity">
-          <span className="cyclone-dispatch__dot cyclone-dispatch__dot--active" />
-          <span>{activity.label}</span>
-          {activity.target && <code title={activity.target}>{activity.target}</code>}
-        </div>
-      )}
+      {feedback && <CycloneStreamFeedback status={feedback} className="cyclone-dispatch__activity" />}
       {item.status === 'completed' && item.response && (
         <div className="cyclone-dispatch__result">{item.response}</div>
       )}
@@ -46,7 +41,7 @@ export function SeatDispatchReceipt({ content, id }: { content: string; id: stri
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   return (
-    <div className="chat__message chat__message--user cyclone-dispatch-result cyclone-seat-receipt">
+    <div data-cyclone-message={`receipt/${id}`} className="chat__message chat__message--user cyclone-dispatch-result cyclone-seat-receipt">
       <div className="chat__bubble">
         <button type="button" className="cyclone-dispatch-result__trigger"
           aria-expanded={open} onClick={() => setOpen(value => !value)}>

@@ -1,3 +1,5 @@
+import { watchQuietStream } from './idle-stream-check';
+
 export interface MonsoonBrowserEvent {
   type: string;
   content?: string;
@@ -26,29 +28,42 @@ function parseLine(line: string): MonsoonBrowserEvent | undefined {
 /** A single parser for initial and resumed Monsoon turns. */
 export async function* readMonsoonEvents(
   body: ReadableStream<Uint8Array> | null,
+  inspectIdle?: (signal: AbortSignal) => Promise<Error | undefined>,
 ): AsyncGenerator<MonsoonBrowserEvent> {
   if (!body) throw new Error('季风流式响应没有响应体');
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let buffer = '';
+  const fragments: string[] = [];
+  let interruption: Error | undefined;
+  const watch = inspectIdle && watchQuietStream(inspectIdle, error => {
+    interruption = error;
+    void reader.cancel().catch(() => {});
+  });
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (interruption) throw interruption;
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const event = parseLine(line);
-        if (event) yield event;
+      watch?.received();
+      // A final context frame can span hundreds of chunks. Join each line only once.
+      const lines = decoder.decode(value, { stream: true }).split('\n');
+      for (let i = 0; i < lines.length - 1; i++) {
+        fragments.push(lines[i]!);
+        const event = parseLine(fragments.join(''));
+        fragments.length = 0;
+        if (event) {
+          yield event;
+          if (event.type === 'done') return;
+        }
       }
+      if (lines.at(-1)) fragments.push(lines.at(-1)!);
     }
-    buffer += decoder.decode();
-    if (buffer) {
-      const event = parseLine(buffer);
-      if (event) yield event;
-    }
+    fragments.push(decoder.decode());
+    const event = parseLine(fragments.join(''));
+    if (event) yield event;
   } finally {
+    watch?.close();
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

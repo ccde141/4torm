@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
+import AskCard from '../../../components/chat/AskCard';
 import ReasoningBlock from '../../../components/chat/ReasoningBlock';
 import { renderTextWithCode } from '../../../engine/markdown';
 import { useLocale } from '../../../i18n/LocaleContext';
@@ -8,16 +9,21 @@ import type { DisplayMessage } from './messageDisplay';
 import type { SeatTurn } from './seat-turn-projection';
 import { useContactActivity } from './ContactActivityScope';
 import './cyclone-seat-turn.css';
+import './cyclone-conversation.css';
 import type { ToolMediaScope } from '../../../engine/tool-media';
 import { useProcessFade } from '../../../components/chat/useProcessFade';
 import { CompactionHistory } from '../../../components/common/CompactionHistory';
 import { compactedSeatTurns } from './compacted-turns';
+import { LiveTextInk } from '../../../components/common/StreamInkText';
+import { StreamCaret, StreamGlyph } from '../../../components/common/StreamGlyph';
+import CycloneStreamFeedback from './CycloneStreamFeedback';
+import type { CycloneStreamState } from './cyclone-stream-feedback';
 
 interface Props {
   turn: SeatTurn;
   dispatches: CycloneDispatch[];
   streaming?: boolean;
-  phase?: string;
+  streamFeedback?: CycloneStreamState;
   editing?: boolean;
   editContent?: string;
   onEditContent?: (value: string) => void;
@@ -28,19 +34,23 @@ interface Props {
   onAskReply: (answer: string) => void;
   mediaScope?: ToolMediaScope;
   continued?: boolean;
+  arrivalId?: string;
 }
 
 export default function SeatTurnCard(props: Props) {
   const { t } = useLocale();
-  const { turn, streaming = false, phase, dispatches, onAskReply } = props;
+  const { turn, streaming = false, dispatches, onAskReply } = props;
+  const feedback = streaming ? props.streamFeedback : undefined;
   if (props.editing && turn.actionMessage) return <TurnEditor {...props} />;
   const parts = compactedSeatTurns(turn);
-  if (parts.length > 1) return <>{parts.map((part, index) => <div key={part.turn.id} style={{ display: 'contents' }}>
-    {part.boundary && <CompactionHistory content={part.boundary.summary} handoff />}
-    {(part.turn.workSegments.length > 0 || part.turn.finalContent || part.turn.reasoning || (!part.continued && streaming))
+  if (parts.length > 1) return <>{parts.map(part => <div key={part.turn.id} style={{ display: 'contents' }}>
+    {part.boundary && <CompactionHistory data-cyclone-message={`compact/${part.boundary.id}`} content={part.boundary.summary} handoff />}
+    {(part.turn.workSegments.length > 0 || part.turn.finalContent || part.turn.questions?.length || part.turn.reasoning || (!part.continued && streaming))
       && <SeatTurnCard {...props} turn={part.turn} continued={part.continued}
-        streaming={!part.continued && streaming} phase={index === parts.length - 1 ? phase : undefined} />}
+        arrivalId={part.boundary ? `${props.arrivalId ?? turn.id}/${part.boundary.id}` : props.arrivalId}
+        streaming={!part.continued && streaming} />}
   </div>)}</>;
+  const arrivalId = props.arrivalId ?? turn.id;
   const actions = !streaming && turn.actionMessage ? (
     <div className="chat__bubble-actions">
       <button className="chat__msg-action-btn" title={t('chat.editMessage')} aria-label={t('chat.editMessage')}
@@ -50,25 +60,34 @@ export default function SeatTurnCard(props: Props) {
     </div>
   ) : null;
   return (
-    <div className="chat__message chat__message--assistant cyclone-seat-turn">
+    <div data-cyclone-message={arrivalId} data-cyclone-streaming={streaming || undefined}
+      className="chat__message chat__message--assistant cyclone-seat-turn cyclone-reading-turn">
       <div className="chat__avatar">AI</div>
-      <div className="chat__bubble cyclone-seat-turn__bubble">
-        {turn.reasoning && <ReasoningBlock reasoning={turn.reasoning} isStreaming={streaming} preview />}
-        <SeatTurnWorklog turn={turn} dispatches={dispatches} onAskReply={onAskReply} streaming={streaming} mediaScope={props.mediaScope} continued={props.continued} />
-        {phase && <div className="chat__streaming-phase">{phase}</div>}
-        {turn.finalContent && <div className={`md-bubble cyclone-seat-turn__answer${turn.reasoning || turn.workSegments.length ? ' cyclone-seat-turn__answer--separated' : ''}`}>
-          {renderTextWithCode(turn.finalContent, `${turn.id}-answer`)}{streaming ? '▌' : ''}
-        </div>}
-        {actions}
-      </div>
+      <LiveTextInk active={streaming}>
+        <div className="cyclone-seat-turn__bubble cyclone-reading-turn__content">
+          {turn.reasoning && <ReasoningBlock reasoning={turn.reasoning}
+            isStreaming={feedback?.phase === 'reasoning'} preview trackEdgeDistance />}
+          <SeatTurnWorklog idPrefix={arrivalId} turn={turn} dispatches={dispatches} streaming={streaming} mediaScope={props.mediaScope} continued={props.continued} />
+          {feedback && <CycloneStreamFeedback status={feedback} className="cyclone-stream-phase" floating />}
+          {turn.finalContent && <div className="chat__bubble md-bubble cyclone-seat-turn__answer cyclone-reading-turn__answer">
+            {renderTextWithCode(turn.finalContent, `${arrivalId}-answer`,
+              <StreamCaret active={feedback?.phase === 'model-output' && !turn.questions?.length} />)}
+          </div>}
+          {!!turn.questions?.length && <div className="cyclone-seat-turn__questions">
+            {turn.questions.map((question, index) => <AskCard key={index} question={question.question}
+              options={question.options} answered={question.answered} reply={question.reply} onReply={onAskReply} />)}
+          </div>}
+          {actions}
+        </div>
+      </LiveTextInk>
     </div>
   );
 }
 
-function SeatTurnWorklog({ turn, dispatches, onAskReply, streaming, mediaScope, continued }: {
+function SeatTurnWorklog({ idPrefix, turn, dispatches, streaming, mediaScope, continued }: {
+  idPrefix: string;
   turn: SeatTurn;
   dispatches: CycloneDispatch[];
-  onAskReply: (answer: string) => void;
   streaming: boolean;
   mediaScope?: ToolMediaScope;
   continued?: boolean;
@@ -77,7 +96,7 @@ function SeatTurnWorklog({ turn, dispatches, onAskReply, streaming, mediaScope, 
   const id = useId();
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState(false);
-  const { viewport, content } = useProcessFade(!!turn.workSegments.length && open, expanded, streaming);
+  const { viewport, content } = useProcessFade(!!turn.workSegments.length && open, expanded, streaming, true);
   const contacts = useContactActivity(turn.workSegments.flatMap(segment => segment.blocks)
     .flatMap(block => block.kind === 'contact' ? [block] : []));
   const segments = turn.workSegments.map(segment => ({ ...segment,
@@ -86,36 +105,39 @@ function SeatTurnWorklog({ turn, dispatches, onAskReply, streaming, mediaScope, 
   const blocks = segments.flatMap(segment => segment.blocks);
   const failed = blocks.filter(block => 'status' in block && block.status === 'error').length;
   const running = streaming || blocks.some(block => 'status' in block && block.status === 'running');
+  const activeBlock = running ? blocks.findLast(block => 'status' in block && block.status === 'running') : undefined;
   const state = continued ? (locale === 'en-US' ? 'Continued' : '已接续') : failed ? t('cyclone.activity.failed', { count: failed })
     : running ? t('cyclone.activity.running') : t('cyclone.activity.completed');
   return (
-    <section className="cyclone-seat-turn__worklog">
+    <section className="cyclone-seat-turn__worklog cyclone-reading-worklog">
       <div className="cyclone-seat-turn__worklog-toolbar">
       <button type="button" className="cyclone-seat-turn__worklog-summary" aria-expanded={open}
         aria-controls={id} onClick={() => setOpen(value => !value)}>
         <span className="cyclone-seat-turn__worklog-arrow" aria-hidden="true">▶</span>
         <svg className="cyclone-seat-turn__worklog-icon" width="14" height="14" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2" y="2" width="7" height="6" rx="1" /><rect x="15" y="2" width="7" height="6" rx="1" />
-          <rect x="8.5" y="16" width="7" height="6" rx="1" /><path d="M5.5 8v4h13V8M12 12v4" />
+          <path d="M14.5 6.5a4.5 4.5 0 0 0-6 6L3 18a2.1 2.1 0 0 0 3 3l5.5-5.5a4.5 4.5 0 0 0 6-6l-3 3-3-3z" />
         </svg>
         <span className="cyclone-seat-turn__worklog-title">{t('cyclone.activity.worklog')}{blocks.length ? ` · ${t('cyclone.activity.operations', { count: blocks.length })}` : ''}</span>
         <span className="cyclone-seat-turn__worklog-state">{state}</span>
-        {running && <span className="thinking-card__tool-spinner" />}
+        {running && <span className="thinking-card__tool-spinner" aria-hidden="true">
+          <StreamGlyph kind={activeBlock ? 'tool' : 'waiting'}
+            tool={activeBlock?.kind === 'tool' ? activeBlock.tool : activeBlock?.kind} active={streaming} />
+        </span>}
       </button>
       {open && <button type="button" className="cyclone-seat-turn__worklog-height" aria-controls={id}
         aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded
           ? (locale === 'en-US' ? 'Limit height' : '限高预览')
           : (locale === 'en-US' ? 'Full height' : '完整高度')}</button>}
       </div>
-      <div id={id} ref={viewport} hidden={!open} className={`cyclone-seat-turn__worklog-body${expanded ? ' is-expanded' : ''}`}
+      <div id={id} ref={viewport} hidden={!open} className={`cyclone-seat-turn__worklog-body${expanded ? ' is-expanded' : ''} process-scroll-edges`}
         tabIndex={0} role="region" aria-label={t('cyclone.activity.worklog')}>
-        <div ref={content}>
+        <div ref={content} className="cyclone-reading-worklog__content">
         {contacts.error && <p role="status" className="agent-detail__error">{contacts.error}</p>}
         {segments.map((segment, index) => (
-          <SeatTurnSegment key={index} id={`${turn.id}-work-${index}`}
+          <SeatTurnSegment key={index} id={`${idPrefix}-work-${index}`}
             content={segment.content} blocks={segment.blocks} dispatches={dispatches}
-            onAskReply={onAskReply} mediaScope={mediaScope} />
+            mediaScope={mediaScope} />
         ))}
         </div>
       </div>
@@ -123,17 +145,16 @@ function SeatTurnWorklog({ turn, dispatches, onAskReply, streaming, mediaScope, 
   );
 }
 
-function SeatTurnSegment({ id, content, blocks, dispatches, onAskReply, mediaScope }: {
+function SeatTurnSegment({ id, content, blocks, dispatches, mediaScope }: {
   id: string;
   content: string;
   blocks: SeatTurn['workSegments'][number]['blocks'];
   dispatches: CycloneDispatch[];
-  onAskReply: (answer: string) => void;
   mediaScope?: ToolMediaScope;
 }) {
   return <>
     {content && <div className="cyclone-seat-turn__work-note">{renderTextWithCode(content, id)}</div>}
-    {!!blocks.length && <BlockRows blocks={blocks} prefix={id} dispatches={dispatches} onAskReply={onAskReply} mediaScope={mediaScope} />}
+    {!!blocks.length && <BlockRows blocks={blocks} prefix={id} dispatches={dispatches} mediaScope={mediaScope} />}
   </>;
 }
 

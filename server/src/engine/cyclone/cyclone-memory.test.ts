@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  buildCycloneMemoryPrompt,
   executeCycloneMemoryTool,
   withCycloneMemoryTools,
 } from './cyclone-memory.js';
@@ -16,7 +15,7 @@ import { makeRoomToolCaller } from './room-runner.js';
 import { createDispatchStartBuffer } from './dispatch-start-buffer.js';
 import { normalizeToolCallResult } from '../shared/react/native-loop.js';
 
-test('气旋工位使用绑定 Agent 的长期记忆工具与召回', async () => {
+test('气旋工位可按需写入、查找和读取绑定 Agent 的长期记忆', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cyclone-memory-'));
   try {
     const tools = withCycloneMemoryTools([]);
@@ -28,11 +27,10 @@ test('气旋工位使用绑定 Agent 的长期记忆工具与召回', async () =
       summary: '气旋测试偏好', detail: '用户偏好短句结论。', category: 'feedback', tags: '气旋,测试',
     });
     assert.match(written!, /已记入长期记忆/);
-    assert.match(await executeCycloneMemoryTool(dataDir, 'agent-a', 'memory_list', {}) ?? '', /气旋测试偏好/);
-
-    const prompt = await buildCycloneMemoryPrompt(dataDir, 'agent-a', '气旋测试偏好');
-    assert.match(prompt, /回想起的记忆/);
-    assert.match(prompt, /memory_manage/);
+    const search = JSON.parse((await executeCycloneMemoryTool(dataDir, 'agent-a', 'recall_search', { kind: 'memory' }))!);
+    assert.equal(search.records[0].title, '气旋测试偏好');
+    const entry = JSON.parse((await executeCycloneMemoryTool(dataDir, 'agent-a', 'recall_read', { id: search.records[0].id }))!);
+    assert.equal(entry.content, '用户偏好短句结论。');
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
   }
@@ -58,7 +56,7 @@ test('工位记忆按岗位隔离且换绑后保留；池中 Agent 记忆仍保�
   assert.deepEqual(await readSeatMemory(dataDir, workshop.id, b.id), { revision: 0, entries: [] });
   assert.match(await executeCycloneMemoryTool(dataDir, 'agent-a', 'memory_list', {}) ?? '', /通用方法/);
   assert.doesNotMatch(await executeCycloneMemoryTool(dataDir, 'agent-b', 'memory_list', {}) ?? '', /通用方法/);
-  assert.match(await buildCycloneMemoryPrompt(dataDir, 'agent-b', '项目约定', scope), /项目约定/);
+  assert.match(await executeCycloneMemoryTool(dataDir, 'agent-b', 'seat_memory_read', {}, scope) ?? '', /项目约定/);
 });
 
 test('同版本并发写入只有一次提交；损坏记忆持续报错且保留原文件', async t => {

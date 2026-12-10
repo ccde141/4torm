@@ -1,30 +1,40 @@
 import type { ModuleMethodHandler, ModuleMethodManifest } from '../../../engine/collaboration/contracts.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import type { ConvectionRoundService } from '../application/round-service.js';
 import type {
   AbortConvectionRoundCommand,
   ConvectionCommands,
 } from '../application/round-commands.js';
 
-export function convectionControlManifests(): ModuleMethodManifest[] {
-  return [{
-    id: 'abortRound', kind: 'command', permission: 'intervene',
+export function convectionControlManifests(withPlans: boolean): ModuleMethodManifest[] {
+  return (withPlans ? ['abortRound', 'pauseRound', 'resumeRound'] : ['abortRound']).map(id => ({
+    id, kind: 'command', permission: 'intervene',
     audiences: ['human', 'internal'],
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['sessionId', 'runId'],
       properties: { sessionId: { type: 'string' }, runId: { type: 'string' } },
     },
     output: { mode: 'inline' },
-  }];
+  }));
 }
 
 export function convectionControlHandlers(
   commands: ConvectionCommands,
+  rounds?: ConvectionRoundService,
 ): Record<string, ModuleMethodHandler> {
   return {
     abortRound: {
       parse: parseAbort,
-      invoke: async (_context, input) => commands.abort(input as AbortConvectionRoundCommand),
+      invoke: async (_context, input) => rounds
+        ? rounds.abortRound(input as AbortConvectionRoundCommand)
+        : commands.abort(input as AbortConvectionRoundCommand),
     },
+    ...(rounds ? {
+      pauseRound: { parse: parseAbort,
+        invoke: (_context, input) => rounds.pauseRound(input as AbortConvectionRoundCommand) },
+      resumeRound: { parse: parseAbort,
+        invoke: (_context, input) => rounds.resumeRound(input as AbortConvectionRoundCommand) },
+    } satisfies Record<string, ModuleMethodHandler> : {}),
   };
 }
 

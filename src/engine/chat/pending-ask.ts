@@ -26,7 +26,7 @@ export function findLatestAnswerableAsk(messages: readonly ChatMessage[]): Answe
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!;
     if (!message.ask) continue;
-    if (message.ask.answered) return undefined;
+    if (message.branchHistory || message.ask.answered) return undefined;
     const runId = message.ask.sourceRunId || precedingAssistantRunId(messages, index);
     return runId ? { id: message.id, runId } : undefined;
   }

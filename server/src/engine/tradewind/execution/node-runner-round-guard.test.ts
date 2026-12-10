@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { NodeRunner, type MessageSource } from './node-runner';
+import { EnvelopeDraft } from './envelope-draft.js';
 
 const runner = fs.readFileSync('src/engine/tradewind/execution/node-runner.ts', 'utf8');
 function createRunner(): NodeRunner {
@@ -83,4 +84,27 @@ test('运行状态探针不复制对话和轮次事件', () => {
   assert.deepEqual(nodeRunner.getRuntimeState(), {
     busy: true, paused: false, roundSource: 'contact', runId: 'round-current',
   });
+});
+
+test('出站信封投影只返回有限条结构化草稿，保留总数且不修改真实条目', () => {
+  const runner = createRunner();
+  assert.equal(runner.getOutgoingDraft(), undefined);
+  const draft = new EnvelopeDraft();
+  Object.assign(runner, { outgoingDraft: draft });
+  assert.deepEqual(runner.getOutgoingDraft(), { entries: [], totalEntries: 0 });
+  draft.add('首项结论');
+  const longEntry = `${'x'.repeat(511)}🐱尾部`;
+  draft.add(longEntry);
+  for (let index = 0; index < 12; index++) draft.add(`信封条目 ${index}`);
+
+  const snapshot = runner.getOutgoingDraft()!;
+  assert.equal(snapshot.totalEntries, 14);
+  assert.equal(snapshot.entries.length, 12);
+  assert.deepEqual(snapshot.entries[0], { id: 'e1', text: '首项结论' });
+  assert.deepEqual(snapshot.entries[1], { id: 'e2', text: 'x'.repeat(511), truncated: true });
+  snapshot.entries[0].text = '不可修改原草稿';
+  assert.deepEqual(draft.list()[0], { id: 'e1', text: '首项结论' });
+  assert.deepEqual(draft.list()[1], { id: 'e2', text: longEntry });
+  draft.remove('e1');
+  assert.equal(runner.getOutgoingDraft()?.entries[0].id, 'e2');
 });

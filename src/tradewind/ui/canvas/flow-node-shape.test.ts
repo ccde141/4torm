@@ -6,8 +6,10 @@ const gate = fs.readFileSync('src/tradewind/ui/canvas/nodes/HumanGateNode.tsx', 
 const output = fs.readFileSync('src/tradewind/ui/canvas/nodes/OutputNode.tsx', 'utf8');
 const canvas = fs.readFileSync('src/tradewind/ui/canvas/TradeWindCanvas.tsx', 'utf8');
 const page = fs.readFileSync('src/tradewind/ui/pages/TradeWindPage.tsx', 'utf8');
-const styles = fs.readFileSync('src/styles/components/tradewind.css', 'utf8');
+const styles = fs.readFileSync('src/tradewind/ui/canvas/node-feedback.css', 'utf8');
 const panelStyles = fs.readFileSync('src/styles/components/tradewind-panels.css', 'utf8');
+const meetingPanel = fs.readFileSync('src/tradewind/ui/meeting/MeetingPanelView.tsx', 'utf8');
+const replyStatus = fs.readFileSync('src/tradewind/ui/chat/TradewindReplyStatus.tsx', 'utf8');
 
 test('暂停点采用紧凑状态条并使用明确介入动作', () => {
   assert.match(gate, /tw-node__state-line/);
@@ -15,11 +17,6 @@ test('暂停点采用紧凑状态条并使用明确介入动作', () => {
   assert.match(gate, /tradewind\.canvas\.gate\.waitingEnvelope/);
   assert.match(gate, /tradewind\.canvas\.gate\.review/);
   assert.doesNotMatch(gate, /✏️ 编辑/);
-});
-
-test('暂停点默认态与悬停态都使用琥珀玻璃材质', () => {
-  assert.match(styles, /\.tw-node--gate\s*\{[^}]*background:\s*linear-gradient\([^}]*rgba\(245,\s*158,\s*11/s);
-  assert.match(styles, /\.tw-node--gate:hover\s*\{[^}]*background:/s);
 });
 
 test('output 节点消费工作流终态并等待信封全量交接', () => {
@@ -32,9 +29,11 @@ test('output 节点消费工作流终态并等待信封全量交接', () => {
 });
 
 test('信风近期持续态接入集中 motion 节拍', () => {
-  assert.match(styles, /\.tw-node--gate-waiting\s*\{[^}]*var\(--motion-loop-duration\)[^}]*var\(--motion-loop-ease\)/s);
-  assert.match(panelStyles, /\.tw-meeting-panel__nav-pulse\s*\{[^}]*var\(--motion-loop-duration\)[^}]*var\(--motion-loop-ease\)/s);
-  assert.match(panelStyles, /\.tw-meeting-panel__status--active[^}]*var\(--motion-loop-duration\)[^}]*var\(--motion-loop-ease\)/s);
+  assert.match(styles, /\.tw-node--gate-waiting > \.tw-node__face\s*\{[^}]*var\(--motion-loop-duration\)[^}]*var\(--motion-loop-ease\)/s);
+  assert.match(meetingPanel, /<MeetingRailGlyph feedback=/);
+  assert.match(meetingPanel, /<TradewindReplyStatus label=/);
+  assert.match(replyStatus, /<StreamGlyph kind=/);
+  assert.doesNotMatch(panelStyles, /tw-meeting-panel__(?:nav|status)-pulse/);
 });
 
 test('工具栏和画布只使用当前工作流状态，运行查看独立于编辑草稿', () => {

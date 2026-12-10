@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
-import type { ObservationPage, ObservationQuery, ModuleAudience } from '../../../engine/collaboration/contracts.js';
+import type { ObservationPage, ObservationQuery } from '../../../engine/collaboration/contracts.js';
 import { projectProbes } from '../../../shared/probes/public.js';
 import type { MonsoonRuntimeSnapshot } from '../runtime/session-registry.js';
 import type { ProbeItem } from '../../../shared/probes/public.js';
 import { loadSessionTitles, sessionTitle, type MonsoonTitleSource } from './title-projection.js';
+import { canObserveMonsoonRun, projectMonsoonRunFact, type RunObservationContext } from './run-observation.js';
 
 export interface MonsoonSnapshotSource {
   snapshot(): MonsoonRuntimeSnapshot;
@@ -14,20 +16,26 @@ export class MonsoonCatalog {
   constructor(private readonly source: MonsoonSnapshotSource,
     private readonly titles?: MonsoonTitleSource) {}
 
-  async list(query: ObservationQuery, audience: ModuleAudience): Promise<ObservationPage> {
+  async list(query: ObservationQuery, context: RunObservationContext): Promise<ObservationPage> {
     const snapshot = this.source.snapshot();
-    const offset = decodeCursor(query.cursor, snapshot.revision);
-    const items = snapshot.items.slice(offset, offset + query.limit);
+    const visible = context.audience === 'agent' ? snapshot.items
+      .filter(item => canObserveMonsoonRun(context, item.agentId))
+      .map(item => projectMonsoonRunFact(context, item)) : snapshot.items;
+    const revision = context.audience === 'agent'
+      ? createHash('sha256').update(JSON.stringify([context.actor.id, visible])).digest('hex').slice(0, 16)
+      : snapshot.revision;
+    const offset = decodeCursor(query.cursor, revision);
+    const items = visible.slice(offset, offset + query.limit);
     const byAgent = await loadSessionTitles(items, this.titles);
     const named = items.map(item => ({ ...item,
       title: sessionTitle(item.agentId, item.operationId, item.title, byAgent) }));
-    const projected = projectProbes(named, { ...query, audience });
+    const projected = projectProbes(named, { ...query, audience: context.audience });
     const nextOffset = offset + projected.consumed;
-    const truncated = nextOffset < snapshot.items.length;
+    const truncated = nextOffset < visible.length;
     return {
-      feature: 'monsoon', revision: snapshot.revision, items: projected.items, truncated,
+      feature: 'monsoon', revision, items: projected.items, truncated,
       contentTruncated: projected.contentTruncated,
-      nextCursor: truncated ? encodeCursor(snapshot.revision, nextOffset) : undefined,
+      nextCursor: truncated ? encodeCursor(revision, nextOffset) : undefined,
     };
   }
 }

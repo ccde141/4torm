@@ -73,7 +73,7 @@ function registerBrowserOpenAndControl(app: FastifyInstance): void {
     const query = req.query as { scope?: string; ownerId?: string };
     const body = req.body as { control?: 'agent' | 'human' };
     const { id } = req.params as { id: string };
-    if (!isScope(query.scope) || !query.ownerId || !body?.control) {
+    if (!isScope(query.scope) || !query.ownerId || (body?.control !== 'agent' && body?.control !== 'human')) {
       return reply.status(400).send({ error: 'missing browser control context' });
     }
     try {

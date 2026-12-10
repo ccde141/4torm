@@ -62,7 +62,7 @@ test('公私预估复用实际提示词与工具结构，读取不发送模型�
     messages: built.messages, tools: built.toolDefs, options: { temperature: participant.temperature } });
   const withoutTools = await estimateCurrentInput({ dataDir, fullModelKey: participant.model, messages: built.messages });
   const expectedChair = await estimateCurrentInput({ dataDir, fullModelKey: 'fixture:chair',
-    messages: buildConvectionChairMessages(session, 'Chair') });
+    messages: buildConvectionChairMessages(session, await loadRequiredAgent(dataDir, 'chair')) });
   assert.equal(current.publicCurrentInput?.tokens, expectedPublic.tokens);
   assert.equal(current.chairCurrentInput?.tokens, expectedChair.tokens);
   assert.ok(expectedPublic.tokens > withoutTools.tokens, 'native tool schemas count in public input');
@@ -91,11 +91,12 @@ test('列表和状态在编辑、删除、清空后重新估算，历史实测�
   session.publicLatestTokenUsage = { promptTokens: 99_999, completionTokens: 100, totalTokens: 100_099 };
   await service.save(session);
   const before = await service.read(session.id);
-  await service.editMessage(session.id, 0, '缩短');
+  const id = before.publicMessages[0].recordId!;
+  await service.editMessage(session.id, id, '缩短');
   const edited = await service.read(session.id);
   assert.ok(edited.publicCurrentInput!.tokens < before.publicCurrentInput!.tokens);
   assert.equal((await service.list())[0].publicCurrentInput?.tokens, edited.publicCurrentInput?.tokens);
-  await service.deleteMessage(session.id, 0);
+  await service.deleteMessage(session.id, id);
   const empty = await service.read(session.id);
   assert.ok(empty.publicCurrentInput!.tokens > 0, 'empty old context still has base instructions and tools');
   assert.ok(empty.publicCurrentInput!.tokens < edited.publicCurrentInput!.tokens);

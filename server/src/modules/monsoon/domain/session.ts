@@ -1,4 +1,7 @@
 import { parseModelUsageProgress, type ModelUsageProgress } from '../../../engine/shared/model-request-usage.js';
+import { isMonsoonCollaborationMode, type MonsoonCollaborationMode } from '../../../shared/monsoon-collaboration.js';
+import { MAX_MESSAGE_IMAGES, type MonsoonImageOmission } from '../../../shared/monsoon-attachments.js';
+import { isMonsoonSessionTier, type MonsoonSessionTier } from '../../../shared/monsoon-session-organization.js';
 
 export interface MonsoonTokenUsage {
   promptTokens: number;
@@ -11,21 +14,31 @@ export interface MonsoonMessage extends Record<string, unknown> {
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: string;
+  imageOmission?: MonsoonImageOmission;
 }
 
 export interface MonsoonSession {
   id: string;
+  branchedFromSessionId?: string;
   agentId: string;
   agentName: string;
   title: string;
   titleManual?: boolean;
   titleState?: 'pending' | 'attempted' | 'generated';
   messages: MonsoonMessage[];
+  /** Explicit human deletions survive replay of an uncommitted turn journal. */
+  deletedMessageIds?: string[];
   model: string;
+  collaborationMode?: MonsoonCollaborationMode;
+  collaborationRevision?: number;
   systemPrompt: string;
   masterPrompt?: string;
   rolePrompt?: string;
   lastReadAt?: string;
+  tier?: MonsoonSessionTier;
+  lastOpenedAt?: string;
+  settingsUpdatedAt?: string;
+  organizationRevision?: number;
   tokenUsage?: MonsoonTokenUsage;
   modelUsage?: ModelUsageProgress;
   createdAt: string;
@@ -78,6 +91,21 @@ function findLast(values: MonsoonMessage[], predicate: (value: MonsoonMessage) =
 }
 
 function optionalFields(value: Record<string, unknown>, session: MonsoonSession): void {
+  if (value.branchedFromSessionId !== undefined) session.branchedFromSessionId = identifier(value.branchedFromSessionId, 'branchedFromSessionId');
+  if (value.tier !== undefined && !isMonsoonSessionTier(value.tier)) throw new Error('会话层级无效');
+  session.tier = value.tier ?? 'unassigned';
+  session.organizationRevision = revision(value.organizationRevision);
+  if (value.lastOpenedAt !== undefined) session.lastOpenedAt = timestamp(value.lastOpenedAt, 'lastOpenedAt');
+  if (value.settingsUpdatedAt !== undefined) session.settingsUpdatedAt = timestamp(value.settingsUpdatedAt, 'settingsUpdatedAt');
+  if (value.collaborationMode !== undefined) {
+    if (!isMonsoonCollaborationMode(value.collaborationMode)) throw new Error('季风协作模式无效');
+    session.collaborationMode = value.collaborationMode;
+  }
+  if (value.collaborationRevision !== undefined) session.collaborationRevision = revision(value.collaborationRevision);
+  if (value.deletedMessageIds !== undefined) {
+    if (!Array.isArray(value.deletedMessageIds)) throw new Error('已删除消息标识无效');
+    session.deletedMessageIds = [...new Set(value.deletedMessageIds.map(id => identifier(id, 'deletedMessageId')))];
+  }
   if (value.historyRevision !== undefined) session.historyRevision = revision(value.historyRevision);
   if (value.incarnation !== undefined) session.incarnation = text(value.incarnation, 'incarnation', 100);
   if (typeof value.titleManual === 'boolean') session.titleManual = value.titleManual;
@@ -109,6 +137,7 @@ function messages(value: unknown): MonsoonMessage[] {
       && (!Number.isSafeInteger(item.committedRevision) || Number(item.committedRevision) < 1)) {
       throw new Error('压缩提交版本无效');
     }
+    if (item.imageOmission !== undefined) validateImageOmission(item.imageOmission);
     return {
       ...structuredClone(item), id: text(item.id, 'message.id', 200),
       role: item.role as MonsoonMessage['role'],
@@ -116,6 +145,13 @@ function messages(value: unknown): MonsoonMessage[] {
       timestamp: timestamp(item.timestamp, 'message.timestamp'),
     };
   });
+}
+
+function validateImageOmission(value: unknown): void {
+  if (!record(value) || typeof value.included !== 'number' || !Number.isInteger(value.included)
+    || value.included < 0 || typeof value.omitted !== 'number' || !Number.isInteger(value.omitted)
+    || value.omitted < 1 || value.omitted + value.included > MAX_MESSAGE_IMAGES) throw new Error('图片省略记录无效');
+  if (value.sourceMessageId !== undefined) text(value.sourceMessageId, 'sourceMessageId', 200);
 }
 
 function validateExecution(value: unknown): void {
@@ -149,6 +185,13 @@ function timestamp(value: unknown, name: string): string {
   const result = text(value, name, 40);
   if (!Number.isFinite(Date.parse(result))) throw new Error(`${name} 无效`);
   return result;
+}
+
+/** New branch targets become filenames on all supported desktops. */
+export function isMonsoonBranchTargetId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(value)
+    && !value.endsWith('.') && !/\.taskboard$/i.test(value)
+    && !/^(con|prn|aux|nul|(?:com|lpt)[1-9])(?:\.|$)/i.test(value);
 }
 
 function revision(value: unknown): number {

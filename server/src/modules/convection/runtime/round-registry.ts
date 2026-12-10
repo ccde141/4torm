@@ -6,7 +6,7 @@ import type {
   ConvectionRoundSnapshot,
 } from '../domain/session-snapshot.js';
 
-type AcquireLock = (sessionId: string) => (() => void) | null;
+type AcquireLock = (sessionId: string, runId: string) => (() => void) | null;
 
 interface ActiveRoundEntry extends ConvectionRoundSnapshot {
   controller: AbortController;
@@ -19,10 +19,11 @@ export class ConvectionRoundRegistry implements ConvectionRoundExecutionPort {
   constructor(private readonly acquireLock: AcquireLock) {}
 
   begin(sessionId: string, round: ConvectionRoundKind): ConvectionRoundSnapshot {
-    const release = this.acquireLock(sessionId);
+    const runId = `convection-run-${randomUUID()}`;
+    const release = this.acquireLock(sessionId, runId);
     if (!release) throw roundError('CONVECTION_ROUND_BUSY', '该对流会话正在处理中');
     const entry: ActiveRoundEntry = {
-      round, runId: `convection-run-${randomUUID()}`, startedAt: new Date().toISOString(),
+      round, runId, startedAt: new Date().toISOString(),
       controller: new AbortController(), release,
     };
     this.active.set(sessionId, entry);

@@ -22,7 +22,7 @@ for (const native of [true, false]) test(`主轮次结束竞态接住回报后�
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     const delivered = body.messages.some((message: { content: unknown }) => typeof message.content === 'string'
-      && message.content.includes('[工作队回报 / framework event'));
+      && message.content.includes('[Agent 团队回报 / framework event'));
     calls++;
     const content = delivered ? 'verified final' : 'premature candidate';
     response.setHeader('content-type', 'text/event-stream');

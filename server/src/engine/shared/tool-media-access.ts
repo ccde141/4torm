@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { ToolImageRef } from './types.js';
 import { readToolImageRefs } from './tool-media-store.js';
 
-export type ToolMediaFeature = 'monsoon' | 'cyclone' | 'tradewind' | 'tide' | 'convection';
+export type ToolMediaFeature = string;
 export interface ToolMediaScope {
   feature: ToolMediaFeature;
   target: Record<string, string>;

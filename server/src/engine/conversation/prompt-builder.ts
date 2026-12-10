@@ -7,14 +7,13 @@
  *   3. 角色定义（rolePrompt）— 我扮演谁
  *   4. 基线固件（baseline.md）— 我怎么干活
  *   5. 协议段（native / text）— 我有什么工具
- *   6. delegate 说明
  *   7. ask 说明
  *   8. 长期记忆（条目化召回 + 记忆自觉引导）
  */
 
 import type { ToolDef } from '../shared/tool-defs-loader';
-import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
-import { recallMemory } from '../shared/agent-memory';
+import type { MonsoonCollaborationMode } from '../../shared/monsoon-collaboration.js';
+import type { AgentPromptProfile } from '../../shared/agent-prompt-profile.js';
 import { buildSandboxSection, type SandboxLevel } from '../shared/sandbox-prompt';
 import { buildSelfManagementSection, buildTextToolProtocol } from '../shared/prompt';
 import { buildTaskBoardSection, readTaskboard, taskboardFile } from '../shared/taskboard';
@@ -25,47 +24,11 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-function buildDelegateSection(): string {
-  return `\n\n### delegate
-  描述: 将子任务委托给独立的 SubAgent 执行。SubAgent 拥有与你相同的工具集，在隔离环境中独立完成任务后返回结果摘要。
-  参数:
-    task: string [必填] — 任务描述（清晰、具体、可独立执行）
-    context: string [必填] — 必要的背景信息（SubAgent 看不到你的对话历史；**必须在此说明 SubAgent 需要工作的绝对路径或目录**）
-    systemPrompt: string [必填] — SubAgent 的角色定义
-
-## 关于 SubAgent 的执行权限
-
-你派出的 SubAgent 使用相同的统一执行策略：
-- 相对路径基于它的工作区，绝对路径直接使用。
-- 框架控制面仍禁止通过普通文件工具直接改写。
-- 委托涉及具体文件/目录时，**必须在 context 中写明绝对路径**，因为 SubAgent 看不到你的上下文。
-
-## 工作方法：先收集再综合
-
-你的核心工作模式是「委托收集 → 自己综合」：
-- 当任务涉及阅读、探索、调查、对比时，先用 delegate 派出 SubAgent 收集原始信息，然后基于返回的结果进行综合分析和回答。
-
-### 任务拆分原则（重要，违反将导致 SubAgent 超限失败）
-
-SubAgent 有严格的工具调用次数上限（单次最多 ${SUB_AGENT_MAX_ROUNDS} 轮）。应给收口和验证预留余量。
-
-按实际复杂度和可并行性拆分：边界清晰的小任务可直接交给一个 SubAgent；相互独立的大模块分别委托。不要只按文件数量机械拆分，也不要把缺少明确完成标准的整项目探索交给一个子任务。
-
-### 必须 delegate 的场景
-1. 用户要求分析/理解一个项目、模块、或代码库
-2. 用户要求对比多个方案/文件/实现
-3. 用户的问题需要读取 2 个以上文件才能回答
-4. 用户要求做调研、梳理、盘点
-
-### 不要 delegate 的场景
-- 用户问一个你已经知道答案的问题（纯推理）
-- 只需要读一个文件就能回答
-- 需要与用户确认才能继续的决策`;
-}
-
 export interface PromptBuildOpts {
   /** 仅交互主入口启用，其他共享调用方保留既有行为。 */
   mainAgent?: boolean;
+  collaborationMode?: MonsoonCollaborationMode;
+  promptProfile?: AgentPromptProfile;
   rolePrompt: string;
   toolDefs: ToolDef[];
   /** 工作区相对路径（项目根相对，如 "data/agents/{id}/.workspace/"） */
@@ -90,20 +53,17 @@ export interface PromptBuildOpts {
   native?: boolean;
   /** 当前入口是否允许挂起等待人类回答。默认开启。 */
   allowAsk?: boolean;
-  /** 当前入口是否允许派出 SubAgent。默认开启。 */
-  allowDelegate?: boolean;
   /** 当前功能区的身份段；缺省为季风。 */
   surfaceMeta?: string;
+  /** 调用方提供完整的场景规则，只复用沙箱、工具协议和已有记忆召回。 */
+  surfaceGuidanceOnly?: boolean;
   /** The supplied tool list is the complete execution permission set. */
   providedToolsOnly?: boolean;
 }
 
-function buildSelfDispatchSection(allowAsk: boolean, allowDelegate: boolean): string {
+function buildSelfDispatchSection(allowAsk: boolean): string {
   const rules: string[] = [];
   if (allowAsk) rules.push('- 目标模糊、信息不足、需要人类判断 → 使用 ask');
-  if (allowDelegate) {
-    rules.push('- 子任务明确且可独立完成或者单一任务比较复杂且执行步骤多 → 使用 delegate');
-  }
   if (!rules.length) return '';
   return `### 自我调度\n\n你不需要独自承担所有事情：\n\n${rules.join('\n')}`;
 }
@@ -155,10 +115,13 @@ export async function buildConversationSystemPrompt(opts: PromptBuildOpts): Prom
   if (opts.mainAgent && opts.sessionId && !opts.surfaceMeta) return buildMainAgentPrompt(opts);
   const parts: string[] = [];
   const allowAsk = opts.allowAsk !== false;
-  const allowDelegate = opts.allowDelegate !== false;
+  const surfaceMeta = opts.surfaceMeta ?? SEASON_META;
+  const role = opts.rolePrompt.trim();
+  const roleFirst = opts.surfaceGuidanceOnly && opts.promptProfile === 'creative';
+  if (roleFirst && role) parts.push(role);
 
   // 1. 共同元认知 + 当前功能区身份
-  parts.push(buildAgentMeta(opts.surfaceMeta ?? SEASON_META));
+  parts.push(opts.surfaceGuidanceOnly ? surfaceMeta : buildAgentMeta(surfaceMeta));
 
   // 2. 空间 + 权限：我在哪里操作
   parts.push(buildSandboxSection({
@@ -169,16 +132,18 @@ export async function buildConversationSystemPrompt(opts: PromptBuildOpts): Prom
   }));
 
   // 3. 角色定义：我扮演谁
-  if (opts.rolePrompt.trim()) parts.push(opts.rolePrompt.trim());
+  if (!roleFirst && role) parts.push(role);
 
   // 4. 基线固件：我怎么干活
-  const baselinePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'baseline.md');
-  try {
-    const baseline = await fs.readFile(baselinePath, 'utf-8');
-    if (baseline.trim()) parts.push(baseline.trim());
-  } catch { /* baseline.md 不存在时跳过 */ }
+  if (!opts.surfaceGuidanceOnly) {
+    const baselinePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'baseline.md');
+    try {
+      const baseline = await fs.readFile(baselinePath, 'utf-8');
+      if (baseline.trim()) parts.push(baseline.trim());
+    } catch { /* baseline.md 不存在时跳过 */ }
+  }
 
-  const dispatchSection = buildSelfDispatchSection(allowAsk, allowDelegate);
+  const dispatchSection = buildSelfDispatchSection(allowAsk);
   if (dispatchSection) parts.push(dispatchSection);
 
   // 5. 协议段：我有什么工具（原生模式精简 / 文本模式完整）
@@ -188,30 +153,21 @@ export async function buildConversationSystemPrompt(opts: PromptBuildOpts): Prom
     parts.push(buildTextToolProtocol(opts.toolDefs));
   }
 
-  // 6. delegate 说明
-  if (allowDelegate) parts.push(buildDelegateSection());
-
   // 7. ask 说明
   if (allowAsk) parts.push(buildAskSection());
 
   // 8. 能力扩展（查看 / 创建工具、技能、MCP）— 与对流/气旋/信风共用 shared 单一来源
-  if (!opts.providedToolsOnly) parts.push(buildSelfManagementSection({
+  if (!opts.providedToolsOnly && !opts.surfaceGuidanceOnly) parts.push(buildSelfManagementSection({
     allowToolRegistration: Boolean(opts.sessionId),
     native: opts.native,
   }));
 
-  // 9. 长期记忆（条目化 + 相关性召回，替代旧 MEMORY.md 全文注入）
-  //    userMessage 作 taskHint：feedback 常驻档必带，情境档按相关性挑。召回失败静默降级。
-  if (opts.providedToolsOnly) return parts.join('\n\n');
-  try {
-    const memSection = await recallMemory(opts.dataDir, opts.agentId, opts.userMessage);
-    if (memSection) parts.push(memSection);
-  } catch { /* 召回失败不阻断对话 */ }
+  if (opts.providedToolsOnly || opts.surfaceGuidanceOnly) return parts.join('\n\n');
 
   // 9.5 记忆自觉引导（积极触发：宁可多记，靠 memory_list 去重防噪音）
   parts.push(buildMemoryAwarenessSection());
 
-  // 10. 任务板假工具：始终描述用法（与 ask/delegate 同级）；已有板子时附当前状态（放最后，最贴近用户轮次）
+  // 10. 任务板虚拟工具：始终描述用法（与 ask 同级）；已有板子时附当前状态（放最后，最贴近用户轮次）
   if (opts.sessionId) {
     const board = readTaskboard(taskboardFile(opts.dataDir, opts.agentId, opts.sessionId));
     parts.push(`## 任务板\n\n${buildTaskBoardSection(board, opts.native)}`);

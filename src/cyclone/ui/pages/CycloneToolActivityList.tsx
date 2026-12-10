@@ -5,6 +5,8 @@ import {
   type CycloneToolActivityItem,
 } from './cyclone-tool-activity';
 import './cyclone-tool-activity.css';
+import { toolActivitySummary } from '../../../components/chat/tool-activity-summary';
+import { StreamGlyph } from '../../../components/common/StreamGlyph';
 
 function Group<T extends CycloneToolActivityItem>({ items, renderItem, offset }: {
   items: T[];
@@ -14,6 +16,8 @@ function Group<T extends CycloneToolActivityItem>({ items, renderItem, offset }:
   const { t } = useLocale();
   const failed = items.filter(item => item.status === 'error').length;
   const running = items.some(item => item.status === 'running' || item.status === 'pending');
+  const current = items.findLast(item => item.status === 'running' || item.status === 'pending') ?? items.at(-1)!;
+  const target = toolActivitySummary(current.tool, current.args);
   const [open, setOpen] = useState(failed > 0);
   const wasFailed = useRef(failed > 0);
   useEffect(() => {
@@ -28,8 +32,11 @@ function Group<T extends CycloneToolActivityItem>({ items, renderItem, offset }:
       <summary className="cyclone-tool-activity__summary">
         <span className="cyclone-tool-activity__arrow">▶</span>
         <span>{t('chat.tool.operationCount', { count: items.length })}</span>
-        <span className="cyclone-tool-activity__state">{state}</span>
-        {running && <span className="thinking-card__tool-spinner" />}
+        <span className="cyclone-tool-activity__state" data-tool-result={running ? undefined : state}>{state}</span>
+        {target && <span className="cyclone-tool-activity__target" title={target}>{target}</span>}
+        {running && <span className="thinking-card__tool-spinner" aria-hidden="true">
+          <StreamGlyph kind="tool" tool={current.tool} />
+        </span>}
       </summary>
       <div className="cyclone-tool-activity__body">
         {items.map((item, index) => renderItem(item, offset + index))}

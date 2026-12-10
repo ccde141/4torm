@@ -71,6 +71,24 @@ test('the desktop entry recovers a disappeared renderer without touching its ser
   }
 });
 
+test('a full desktop page reload detaches native browser views without a renderer crash', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), '4torm-renderer-reload-'));
+  const window = fakeWindow();
+  const app = loadDesktopEntry(window, directory);
+  t.after(() => {
+    app.emit('before-quit');
+    window.emit('closed');
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  await tick();
+
+  window.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+  window.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+  assert.equal(window.detachments, undefined);
+  window.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  assert.equal(window.detachments, 1);
+});
+
 function lifecycleFixture(t, overrides = {}) {
   const window = fakeWindow();
   const app = new EventEmitter();

@@ -183,6 +183,8 @@ test('压缩与清空归档中的原文仍能按轮读取，摘要不冒充轮�
     await writeFile(path.join(archiveDir, '001.json'), JSON.stringify([
       { speaker: '人类', content: '归档问题', timestamp: 1, runId: 'run-1' },
       { speaker: '成员', content: '归档回答', timestamp: 2, runId: 'run-1' },
+      { speaker: '成员', content: '私有准备', execution: { status: 'stopped' }, timestamp: 3, runId: 'run-1' },
+      { speaker: '系统', compactionId: 'archived-compact', content: '模型私有压缩记录', timestamp: 4 },
     ]));
     await writeFile(path.join(archiveDir, '002.json'), JSON.stringify({
       publicMessages: [{ speaker: '人类', content: '清空前问题', timestamp: 3 }],
@@ -200,8 +202,11 @@ test('压缩与清空归档中的原文仍能按轮读取，摘要不冒充轮�
     assert.equal(listed.items.some(item => item.opening.includes('压缩内容')), false);
     const archived = await service.readRound('conv-a', 'run-1', 'public',
       { items: 10, textChars: 100, textLines: 10 });
-    assert.deepEqual(archived.messages.map(message => message.content), ['归档问题', '归档回答']);
+    assert.deepEqual(archived.messages.map(message => message.content), ['归档问题', '归档回答', '私有准备']);
     assert.equal(archived.archived, true);
+    const published = await service.readRound('conv-a', 'run-1', 'public',
+      { items: 10, textChars: 100, textLines: 10 }, true);
+    assert.deepEqual(published.messages.map(message => message.content), ['归档问题', '归档回答']);
     const chair = await service.readRound('conv-a', 'chair-1', 'chair',
       { items: 10, textChars: 100, textLines: 10 });
     assert.equal(chair.messages[0]?.content, '清空前私聊');

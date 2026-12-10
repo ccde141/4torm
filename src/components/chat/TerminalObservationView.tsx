@@ -28,6 +28,7 @@ export default function TerminalObservationView({ scope, ownerId, observationId,
   onBack: () => void;
 }) {
   const { t } = useLocale();
+  const actionClass = scope === 'conversation' ? 'execution-surface-action work-control' : 'execution-surface-action';
   const [item, setItem] = useState<ObservationDetail | null>(null);
   const [error, setError] = useState('');
   const [following, setFollowing] = useState(true);
@@ -106,7 +107,7 @@ export default function TerminalObservationView({ scope, ownerId, observationId,
   return (
     <div style={shellStyle}>
       <header style={headerStyle}>
-        <button className="execution-surface-action" onClick={onBack} style={backStyle} title={t('chat.execution.back')}>{t('chat.execution.back')}</button>
+        <button className={actionClass} onClick={onBack} style={backStyle} title={t('chat.execution.back')}>{t('chat.execution.back')}</button>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={titleStyle}>{item?.status === 'running' ? t('chat.execution.running') : statusText(item?.status)}</div>
           <code style={commandStyle}>{item?.command ?? t('chat.execution.reading')}</code>
@@ -120,7 +121,7 @@ export default function TerminalObservationView({ scope, ownerId, observationId,
             {item?.outputTruncated && <div style={truncatedStyle}>{t('chat.execution.truncated')}</div>}
             {item ? <TerminalOutputRows key={`${observationId}-${viewEpoch}`} chunks={item.output} /> : t('chat.execution.waitingOutput')}
           </div>
-          {!following && <button onClick={backToBottom} style={bottomStyle}>{t('chat.execution.latestOutput')}</button>}
+          {!following && <button className={scope === 'conversation' ? 'work-control' : undefined} onClick={backToBottom} style={bottomStyle}>{t('chat.execution.latestOutput')}</button>}
         </div>
       )}
     </div>

@@ -142,5 +142,6 @@ export function sessionMeta(session: MonsoonSession, fingerprint?: string): Sess
 
 export function sessionSummary(entry: SessionMeta): MonsoonSession & { currentInput?: CurrentInputEstimate } {
   if (!entry.d) throw new Error('会话索引缺少摘要');
-  return { ...entry.d, systemPrompt: '', messages: [], ...(entry.ce ? { currentInput: entry.ce } : {}) };
+  return { ...entry.d, tier: entry.d.tier ?? 'unassigned', organizationRevision: entry.d.organizationRevision ?? 0,
+    systemPrompt: '', messages: [], ...(entry.ce ? { currentInput: entry.ce } : {}) };
 }

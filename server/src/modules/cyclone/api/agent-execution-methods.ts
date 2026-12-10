@@ -7,7 +7,7 @@ const message = { type: 'string', minLength: 1, maxLength: 20_000 };
 
 export function cycloneAgentExecutionManifests(): ModuleMethodManifest[] {
   return [method('startCollaborationSeatChat', 'start_collaboration_seat_chat',
-    '向气旋工位发起一轮普通私聊并返回运行句柄，交办内容填写 text；挂起提问需要人类处理。',
+    '向气旋工位发起普通私聊并返回运行句柄，交办内容填写 text。出现挂起提问时，先读取当前问题并核对代答授权。',
     'seatId', 'text'),
   method('startCollaborationChairChat', 'start_collaboration_chair_chat',
     '向气旋房间会长发起一轮私聊并返回运行句柄，私聊内容填写 message。', 'roomId', 'message')];

@@ -99,6 +99,7 @@ export async function readRunMeta(dataDir: string, input: RunIdentity): Promise<
     'TRADEWIND_HISTORY_CORRUPT', '运行归档结束时间无效');
   return { workflowId: input.workflowId, executionId: input.executionId,
     status, startTime: String(value.startTime ?? value.startedAt),
+    ...(value.mode === 'manual' || value.mode === 'auto' ? { mode: value.mode } : {}),
     ...(endTime === undefined ? {} : { endTime: String(endTime) }), ...(failure ?? {}) };
 }
 

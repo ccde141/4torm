@@ -10,6 +10,7 @@ import type {
   PreparedCycloneRoomRound,
   StartCollaborationRoundInput,
 } from '../application/collaboration-round.js';
+import { assertRoomIntroductionMembers, introduceCycloneRoomSeats } from './room-introduction-adapter.js';
 
 type RoomExecutor = typeof speakInRoom;
 
@@ -31,6 +32,7 @@ export function createCycloneRoomRoundPort(
       let room: Awaited<ReturnType<CycloneRoomService['require']>>;
       try {
         room = await rooms.require(input.workshopId, input.roomId);
+        if (input.intros) assertRoomIntroductionMembers(room, input.intros);
         if (!room.participantSeatIds.length) throw frameworkError({
           code: 'CYCLONE_ROOM_EMPTY', kind: 'validation',
           message: '群聊没有在场工位，请先加入成员后再启动协作轮次',
@@ -65,7 +67,10 @@ async function runPreparedRoom(
   const startedAgents = new Set<string>();
   let failure: unknown;
   try {
-    await executeRoom(
+    if (input.intros?.length) {
+      await introduceCycloneRoomSeats(dataDir, { ...input, intros: input.intros }, room, signal, startedAgents, onEvent);
+    }
+    if (!signal.aborted) await executeRoom(
       dataDir, input.workshopId, room, input.message,
       event => {
         if (event.type === 'seat-start') startedAgents.add(event.agentId);

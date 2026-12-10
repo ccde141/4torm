@@ -120,8 +120,7 @@ test('Agent 完整创建和更新保留编排类型，人类保存返回相同�
     const view = workflowAgentView({ schemaVersion: 1, workflowId: 'wf-1', name: '返工流程',
       updatedAt: new Date().toISOString(), revision: 'a'.repeat(64), graph: fixture() });
     const spec = { name: view.name, orchestration: view.orchestration, nodes: view.nodes, edges: view.edges };
-    const created = await design.createWorkflow(spec);
-    const workflowId = /wf-[a-z0-9-]+/.exec(created)![0];
+    const { workflowId } = await design.createWorkflow(spec);
     const first = await store.read(workflowId);
     assert.equal(first.graph.orchestration, 'handoff');
     const { orchestration: _omitted, ...oldCaller } = spec;

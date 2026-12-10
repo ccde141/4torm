@@ -1,0 +1,67 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      LLM_STREAM_ECHO: '0'
+      LLM_STREAM_DIAG: '0'
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.14.0'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - name: Install application dependencies
+        run: npm.cmd ci
+
+      - name: Install server dependencies
+        run: npm.cmd --prefix server ci
+
+      - name: Lint
+        run: npm.cmd run lint
+
+      - name: Build the frontend and documentation
+        run: npm.cmd run build
+
+      - name: Build the server
+        run: npm.cmd --prefix server run build
+
+      - name: Start the compiled server with isolated data
+        env:
+          SERVE_STATIC: '1'
+        run: npm.cmd --prefix server run test:compiled-start
+
+      - name: Test the frontend and server
+        run: npm.cmd run test:all
+
+      - name: Test Electron
+        run: node --test 'electron/*.test.cjs'
+
+      - name: Test tool executors
+        run: node --test 'data/tools/executors/*.test.mjs'
+
+      - name: Test standalone scripts
+        run: node --import tsx --test 'scripts/*.test.mjs' 'scripts/*.test.ts'

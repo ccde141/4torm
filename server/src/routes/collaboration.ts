@@ -1,6 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
-  COLLABORATION_FEATURES,
+  isCollaborationFeatureId,
   type CollaborationFeature,
   type ModuleCall,
   type ObservationQueryInput,
@@ -20,10 +20,24 @@ export async function collaborationRoutes(
   app: FastifyInstance,
   options: CollaborationRouteOptions,
 ): Promise<void> {
-  const pendingInvocations = new Set<AbortController>();
+  const pendingRequests = new Set<AbortController>();
   app.addHook('preClose', async () => {
-    for (const controller of pendingInvocations) controller.abort(new Error('服务正在关闭'));
+    for (const controller of pendingRequests) controller.abort(new Error('服务正在关闭'));
   });
+  function watchRequest(request: FastifyRequest, reply: FastifyReply) {
+    const controller = new AbortController();
+    const abort = () => controller.abort(new Error('客户端已中止请求'));
+    const close = () => { if (!reply.raw.writableEnded) abort(); };
+    pendingRequests.add(controller);
+    request.raw.once('aborted', abort);
+    reply.raw.once('close', close);
+    if (request.raw.aborted || reply.raw.destroyed) abort();
+    return { signal: controller.signal, dispose: () => {
+      pendingRequests.delete(controller);
+      request.raw.removeListener('aborted', abort);
+      reply.raw.removeListener('close', close);
+    } };
+  }
   registerCollaborationRecordRoutes(app, options.router);
   app.get('/probe-fields', async () => probeCatalog('human'));
   app.get('/presence', async request => options.router.agentPresence(humanContext(request)));
@@ -33,19 +47,12 @@ export async function collaborationRoutes(
 
   app.post('/invoke', async (request, reply) => {
     const call = parseCall(request.body);
-    const controller = new AbortController();
-    const abort = () => controller.abort(new Error('客户端已中止请求'));
-    const close = () => { if (!reply.raw.writableEnded) abort(); };
-    pendingInvocations.add(controller);
-    request.raw.once('aborted', abort);
-    reply.raw.once('close', close);
+    const { signal, dispose } = watchRequest(request, reply);
     try {
-      const result = await options.router.invoke(call, { ...humanContext(request), signal: controller.signal });
+      const result = await options.router.invoke(call, { ...humanContext(request), signal });
       return reply.send(result);
     } finally {
-      pendingInvocations.delete(controller);
-      request.raw.removeListener('aborted', abort);
-      reply.raw.removeListener('close', close);
+      dispose();
     }
   });
 
@@ -70,17 +77,15 @@ export async function collaborationRoutes(
 
   app.post('/operation/wait', async (request, reply) => {
     const input = parseOperationWait(request.body);
-    const controller = new AbortController();
-    const abort = () => controller.abort(new Error('客户端已断开运行等待'));
-    request.raw.once('aborted', abort);
+    const { signal, dispose } = watchRequest(request, reply);
     try {
       const result = await options.router.waitOperation(
         input.feature, input,
-        { ...humanContext(request), signal: controller.signal }, input.timeoutMs,
+        { ...humanContext(request), signal }, input.timeoutMs,
       );
       return reply.send({ feature: input.feature, ...result.fact, timedOut: result.timedOut });
     } finally {
-      request.raw.removeListener('aborted', abort);
+      dispose();
     }
   });
 }
@@ -195,8 +200,7 @@ function operationIdentifier(value: unknown): string {
 }
 
 function isFeature(value: unknown): value is CollaborationFeature {
-  return typeof value === 'string'
-    && (COLLABORATION_FEATURES as readonly string[]).includes(value);
+  return isCollaborationFeatureId(value);
 }
 
 function isNonEmptyString(value: unknown): value is string {

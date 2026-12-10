@@ -2,12 +2,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile } from '../../../engine/shared/atomic-io.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { readRecoveryRecord, type RunRecoveryIssue } from '../../../engine/shared/run-recovery.js';
 import { convectionRunFile, convectionRunsDir } from '../../../services/data-paths.js';
 import { OperationNotifier } from '../../../engine/collaboration/operation-notifier.js';
 import type {
   ConvectionRoundKind,
   ConvectionRunSnapshot,
   ConvectionRunStatus,
+  ConvectionSeatResults,
 } from '../domain/session-snapshot.js';
 
 interface StartRunInput {
@@ -22,6 +24,7 @@ export class ConvectionRunRepository {
   private readonly notifier = new OperationNotifier();
   private initializing: Promise<number> | null = null;
   private initialized = false;
+  private recoveredIssues: readonly RunRecoveryIssue[] = [];
 
   constructor(private readonly dataDir: string) {}
 
@@ -34,6 +37,8 @@ export class ConvectionRunRepository {
       this.initializing = null;
     }
   }
+
+  recoveryIssues(): readonly RunRecoveryIssue[] { return this.recoveredIssues; }
 
   async start(input: StartRunInput): Promise<ConvectionRunSnapshot> {
     await this.initialize();
@@ -58,6 +63,7 @@ export class ConvectionRunRepository {
     status: Exclude<ConvectionRunStatus, 'running'>,
     error?: string,
     agentIds?: string[],
+    seatResults?: ConvectionSeatResults,
   ): Promise<ConvectionRunSnapshot> {
     await this.initialize();
     const current = this.latestBySession.get(identifier(sessionId));
@@ -66,6 +72,7 @@ export class ConvectionRunRepository {
       ...current, status, updatedAt: new Date().toISOString(),
       ...(error ? { error: error.slice(0, 2_000) } : {}),
       ...(agentIds ? { agentIds: [...new Set(agentIds.map(identifier))] } : {}),
+      ...(seatResults ? { seatResults } : {}),
     };
     await this.persist(record);
     this.latestBySession.set(sessionId, record);
@@ -113,6 +120,7 @@ export class ConvectionRunRepository {
   }
 
   private async load(): Promise<number> {
+    this.latestBySession.clear();
     let entries: string[];
     try {
       entries = await fs.readdir(convectionRunsDir(this.dataDir));
@@ -124,9 +132,11 @@ export class ConvectionRunRepository {
       throw storageError('CONVECTION_RUNS_READ_FAILED', '对流轮次记录读取失败', error);
     }
     let crashed = 0;
-    for (const entry of entries.filter(name => name.endsWith('.json'))) {
+    const issues: RunRecoveryIssue[] = [];
+    for (const entry of entries.filter(name => name.endsWith('.json')).sort()) {
       const file = path.join(convectionRunsDir(this.dataDir), entry);
-      const record = await this.read(file);
+      const record = await readRecoveryRecord(entry, 'CONVECTION_RUN_CORRUPT', issues, () => this.read(file));
+      if (!record) continue;
       if (record.status === 'running') {
         record.status = 'crashed';
         record.updatedAt = new Date().toISOString();
@@ -139,29 +149,42 @@ export class ConvectionRunRepository {
         this.latestBySession.set(record.sessionId, record);
       }
     }
+    this.recoveredIssues = issues;
     this.initialized = true;
     return crashed;
   }
 
   private async read(file: string): Promise<ConvectionRunSnapshot> {
-    try {
-      return parseRecord(JSON.parse(await fs.readFile(file, 'utf8')));
-    } catch (error) {
-      throw storageError('CONVECTION_RUN_CORRUPT', '对流轮次记录无效', error);
+    const record = await this.readOptional(file);
+    if (!record) throw storageError('CONVECTION_RUNS_READ_FAILED', '对流轮次记录在读取前丢失');
+    if (file !== convectionRunFile(this.dataDir, record.sessionId, record.runId)
+      && file !== convectionRunFile(this.dataDir, record.sessionId)) {
+      throw storageError('CONVECTION_RUN_CORRUPT', '对流轮次记录身份不匹配');
     }
+    return record;
   }
 
   private async readOptional(file: string): Promise<ConvectionRunSnapshot | null> {
+    let raw: string;
     try {
-      return parseRecord(JSON.parse(await fs.readFile(file, 'utf8')));
+      raw = await fs.readFile(file, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw storageError('CONVECTION_RUNS_READ_FAILED', '对流轮次记录读取失败', error);
+    }
+    try { return parseRecord(JSON.parse(raw)); }
+    catch (error) {
       throw storageError('CONVECTION_RUN_CORRUPT', '对流轮次记录无效', error);
     }
   }
 
   private async persist(record: ConvectionRunSnapshot): Promise<void> {
-    await this.persistAt(convectionRunFile(this.dataDir, record.sessionId, record.runId), record);
+    const file = convectionRunFile(this.dataDir, record.sessionId, record.runId);
+    const current = await this.readOptional(file);
+    if (current && (current.sessionId !== record.sessionId || current.runId !== record.runId)) {
+      throw storageError('CONVECTION_RUN_CORRUPT', '对流轮次记录身份不匹配');
+    }
+    await this.persistAt(file, record);
   }
 
   private async persistAt(file: string, record: ConvectionRunSnapshot): Promise<void> {
@@ -183,15 +206,23 @@ function compareRuns(left: ConvectionRunSnapshot, right: ConvectionRunSnapshot):
 function parseRecord(value: unknown): ConvectionRunSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('record');
   const record = value as Partial<ConvectionRunSnapshot>;
-  const statuses: ConvectionRunStatus[] = ['running', 'completed', 'aborted', 'failed', 'crashed'];
+  const statuses: ConvectionRunStatus[] = ['running', 'completed', 'partial', 'paused', 'aborted', 'failed', 'crashed'];
   if (!identifier(record.sessionId) || !identifier(record.runId)
     || (record.round !== 'public' && record.round !== 'chair')
     || !record.status || !statuses.includes(record.status)
     || !timestamp(record.startedAt) || !timestamp(record.updatedAt)
     || (record.error !== undefined && typeof record.error !== 'string')
+    || (record.seatResults !== undefined && !validSeatResults(record.seatResults))
     || (record.agentIds !== undefined && (!Array.isArray(record.agentIds)
       || record.agentIds.some(id => !identifier(id))))) throw new Error('fields');
   return record as ConvectionRunSnapshot;
+}
+
+function validSeatResults(value: ConvectionSeatResults): boolean {
+  return Boolean(value && ['total', 'completed', 'failed', 'skipped'].every(key => {
+    const count = value[key as keyof ConvectionSeatResults];
+    return Number.isSafeInteger(count) && count >= 0;
+  }) && value.completed + value.failed + value.skipped <= value.total);
 }
 
 function identifier(value: unknown): string {

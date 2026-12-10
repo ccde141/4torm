@@ -86,12 +86,16 @@ test('designated Tide manual compaction delegates to the registered Monsoon life
     selfLoop: false, consecutiveErrors: 0, createdAt: new Date().toISOString() });
   const seen: string[] = [];
   const controller = new AbortController();
+  let delegatedSignal: AbortSignal | undefined;
   const port = new TideSessionCompaction(directory, tasks, feature.scheduler, undefined,
     async (agentId, sessionId, _notice, signal) => {
-      seen.push(agentId, sessionId); assert.equal(signal, controller.signal);
+      seen.push(agentId, sessionId);
+      delegatedSignal = signal;
     });
   await port.compact('agent-a', 'season', controller.signal);
   assert.deepEqual(seen, ['agent-a', 'season']);
+  controller.abort();
+  assert.equal(delegatedSignal?.reason, controller.signal.reason);
 });
 
 test('ambiguous accumulate compaction rejects before reading or overwriting either owner', async t => {
@@ -111,7 +115,8 @@ test('ambiguous accumulate compaction rejects before reading or overwriting eith
   assert.equal(modelCalls, 0);
 });
 
-test('cancelled manual Tide compaction preserves the original and releases the task reservation', async t => {
+for (const source of ['request cancellation', 'process shutdown'] as const) test(
+  `manual Tide compaction interrupted by ${source} preserves the original and releases the task reservation`, async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tide-cancel-compact-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const feature = createTideFeature({ dataDir: directory });
@@ -133,16 +138,19 @@ test('cancelled manual Tide compaction preserves the original and releases the t
   const controller = new AbortController();
   const port = new TideSessionCompaction(directory, tasks, feature.scheduler, feature.changes, undefined,
     { resolveSummaryBudget: async () => 2_000, summarize: async input => {
-      assert.equal(input.signal, controller.signal);
       const snapshot = await feature.tasks.readSession('agent-a', 'session');
       assert.equal(snapshot.compaction?.type, 'compact-start');
       assert.deepEqual(snapshot.messages, original.messages);
       assert.deepEqual(snapshot.tokenUsage, original.tokenUsage);
-      controller.abort(); return '不能进入活跃记录的半成品';
+      if (source === 'request cancellation') controller.abort();
+      else feature.scheduler.beginShutdown();
+      assert.equal(input.signal?.aborted, true);
+      return '不能进入活跃记录的半成品';
     } });
   const handler = tideCompactionHandler(port);
   await assert.rejects(handler.invoke({ signal: controller.signal } as ModuleInvocationContext,
-    { agentId: 'agent-a', sessionId: 'session' }), { name: 'AbortError' });
+    { agentId: 'agent-a', sessionId: 'session' }),
+  source === 'request cancellation' ? { name: 'AbortError' } : /潮汐运行时正在关闭/);
   const cancelled = await readTideSession(directory, 'agent-a', 'session');
   assert.equal(cancelled?.compaction?.type, 'compact-failed');
   assert.equal(cancelled?.compaction?.aborted, true);

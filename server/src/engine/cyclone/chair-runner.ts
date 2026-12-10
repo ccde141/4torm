@@ -22,6 +22,8 @@ import { createChairCompactionCaller } from './chair-compaction-caller.js';
 import type { LLMCaller } from '../shared/react/native-loop.js';
 import { buildCycloneChairContext, finishCycloneChairContext } from './chair-context.js';
 import { estimateCompactionTokens } from '../shared/compaction/index.js';
+import { createAssistantContextMessage } from '../shared/provider-messages.js';
+import type { ContextMessage } from '../shared/types.js';
 
 /**
  * 人类给某场会议的会长发消息 → 会长纯文本响应（流式）。
@@ -69,12 +71,12 @@ export async function chatChairWithinExecution(
     const { systemMessage } = await buildChairPrompt(dataDir, workshopId, room, w, agent);
 
     const previousPromptTokens = room.chairTokenUsage?.promptTokens;
-    room.chairMessages.push({ role: 'user', content: humanMessage,
+    room.chairMessages.push({ role: 'user', content: humanMessage, timestamp: new Date().toISOString(),
       origin: inputIdentity?.dispatchId ? 'framework' : 'human', ...inputIdentity });
     room.chairCompactionNotice = undefined;
     room.chairCompaction = undefined;
     await saveRoom(dataDir, workshopId, room);
-    onEvent({ type: 'input-accepted' });
+    onEvent({ type: 'input-accepted', timestamp: room.chairMessages.at(-1)?.timestamp });
     onEvent({ type: 'usage', usage: null });
     const messages = buildCycloneChairContext(room, systemMessage);
     const raw: LLMCaller = { call: (context, _options, onChunk, callSignal) => callLLM({
@@ -88,23 +90,25 @@ export async function chatChairWithinExecution(
     let buf = '';
     const onChunk = (chunk: string) => { buf += chunk; onEvent({ type: 'token', content: chunk }); };
 
-    let content: string;
+    let answer: ContextMessage;
     try {
       const r = await withAgentActivity(agent.id, 'cyclone', () => callPreparedModel(llm, messages, signal, { onChunk, onEvent: event => {
         if (event.type === 'model-request') onEvent(event);
       } }));
-      content = r.content;
+      answer = createAssistantContextMessage(r.content, undefined, r.reasoningContent,
+        r.reasoningEnvelope, r.modelHistoryState);
       if (r.usage) room.chairTokenUsage = { ...r.usage };
       room.chairRequestEstimate = estimateCompactionTokens(messages);
     } catch (e) {
       // abort：保住已流式产出的片段；其他错误向上抛由路由 emit error
-      if (signal?.aborted) content = buf;
+      if (signal?.aborted) answer = createAssistantContextMessage(buf);
       else throw e;
     }
 
+    const { content } = answer;
     if (content) {
-      room.chairMessages.push({ role: 'assistant', content });
-      finishCycloneChairContext(room, messages, { role: 'assistant', content });
+      room.chairMessages.push(answer);
+      finishCycloneChairContext(room, messages, answer);
     }
     await saveRoom(dataDir, workshopId, room);
     onEvent({ type: 'usage', usage: room.chairTokenUsage ?? null });

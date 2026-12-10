@@ -68,11 +68,22 @@ test('startup recovery turns unrecoverable active states into crashed', async (t
     recovered.records);
 });
 
-test('corrupt records fail truthfully instead of disappearing', async (t) => {
+test('aggregates retain healthy runs and exact reads diagnose a corrupt record', async (t) => {
   const { dataDir, repository } = await setup(t);
-  const dir = path.join(dataDir, 'monsoon', 'runs');
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, 'broken.json'), '{bad', 'utf8');
-  await assert.rejects(repository.load(), (error: any) =>
+  await repository.save({ schemaVersion: 1, sessionId: 'healthy', runId: 'r1', agentId: 'a1',
+    status: 'running', phase: 'streaming', updatedAt: '2026-09-30T01:00:00.000Z' });
+  const name = `${createHash('sha256').update('broken').update('\0').update('r2').digest('hex')}.json`;
+  const corrupt = path.join(dataDir, 'monsoon', 'runs', name);
+  await fs.writeFile(corrupt, '{bad', 'utf8');
+  const recovered = await repository.recover('2026-09-30T02:00:00.000Z');
+  assert.equal(recovered.crashed, 1);
+  assert.deepEqual(recovered.issues, [{ file: name, code: 'MONSOON_RUN_RECORD_CORRUPT' }]);
+  assert.equal(recovered.records[0]?.status, 'crashed');
+  assert.equal(await fs.readFile(corrupt, 'utf8'), '{bad');
+  await assert.rejects(repository.getRun('broken', 'r2'), (error: any) =>
     error?.data?.code === 'MONSOON_RUN_RECORD_CORRUPT');
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.deepEqual(await repository.load(), recovered.records);
+  assert.deepEqual(await repository.history(), recovered.records);
+  assert.equal(warn.mock.callCount(), 2);
 });

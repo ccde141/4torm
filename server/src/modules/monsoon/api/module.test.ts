@@ -46,6 +46,56 @@ test('标题口只读取本页事项所属 Agent 的索引', async () => {
   assert.deepEqual(calls, ['agent-a']);
 });
 
+test('季风 Agent 的状态分页仅观察自己的运行事实，其他 Agent 的更新不使游标失效', async () => {
+  const ownFailure = { operationId: 'own-failed', runId: 'run-failed', agentId: 'agent-a',
+    title: 'own-failed', status: 'failed' as const, phase: 'timeout',
+    errorCode: 'REQUEST_TIMEOUT', errorMessage: '模型返回的私有正文' };
+  const ownCurrent = { operationId: 'own-current', runId: 'run-active', agentId: 'agent-a',
+    title: 'own-current', status: 'running' as const, phase: 'streaming' };
+  const other = { ...ownFailure, operationId: 'other', agentId: 'agent-b', title: '私有会话标题' };
+  let revision = 'r1';
+  const titleReads: string[] = [];
+  const router = new CollaborationRouter([createMonsoonModule({
+    snapshot: () => ({ revision, items: [other, ownFailure, ownCurrent] }),
+    findRun: () => undefined, subscribeRun: () => () => undefined, abort: async () => false,
+  }, { summary: async () => ({}) } as never, undefined, {
+    titles: async id => { titleReads.push(id); return new Map(); },
+  })]);
+  const agent: CollaborationContext = { ...context, audience: 'agent',
+    actor: { type: 'agent', id: 'agent-a', actingAs: 'human' } };
+  const page = await router.observe('monsoon', { limit: 1, fields: ['agentId', 'errorCode', 'errorMessage', 'phase'] }, agent);
+  assert.deepEqual(page.items, [{ operationId: 'own-failed', title: 'own-failed', agentId: 'agent-a',
+    status: 'failed', phase: 'timeout', errorCode: 'REQUEST_TIMEOUT' }]);
+  assert.equal(page.completeness, 'partial');
+  assert.ok(page.nextCursor);
+  revision = 'r2';
+  other.errorMessage = '另一 Agent 的新错误';
+  const next = await router.observe('monsoon', { limit: 1, cursor: page.nextCursor }, agent);
+  assert.equal(next.revision, page.revision);
+  assert.equal(next.completeness, 'complete');
+  assert.equal(next.items[0]?.operationId, 'own-current');
+  assert.deepEqual(titleReads, ['agent-a', 'agent-a']);
+});
+
+test('季风 Agent 等待其他 Agent 的实时运行时被拒并释放监听', async () => {
+  const otherRun = { operationId: 'session-b', runId: 'run-b', agentId: 'agent-b',
+    title: 'session-b', status: 'running' as const, phase: 'streaming' };
+  let subscriptions = 0;
+  const router = new CollaborationRouter([createMonsoonModule({
+    snapshot: () => ({ revision: 'r1', items: [otherRun] }),
+    findRun: () => otherRun,
+    subscribeRun: () => { subscriptions++; return () => { subscriptions--; }; },
+    abort: async () => false,
+  }, { summary: async () => ({}) } as never)]);
+  const agent: CollaborationContext = { ...context, audience: 'agent',
+    actor: { type: 'agent', id: 'agent-a', actingAs: 'human' } };
+  const identity = { operationId: 'session-b', runId: 'run-b' };
+  await assert.rejects(router.waitOperation('monsoon', identity, agent, 1),
+    (error: unknown) => error instanceof FrameworkError && error.data.code === 'FEATURE_OPERATION_NOT_FOUND');
+  assert.equal(subscriptions, 0);
+  assert.deepEqual(await router.inspectOperation('monsoon', identity, context), otherRun);
+});
+
 test('季风观察口返回受预算约束的运行态摘要且不泄露模型上下文', async () => {
   const items = [
     { operationId: 'session-a', runId: 'run-a', title: 'session-a', status: 'running' as const, phase: 'streaming' },

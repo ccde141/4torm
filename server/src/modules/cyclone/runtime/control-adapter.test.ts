@@ -4,6 +4,8 @@ import type { CycloneRunRepository } from '../infrastructure/run-repository.js';
 import { createCycloneCommands } from './control-adapter.js';
 import { CycloneExecutionRegistry } from './execution-registry.js';
 import { shutdownCyclonePreparations } from '../application/execution-preparation.js';
+import { CollaborationRouter } from '../../../engine/collaboration/router.js';
+import { createCycloneModule } from '../api/module.js';
 
 function registry(lock: { held: boolean }): CycloneExecutionRegistry {
   const acquire = () => {
@@ -18,6 +20,36 @@ const target = {
   workshopId: 'workshop-a', targetKind: 'seat' as const,
   targetId: 'seat-a', phase: 'seat-chat' as const,
 };
+
+test('Agent stops only the exact active run in the supplied workshop and receives acceptance', async () => {
+  const acquire = () => () => {};
+  const executions = new CycloneExecutionRegistry({ seat: acquire, room: acquire, supervisor: acquire });
+  const commands = createCycloneCommands(executions);
+  const router = new CollaborationRouter([createCycloneModule({
+    source: { snapshots: async () => [] }, commands,
+    workshops: {} as never, seats: {} as never, rooms: {} as never,
+    chair: {} as never, collaborations: {} as never, dispatches: {} as never,
+  })]);
+  const method = router.resolveAgentTool('stop_collaboration_execution').method;
+  const identity = { actor: { type: 'agent', id: 'coordinator:cyclone', actingAs: 'human' }, audience: 'agent',
+    enabledFeatures: new Set(['cyclone']), permissions: new Set(['intervene'] as const), requestId: 'delegate-a' } as const;
+  for (const [targetKind, phase] of [['seat', 'seat-chat'], ['room', 'room-speak'],
+    ['room', 'chair-chat'], ['supervisor', 'supervisor-chat']] as const) {
+    const running = await commands.begin({ ...target, targetKind, phase });
+    const { workshopId, operationId, runId } = running;
+    const signal = executions.signal(operationId, runId);
+    const stop = (input: unknown) => router.invoke({ feature: 'cyclone', method, input }, identity);
+    await assert.rejects(stop({ workshopId: 'workshop-b', operationId, runId }), /工作室/);
+    await assert.rejects(stop({ workshopId, operationId, runId: 'other-run' }), /已经变化/);
+    assert.equal(signal.aborted, false);
+    assert.deepEqual(await stop({ workshopId, operationId, runId }), {
+      status: 'accepted', workshopId, operationId, runId,
+    });
+    assert.equal(signal.aborted, true);
+    assert.equal(executions.list().some(item => item.runId === runId), true);
+    await commands.finish({ operationId, runId, status: 'aborted' });
+  }
+});
 
 test('气旋运行记录启动失败时释放已取得的目标锁', async () => {
   const lock = { held: false };

@@ -3,10 +3,9 @@
   min-width: 0;
   border: 1px solid var(--glass-border);
   border-radius: 14px;
-  background: linear-gradient(145deg,rgba(255,255,255,.045),transparent 42%),var(--glass-bg);
+  position: relative;
+  --panel-backing-surface: linear-gradient(145deg,rgba(255,255,255,.045),transparent 42%),var(--glass-bg);
   box-shadow: var(--glass-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .cy-bulletin-card__header {
@@ -63,6 +62,7 @@
   color: var(--color-text-primary);
 }
 .cy-bulletin-card__body textarea {
+  backdrop-filter: var(--glass-control-filter); -webkit-backdrop-filter: var(--glass-control-filter);
   display: block;
   width: 100%;
   min-height: 84px;

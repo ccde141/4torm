@@ -26,10 +26,14 @@ function harness(
     isSuspended: () => false,
   } as MonsoonTurn;
   const runtime: MonsoonStreamRuntime = {
-    isStopping: () => false,
+    isPrepared: () => true,
+    startExecution: () => true,
+    cancelTransport: () => runner.abort(),
     trackExecution: work => Promise.resolve().then(work),
     markRunning: () => { actions.push('running'); },
-    complete: () => { actions.push('complete'); },
+    complete: async (_session, _runner, _runId, status, recordTerminal) => {
+      await recordTerminal?.(status); actions.push('complete'); return status;
+    },
     fail: () => { actions.push('fail'); },
   };
   const run = () => runMonsoonTurnStream({
@@ -53,29 +57,64 @@ test('normal turn flushes events and releases the runtime once', async () => {
   await run();
   assert.deepEqual(actions, ['running', 'complete']);
   assert.equal(response.writableEnded, true);
-  assert.match(response.frames.join(''), /"type":"done"/);
+  assert.match(response.frames.join(''), /"type":"done","status":"completed"/);
 });
 
-for (const status of ['completed', 'waiting'] as const) {
+test('a long tool context reaches the client with its full answer, closed checkpoint and terminal status', async () => {
+  const context = [{ role: 'tool' as const, toolCallId: 'call', content: '回报🌊'.repeat(120_000) }];
+  const events: MonsoonEvent[] = [
+    { type: 'answer', content: '完成', rawContent: '完成', native: true, nativeContext: context },
+    { type: 'input-context', runId: 'run', checkpoint: { context, includedIds: [], closed: true } },
+    { type: 'input-closed', runId: 'run', retained: [] },
+  ];
+  const recorded: MonsoonEvent[] = [];
+  const { response, actions, run } = harness(async emit => {
+    for (const event of events) emit(event);
+    emit({ type: 'done' });
+  }, async event => { recorded.push(event); });
+  const writes: Buffer[] = [];
+  response.write = frame => {
+    writes.push(Buffer.from(frame));
+    // High-water marks are normal for large output, even with a healthy reader.
+    setImmediate(() => response.emit('drain'));
+    return false;
+  };
+  await run();
+  if (!response.writableEnded && !response.destroyed) await new Promise(resolve => response.once('close', resolve));
+  assert.deepEqual(actions, ['running', 'complete']);
+  assert.equal(response.writableEnded, true);
+  const frames = Buffer.concat(writes).toString('utf8').split('\n\n')
+    .filter(frame => frame.startsWith('data: ')).map(frame => JSON.parse(frame.slice(6)));
+  assert.deepEqual(frames, [...events, { type: 'done', status: 'completed' }]);
+  assert.deepEqual(recorded, frames);
+});
+
+for (const status of ['completed', 'waiting', 'aborted'] as const) {
   test(`${status} run keeps SSE open until runtime completion`, async () => {
     const entered = deferred();
     const release = deferred();
+    const recorded: MonsoonEvent[] = [];
     const { response, runner, runtime, run } = harness(async emit => {
-      emit({ type: 'answer', content: 'ok', rawContent: 'ok' });
+      if (status === 'completed') emit({ type: 'answer', content: 'ok', rawContent: 'ok' });
       emit({ type: 'done' });
-    });
+    }, async event => { recorded.push(event); });
     runner.isSuspended = () => status === 'waiting';
-    runtime.complete = async (_session, _runner, _runId, actual) => {
+    runtime.complete = async (_session, _runner, _runId, actual, recordTerminal) => {
       assert.equal(actual, status);
+      await recordTerminal?.(actual);
       entered.resolve();
       await release.promise;
+      return actual;
     };
     const pending = run();
     await entered.promise;
     assert.equal(response.writableEnded, false);
+    assert.doesNotMatch(response.frames.join(''), /"type":"done"/);
     release.resolve();
     await pending;
     assert.equal(response.writableEnded, true);
+    assert.match(response.frames.join(''), new RegExp(`"type":"done","status":"${status}"`));
+    assert.deepEqual(recorded.at(-1), { type: 'done', status });
   });
 }
 
@@ -196,10 +235,12 @@ test('response initialization failure releases the turn without starting executi
   await runMonsoonTurnStream({
     response, runner: { abort() {} } as MonsoonTurn,
     runtime: {
-      isStopping: () => false,
+      isPrepared: () => true,
+      startExecution: () => true,
+      cancelTransport() {},
       trackExecution: work => Promise.resolve().then(work),
       markRunning: () => { actions.push('running'); },
-      complete: () => { actions.push('complete'); },
+      complete: (_session, _runner, _runId, status) => { actions.push('complete'); return status; },
       fail: () => { actions.push('fail'); },
     },
     sessionId: 'session', runId: 'run', agentId: 'agent', errorSource: 'test.monsoon',
@@ -217,9 +258,9 @@ test('shutdown between preparation and running-state commit never starts the mod
   let executed = 0;
   let terminal = '';
   const { runtime, run } = harness(async () => { executed++; });
-  runtime.isStopping = () => stopping;
+  runtime.startExecution = () => !stopping;
   runtime.markRunning = async () => { entered.resolve(); await release.promise; };
-  runtime.complete = (_session, _runner, _runId, status) => { terminal = status; };
+  runtime.complete = (_session, _runner, _runId, status) => { terminal = status; return status; };
   const pending = run();
   await entered.promise;
   stopping = true;

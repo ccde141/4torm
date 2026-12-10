@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteFile } from '../../shared/atomic-io.js';
+import { frameworkError } from '../../shared/framework-error.js';
 import { compactMessages, createCompactionCaller, estimateCompactionTokens, type CompactionCommit } from '../../shared/compaction/index.js';
 import type { ContextMessage } from '../../shared/types.js';
 import type { LLMCaller } from '../../shared/react/native-loop.js';
@@ -94,8 +95,11 @@ export function nodeCompactionCaller(llm: LLMCaller, options: NodeCompactionOpti
   } } });
 }
 
-export async function compactNodeManually(options: NodeCompactionOptions): Promise<void> {
+export async function compactNodeManually(options: NodeCompactionOptions) {
+  const messagesBefore = options.messages.length - 1;
   const plan = await observeModelRequests(options.emit, () => compactMessages({ ...nodeCompactionOptions(options),
     messages: [...options.messages], mode: 'full', reason: 'manual' }));
-  if (!plan) throw new Error('近期节点原文已保留，暂无更早的可压缩内容');
+  if (!plan) throw frameworkError({ code: 'TRADEWIND_NODE_CONTEXT_NOT_COMPACTABLE', kind: 'conflict',
+    message: '近期节点原文已保留，暂无更早的可压缩内容', source: 'tradewind.node', retryable: false });
+  return { messagesBefore, messagesAfter: options.messages.length - 1, summaryUpdated: true };
 }

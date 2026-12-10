@@ -53,7 +53,7 @@ for (const protocol of ['h2', 'http1'] as const) {
       stopScheduler: () => { order.push('scheduler'); },
       stopMonsoon: async () => {},
       stopTradewind: async () => {}, drainTide: async () => {}, drainCyclone: async () => {},
-      drainConvection: async () => {}, stopBackgroundExecutions: async () => {},
+      drainConvection: async () => {}, stopBackgroundExecutions: async () => {}, stopBrowserExecutions: async () => {},
       drainWrites: async () => { order.push('writes'); },
       shutdownMcp: () => { order.push('mcp'); },
       closeServer: () => { order.push('server'); return fixture.app.close(); },

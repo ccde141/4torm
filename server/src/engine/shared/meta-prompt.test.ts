@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
 import { buildAgentMeta, buildSubAgentMeta } from './meta-prompt.js';
 
 test('共同元认知同时约束独立、主动、边界与理解', () => {
@@ -25,17 +23,8 @@ test('SubAgent 保持独立执行但不取得递归委托能力', () => {
   assert.match(prompt, /你负责检查接口/);
 });
 
-test('各功能基线不能允许角色提示词覆盖共同元认知', () => {
-  const engineDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const baselines = [
-    path.join(engineDir, 'conversation', 'baseline.md'),
-    path.join(engineDir, '..', 'modules', 'convection', 'execution', 'baseline.md'),
-    path.join(engineDir, 'tradewind', 'execution', 'baseline.md'),
-  ];
-
-  for (const file of baselines) {
-    const content = readFileSync(file, 'utf8');
-    assert.doesNotMatch(content, /角色定义中有明确规范时，以角色定义为准/);
-    assert.match(content, /不能覆盖前述共同立场/);
-  }
+test('通用对话基线保留共同执行边界', () => {
+  const content = readFileSync(new URL('../conversation/baseline.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(content, /角色定义中有明确规范时，以角色定义为准/);
+  assert.match(content, /不能覆盖前述共同立场/);
 });

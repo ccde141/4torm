@@ -31,7 +31,10 @@ export function useTaskboardObservations(
         failureRetries = 3;
         if (!disposed && (enabled || hasActive)) timer = window.setTimeout(() => { void poll(); }, 1_000);
       } catch {
-        if (!disposed && (enabled || failureRetries-- > 0)) timer = window.setTimeout(() => { void poll(); }, 1_000);
+        if (disposed) return;
+        failureRetries -= 1;
+        if (failureRetries <= 0) setItems([]);
+        if (enabled || failureRetries > 0) timer = window.setTimeout(() => { void poll(); }, 1_000);
       }
     };
     void poll();

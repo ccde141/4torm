@@ -15,7 +15,7 @@ export const llamaCppAdapter: ProviderAdapter = {
     temperature: 'passthrough',
     maxTokensField: 'max_tokens',
     defaultMaxOutputTokens: 2048,
-    reasoningHistory: 'omit',
+    reasoningHistory: 'reasoning_content',
   },
   normalizeRequest(body, identity) {
     const config = providerConfig(identity);
@@ -65,13 +65,13 @@ function applyThinking(
   body: Record<string, unknown>,
   defaults: ReturnType<typeof normalizeLlamaCppConfig>['generationDefaults'],
 ): void {
-  if (defaults.thinkingMode !== 'auto') {
-    const current = body.chat_template_kwargs;
-    body.chat_template_kwargs = {
-      ...(current && typeof current === 'object' ? current as Record<string, unknown> : {}),
-      enable_thinking: defaults.thinkingMode === 'enabled',
-    };
-  }
+  const current = body.chat_template_kwargs;
+  const template = current && typeof current === 'object' && !Array.isArray(current)
+    ? current as Record<string, unknown> : {};
+  body.chat_template_kwargs = {
+    ...template,
+    enable_thinking: defaults.thinkingMode === 'auto' ? template.enable_thinking ?? true : defaults.thinkingMode === 'enabled',
+  };
   if (defaults.thinkingBudgetTokens !== null && body.thinking_budget_tokens === undefined) {
     body.thinking_budget_tokens = defaults.thinkingBudgetTokens;
   }

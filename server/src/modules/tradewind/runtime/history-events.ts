@@ -1,11 +1,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import type { RunEventInput, RunEventsInput, RunEventsPage } from '../application/history-port.js';
+import { handoffContentPreview } from '../../../engine/tradewind/foundation/handoff-preview.js';
+import type { RunEventInput, RunEventsInput, RunEventsPage, WorkflowRunEvent } from '../application/history-port.js';
 import { historyError, readRunMeta, record, regularFile, runDirectory, validTime } from './history-storage.js';
 
 const MAX_SCAN = 4 * 1024 * 1024;
 const MAX_LINE = 4 * 1024 * 1024;
+const HANDOFF_EVENTS = ['handoff', 'handoff-sent', 'handoff-received'];
+const EVENT_VIEWS = {
+  handoffs: new Set(HANDOFF_EVENTS),
+  timeline: new Set([...HANDOFF_EVENTS, 'node-activate', 'activation-started', 'activation-finished',
+    'work-done', 'human-gate-arrive', 'node-error', 'auto-anomaly', 'delivery-delay',
+    'envelope-completed', 'workflow-end', 'lap-done', 'loop-end',
+    'meeting-start', 'meeting-end', 'sub-agent-start', 'sub-agent-done']),
+};
 interface Cursor { position: number; end: number; scope: string }
 interface StoredEvent { timestamp: string; nodeId: string; eventTypeId: string; payload?: unknown }
 
@@ -27,10 +36,7 @@ export async function readHistoryEvents(dataDir: string, input: RunEventsInput):
       if (position - cursor.position >= MAX_SCAN) break;
       continue;
     }
-    const payload = event.payload === undefined ? '' : JSON.stringify(event.payload);
-    items.push({ eventOffset: line.offset, timestamp: event.timestamp, nodeId: event.nodeId,
-      eventTypeId: event.eventTypeId, preview: payload.slice(0, 360), hasPayload: event.payload !== undefined,
-      ...routeSummary(event.payload) });
+    items.push(projectEvent(event, line.offset, input));
     if (items.length >= input.limit || position - cursor.position >= MAX_SCAN) break;
   }
   const more = position < cursor.end;
@@ -101,21 +107,59 @@ function parseEvent(text: string): StoredEvent {
 
 function matches(event: StoredEvent, input: RunEventsInput) {
   return (!input.eventType || input.eventType === event.eventTypeId)
+    && (!input.view || EVENT_VIEWS[input.view].has(event.eventTypeId))
+    && (!input.nodeId || input.nodeId === event.nodeId
+      || (event.eventTypeId === 'handoff-received' && record(event.payload) && event.payload.source === input.nodeId))
     && (!input.since || Date.parse(event.timestamp) >= Date.parse(input.since))
     && (!input.until || Date.parse(event.timestamp) <= Date.parse(input.until));
+}
+
+function projectEvent(event: StoredEvent, eventOffset: number, input: RunEventsInput): WorkflowRunEvent {
+  const operator = input.includeOperatorDetails !== false;
+  const { metadata, handoffContent } = eventPreview(event, operator && (!!input.nodeId || input.view === 'handoffs'));
+  const preview = metadata === undefined ? '' : JSON.stringify(metadata).slice(0, 360);
+  const payload = event.payload;
+  const handoffId = operator && input.view === 'handoffs' && record(payload) && validIdentifier(payload.handoffId)
+    ? payload.handoffId : undefined;
+  const message = operator && input.view === 'timeline' && record(payload) ? messagePreview(payload.message) : undefined;
+  return { eventOffset, timestamp: event.timestamp, nodeId: event.nodeId, eventTypeId: event.eventTypeId,
+    preview, hasPayload: payload !== undefined, ...routeSummary(payload),
+    ...(handoffContent ? { handoffContent } : {}), ...(handoffId ? { handoffId } : {}), ...(message ? { message } : {}) };
+}
+
+function messagePreview(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const firstLine = value.trim().split(/\r?\n/, 1)[0];
+  if (!firstLine || firstLine.length <= 360) return firstLine || undefined;
+  const lastChar = firstLine.charCodeAt(358);
+  return firstLine.slice(0, lastChar >= 0xd800 && lastChar <= 0xdbff ? 358 : 359) + '…';
+}
+
+function eventPreview(event: StoredEvent, includeHandoffContent: boolean) {
+  const payload = event.payload;
+  if (event.eventTypeId !== 'handoff-received' || !record(payload) || typeof payload.content !== 'string') {
+    return { metadata: payload };
+  }
+  const { content: _content, truncated, ...metadata } = payload;
+  return { metadata, handoffContent: includeHandoffContent
+    ? handoffContentPreview(payload.content, truncated === true) : undefined };
 }
 
 /** 路由标识单独投影；不从截断 JSON 推测，也不截短 ID 后冒充另一个节点。 */
 function routeSummary(payload: unknown): { source?: string; target?: string } {
   if (!record(payload)) return {};
-  const valid = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 160;
-  return { ...(valid(payload.source) ? { source: payload.source } : {}),
-    ...(valid(payload.target) ? { target: payload.target } : {}) };
+  return { ...(validIdentifier(payload.source) ? { source: payload.source } : {}),
+    ...(validIdentifier(payload.target) ? { target: payload.target } : {}) };
+}
+
+function validIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160;
 }
 
 function filterScope(input: RunEventsInput) {
   return createHash('sha256').update(JSON.stringify([input.workflowId, input.executionId,
-    input.eventType, input.since, input.until])).digest('hex');
+    input.eventType, input.since, input.until, ...(input.nodeId ? [input.nodeId] : []),
+    ...(input.view ? [{ view: input.view }] : [])])).digest('hex');
 }
 
 function decodeCursor(raw: string, size: number, scope: string): Cursor {

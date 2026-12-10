@@ -40,7 +40,7 @@ export function McpServerForm({ mode, initial, onSave, onCancel }: {
   };
 
   return (
-    <div className="capability-panel capability-panel--active capability-form mcp-add-form">
+    <div className="capability-panel capability-panel--active glass-panel-backing capability-form mcp-add-form">
       <div className="mcp-add-form__row">
         <label className="mcp-add-form__field">
           <span>{t('mcp.form.name')}</span>

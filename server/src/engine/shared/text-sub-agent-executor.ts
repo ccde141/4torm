@@ -25,6 +25,8 @@ export interface TextSubAgentParams {
   task: string;
   context: string;
   dataDir: string;
+  /** Optional workspace selected by the owning feature for this execution. */
+  workspaceDir?: string;
   sandboxSection: string;
   escalationNote: string;
   constraintsSection: string;
@@ -80,7 +82,7 @@ export async function runTextSubAgent(params: TextSubAgentParams): Promise<SubAg
       callTool: async (tool, args) => {
         const { executeToolOutcome } = await import('../../services/tool-executor.js');
         return executeToolOutcome(
-          params.dataDir, tool, args, params.agent.id, undefined,
+          params.dataDir, tool, args, params.agent.id, params.workspaceDir,
           params.parentSandboxLevel, undefined, params.signal, undefined, params.executionOwner,
         );
       },

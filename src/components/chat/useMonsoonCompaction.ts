@@ -4,12 +4,13 @@ import { getSessionSnapshot, type ChatSession } from '../../store/chat';
 import { hasNewCompactionCheckpoint, requestMonsoonCompaction } from '../../engine/chat/manual-compaction';
 import type { MonsoonBrowserEvent } from '../../engine/chat/sse-events';
 import { useLocale } from '../../i18n/LocaleContext';
+import { readSessionModel } from './session-model-choice';
 
 interface Options {
   agentId?: string;
   sessionId: string | null;
-  model: string;
-  apply(session: ChatSession): void;
+  agentModel: string;
+  apply(session: ChatSession, visible: boolean): void;
   progress?(sessionId: string, event: MonsoonBrowserEvent): void;
 }
 
@@ -25,7 +26,7 @@ export function useMonsoonCompaction(options: Options) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const compactSession = async (session: ChatSession) => {
-    if (pending.current.has(session.id)) return;
+    if (pending.current.has(session.id)) return false;
     const controller = new AbortController();
     pending.current.set(session.id, controller);
     setBusy(current => new Set([...current, session.id]));
@@ -36,34 +37,41 @@ export function useMonsoonCompaction(options: Options) {
     };
     publish({ ...fact, type: 'compact-start', updatedAt: startedAt });
     let acknowledged = false;
+    let markerId: string | undefined;
     let notice = '';
     let failure: unknown;
     let updatedAt = startedAt;
     try {
-      notice = await requestMonsoonCompaction(session, options.model, controller.signal,
-        { request: backendFetch, onProgress: event => {
+      const model = readSessionModel(session.id, session.model, options.agentModel);
+      notice = await requestMonsoonCompaction(session, model, controller.signal,
+        { request: backendFetch, onCommitted: id => { markerId = id; }, onProgress: event => {
           if (typeof event.id === 'string') fact.id = event.id;
           if (typeof event.updatedAt === 'number') updatedAt = event.updatedAt;
-          publish(event);
+          if (event.type !== 'compact-done') publish(event);
         } });
       acknowledged = true;
     } catch (error) { failure = error; }
     try {
       // Abort may race a completed rename. Establish the outcome from saved history before reporting it.
-      const saved = await getSessionSnapshot(session.id);
-      if (!saved || saved.agentId !== session.agentId) throw new Error('会话不存在或已删除');
-      const committed = hasNewCompactionCheckpoint(session, saved);
+      const read = () => getSessionSnapshot(session.id, session.agentId);
+      const confirmed = markerId !== undefined || acknowledged;
+      let saved = confirmed ? await read().catch(() => null) : await read();
+      if (confirmed && (!saved || !hasNewCompactionCheckpoint(session, saved, markerId))) saved = await read();
+      if (!saved || saved.id !== session.id || saved.agentId !== session.agentId) throw new Error('会话不存在或已删除');
+      const committed = hasNewCompactionCheckpoint(session, saved, markerId);
       if (committed && notice) saved.messages = saved.messages.map(message =>
-        message.type === 'compact-marker' && !session.messages.some(old => old.id === message.id)
+        message.type === 'compact-marker' && (markerId ? message.id === markerId : !session.messages.some(old => old.id === message.id))
           ? { ...message, compactionNotice: notice } : message);
-      if (mounted.current && visible.current === `${session.agentId}:${session.id}`) options.apply(saved);
+      if (mounted.current) options.apply(saved, visible.current === `${session.agentId}:${session.id}`);
       publish({ ...fact, type: committed ? 'compact-done' : 'compact-failed', updatedAt: Math.max(Date.now(), updatedAt),
         aborted: !committed && controller.signal.aborted,
         ...(!committed && !controller.signal.aborted ? { message: failure instanceof Error ? failure.message
           : acknowledged ? t('compaction.status.unconfirmed') : String(failure ?? '') } : {}) });
+      return committed;
     } catch (error) {
       publish({ ...fact, type: 'compact-failed', updatedAt: Math.max(Date.now(), updatedAt), message: t('compaction.status.unconfirmed') });
       console.warn('[chat] 压缩结果核对失败', error);
+      return false;
     } finally {
       pending.current.delete(session.id);
       if (mounted.current) setBusy(current => new Set([...current].filter(id => id !== session.id)));

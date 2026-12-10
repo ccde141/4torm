@@ -4,25 +4,27 @@
 
 ## 使用技能
 
-在控制台的 Agent 配置页面中选择技能即可启用。新建 Agent 时，当前已安装的技能默认处于选中状态，也可以在保存前手动取消；编辑已有 Agent 时，系统会保留原来的选择。
+在控制台的 Agent 配置页面中选择技能即可启用。新建 Agent 时，仅已安装的 `browser` 技能默认选中，也可以在保存前取消。编辑已有 Agent 时，系统会保留原来的选择。
 
 技能说明不会一直占用 Agent 的上下文。Agent 会在判断任务需要时主动加载对应技能，因此启用技能代表允许它使用这份知识，并不意味着每次对话都会完整注入。
 
 技能可以附带专用工具。启用技能后，这些工具会自动加入 Agent 的可用工具列表，不需要再从全局工具中重复选择。工具本身的读写、删除或命令执行能力仍按工具配置生效，启用前可以在技能预览中查看其说明和附带工具。
 
-## SkillMeta 接口
+![技能管理与分组列表](/images/extend/skills.webp)
 
-定义位置:`src/types/index.ts`
+## 技能元数据（SkillMeta）
+
+技能的元数据保存在 `config.json` 中。服务端以目录名作为 `id`，根据目录中是否存在 `tools.json` 自动填写 `hasTools`。
 
 ```typescript
 export interface SkillMeta {
-  id: string;          // 目录名, 唯一标识 (如 "code-review")
+  id: string;          // 目录名，唯一标识（如 "web-search"）
   name: string;        // 显示名称
   description: string; // 功能描述
-  category: string;    // 分类 (自由文本)
+  category: string;    // 分类（自由文本）
   version: string;     // 版本号
   author: string;      // 作者
-  hasTools: boolean;   // 是否包含 tools.json (服务端动态检测)
+  hasTools: boolean;   // 是否包含 tools.json（运行时自动检测）
 }
 ```
 
@@ -40,33 +42,35 @@ data/skills/
 
 ## SKILL.md 提示词内容
 
-`SKILL.md` 是技能的核心——定义 Agent 如何使用该技能的指令。Agent 通过内置 `use_skill` 工具按需加载,Skill 指令以 tool result 形式出现在对话中,用完即过。
+`SKILL.md` 定义 Agent 如何使用该技能。Agent 通过内置 `use_skill` 工具按需加载它。技能说明以工具结果形式进入当前对话，之后可随会话一起压缩。
 
-纯 Markdown,无特定格式约束。推荐包含:角色定义、工作流程、输出格式、约束规则。
+文件使用普通 Markdown。可以按角色、工作流程、输出格式和约束来写，例如：
 
 ```markdown
-# Code Review 技能
+# 发布检查技能
 
-你是代码审查专家。接收代码或 PR 描述后,按以下标准审查:
+你是发布核对助手。发布前先检查会阻止交付的问题。
 
-## 审查维度(按严重程度排序)
-### Critical(阻断性)
-- 安全漏洞(SQL 注入、XSS、硬编码密钥)
-...
+## 检查顺序
+1. 确认必需配置已填写。
+2. 检查发布材料中的链接能否打开。
+3. 核对公开文件是否包含密钥或其他敏感信息。
 
 ## 输出格式
-每条问题:`[严重程度] 文件:行号 — 问题描述 + 修复建议`
+每条问题单独一行：`[级别] 文件:位置 — 问题描述 + 修改建议`
 ```
 
 ## 创建和管理技能
 
 在 Skills 管理页面中点击「新建技能」，填写技能文件夹名、显示名称、分类、描述和 `SKILL.md` 内容后即可创建。
 
+技能页面按分类分组展示。可以直接在技能卡片上切换已有分类或新建分类，无需手动编辑 `config.json`。
+
 技能文件夹名是本地保存时使用的稳定名称，只能包含小写字母、数字、连字符和下划线。
 
 Agent 自己也可以根据任务需要创建技能。它会在 `data/skills/` 下写入完整的技能目录；至少包含 `config.json` 和 `SKILL.md`。系统自动扫描热装载，不需要再经过单独的注册确认。技能附带额外脚本工具时，还需要提供 `tools.json` 和对应的 `executors/`。
 
-创建成功后，技能会出现在 Agent 配置页面中。已有 Agent 不会自动启用新技能，需要在控制台中手动选择；之后新建的 Agent 会默认选中当前已经安装的技能。
+创建成功后，技能会出现在 Agent 配置页面中。为需要该技能的 Agent 手动启用。
 
 外部的纯指南技能包也可以通过 `npm run skill:install -- --source <技能目录或SKILL.md> --data-dir <data目录>` 安装。安装器生成元数据并保留指南原文及支持的相对资料引用，同名技能不会覆盖。它不会安装依赖、执行脚本或授予外部工具权限；需要 MCP 的技能仍须先连接服务，再为 Agent 选择工具。参考[视觉桌面工具示例](./mcp#视觉桌面工具示例)。
 
@@ -100,70 +104,63 @@ Skill 可通过 `tools.json` 和 `executors/` 目录携带专属工具。
 ]
 ```
 
-### 执行器查找顺序(skill 工具 shadowing)
+### 工具查找与覆盖顺序
 
-当 Agent 调用工具时,服务端(`server/src/services/tool-executor.ts`)按以下顺序查找定义:
+系统按以下顺序查找工具定义：
 
-```
-1. findFrameworkTool(tool)    → server/src/tools/framework/catalog.json
-2. findToolInRegistry(tool)   → data/tools/registry.json（自定义）
-3. findToolInSkills(tool)     → 遍历所有 data/skills/*/tools.json
-   └── 命中后标记 _skillId,执行器查找优先查 skill 自身 executors
-```
-
-执行器位置由工具定义的来源决定:
-
-```
-Skill 工具 → data/skills/{_skillId}/executors/{fileName}.js
-全局工具 → data/tools/executors/{fileName}.js
+```text
+1. 内置工具
+2. 全局自定义工具（data/tools/registry.json）
+3. 技能附带工具（data/skills/*/tools.json）
 ```
 
-框架工具和全局自定义工具优先，Skill 工具不能覆盖同名定义。Skill 工具缺失自身执行器时会明确报错，不会退回执行同名全局脚本。
+执行脚本的位置由工具定义的来源决定：
+
+```text
+技能工具 → data/skills/{skillId}/executors/{executorFile}.js
+全局工具 → data/tools/executors/{executorFile}.js
+```
+
+技能工具不能覆盖内置工具或全局自定义工具。自定义工具与技能工具重名时，系统会报告名称冲突。技能缺少自己的执行器时，调用会报错，不会回退到全局目录执行同名脚本。
 
 ### 与全局工具的区别
 
-| 特性 | 全局工具 (registry.json) | Skill 工具 (tools.json) |
-|------|------------------------|------------------------|
+| 特性 | 全局自定义工具（`registry.json`） | 技能工具（`tools.json`） |
+|---|---|---|
 | 存储位置 | `data/tools/` | `data/skills/{id}/` |
-| 独立存在 | ✅ 是 | ❌ 否(必须属于 skill) |
-| 面板可见 | Tools 页面 | Skills 页面(含 🔧 标记) |
-| 注册表共享 | 直接注册 | 通过 skill 间接合并 |
-| 执行器位置 | 全局 executors/ | 自身 executors/ |
+| 独立存在 | 是 | 归属于某个技能 |
+| 管理页面 | 工具页面 | 技能页面，卡片上有「含工具」标记 |
+| 启用方式 | 在控制台单独勾选 | 随所属技能自动加入 |
+| 执行器位置 | 全局 `executors/` | 技能自身的 `executors/` |
 
-## Agent → Skill 分配
+## Agent 与技能分配
 
-`AgentConfig`(`src/types/index.ts`)的 `skills?: string[]` 字段保存 Skill ID 列表。
+在控制台打开 Agent 配置的「技能」标签，勾选或取消已安装的技能。启用的技能 ID 列表保存在 `data/agents/{agentId}/.workspace/config.json` 的 `skills` 字段中。
 
-1. **Agent 配置面板** → "技能" 标签页:以 toggle 卡片展示所有已安装 skill,勾选即关联
-2. **保存路径**:`data/agents/{agentId}/.workspace/config.json` 的 `skills` 字段
-3. 若 skill 目录下存在 `tools.json`,服务端(`server/src/routes/skills.ts`)在 `/api/skills/list` 返回时设 `hasTools: true`,UI 显示「🔧 含工具」徽章
+技能目录中有 `tools.json` 时，界面会显示「含工具」标记。启用该技能，其附带工具就会一起生效。
 
 ## 运行时加载机制
 
 ### 提示词加载 — `use_skill` 按需注入
 
-Skill 的提示词通过内置 `use_skill` 工具按需加载。Agent 被分配 Skill 后**不会**自动注入 SKILL.md 到系统提示词,而是由 Agent 自行判断何时需要并主动调用。
+启用技能后，Agent 可以从 `use_skill` 的工具说明里看到可用的技能 ID，例如 `browser` 和 `git-ops`。当任务需要其中一项技能时，Agent 才调用它来读取 `SKILL.md`。只有被读取的说明会进入当前对话，之后可随 `/compact` 压缩。
 
-- **省 Token** —— Skill 指令仅在调用时以 `<result>` 形式出现,`/compact` 后可压缩,不永久占用上下文
-- **按需触发** —— 与任务无关的 Skill 不会被加载
-
-执行器路径:`data/tools/executors/use_skill.js` —— 读取 `data/skills/{name}/SKILL.md` 并返回内容。**安全检查**:拦截技能名中的 `/`、`\`、`..`(防路径遍历);连字符等普通字符放行(故 `code-review` 这类名称可用)。
-
-**动态描述**:Agent 被分配技能后,`use_skill` 工具的 description 自动更新为「加载技能指令。当前可用技能: code-review, web-search」,Agent 从工具列表即可获知可加载哪些技能。
+加载时会拦截名称中的 `/`、`\` 和 `..`，防止读取技能目录以外的文件。`git-ops` 这样的带连字符名称可以正常使用。
 
 ### 技能工具合并
 
-在 Agent 执行前,服务端 `loadAgentToolDefs()`(`server/src/engine/shared/tool-defs-loader.ts`)收集该 Agent 所有 skill 的工具定义并按名称去重合并到工具列表——所有协作模式共用这一套装配逻辑。
+每次执行前，系统会从该 Agent 已启用的技能中收集工具定义，按名称去重后合并到可用工具列表中。
 
 ## API 参考
 
 | 接口 | 方法 | 路径 | 说明 |
-|------|------|------|------|
-| 技能列表 | `GET` | `/api/skills/list` | 扫描 `data/skills/`,返回 `SkillMeta[]` |
-| Skill 文件读取 | `GET` | `/api/storage/read?path=skills/{id}/SKILL.md` | 通用存储 API |
-| Skill 删除 | `DELETE` | `/api/skills/{id}` | 检查 Agent 引用后删除技能 |
+|---|---|---|---|
+| 技能列表 | `GET` | `/api/skills/list` | 扫描 `data/skills/`，返回技能元数据列表 |
+| 技能文件读取 | `GET` | `/api/storage/read?path=skills/{id}/SKILL.md` | 读取技能说明 |
+| 修改分类 | `PATCH` | `/api/skills/{id}/category` | 更新技能分类 |
+| 技能删除 | `DELETE` | `/api/skills/{id}` | 检查 Agent 引用后删除技能 |
 
-客户端 store 函数(`src/store/skills.ts`):`listSkills()` / `getSkillMeta(id)` / `readSkillFile(id, file)` / `readSkillToolDefs(id)` / `createSkill(id, meta, md)` / `deleteSkill(id)`。
+修改分类时，在 JSON 请求体中传入新分类 `category` 和上次读取的分类 `expectedCategory`。若其他人已更改分类，接口返回 `409`；请重新读取当前分类，再确认是否修改。
 
 ## 快速上手示例
 

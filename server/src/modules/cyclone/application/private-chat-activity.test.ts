@@ -38,9 +38,14 @@ test('private chat activity paginates bounded replay and ignores a stale handle'
   assert.deepEqual(activity.read('workshop-a', 'seat', 'seat-a', 0)?.events.map(item => item.event.content), ['fresh']);
 });
 
-test('private chat activity rejects unrelated execution phases', () => {
+test('private chat activity accepts seat resumes and rejects unrelated execution phases', () => {
   const activity = new CyclonePrivateChatActivity();
-  assert.throws(() => activity.begin({ ...seatRun, phase: 'seat-resume' }, 'bad'));
+  const resume = activity.begin({ ...seatRun, phase: 'seat-resume' }, 'Delegated answer');
+  resume.emit({ type: 'token', content: 'resumed' });
+  const snapshot = activity.read('workshop-a', 'seat', 'seat-a');
+  assert.equal(snapshot?.phase, 'seat-resume');
+  assert.equal(snapshot?.events[0]?.event.content, 'resumed');
+  assert.throws(() => activity.begin({ ...seatRun, phase: 'seat-compact' }, 'bad'));
 });
 
 test('oversized private tool output is bounded and marked incomplete before retention', () => {

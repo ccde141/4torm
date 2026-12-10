@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { registerCompactWork, listWorkRecords } from './work-records.js';
+import { registerCompactWork, listWorkRecords, readWorkRecord } from './work-records.js';
 import { createRecallCatalog } from './catalog.js';
 import { MemoryRecallSession, readRecallSessionState, drainRecallWorkers } from './session.js';
 import { loadMemoryRecallSettings, saveMemoryRecallSettings } from './settings.js';
@@ -40,7 +40,9 @@ test('daily work numbers are scoped, stable under concurrent retries, and retain
   assert.deepEqual((await listWorkRecords(dataDir, 'a')).map(record => record.sequence).sort(), [1, 2]);
   const other = await registerCompactWork(dataDir, 'b', source('one', 'first'));
   assert.equal(other.sequence, 1);
-  const catalog = createRecallCatalog(dataDir);
+  const catalog = createRecallCatalog(dataDir, { sync: async () => {},
+    list: agentId => listWorkRecords(dataDir, agentId),
+    read: (agentId, id) => readWorkRecord(dataDir, agentId, id) });
   const result = JSON.parse(await executeRecallTool(dataDir, 'a', catalog, 'recall_search', {
     query: '功能岛', kind: 'work', date: records[0].date, sequence: records[0].sequence }));
   assert.equal(result.records.length, 1); assert.equal(result.records[0].sessionId, 'first');

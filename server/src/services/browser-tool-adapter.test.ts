@@ -27,7 +27,7 @@ test('forwards a skill-authorized browser action only to its owned runtime', asy
     dataDir: 'test', agentId: 'agent-a', args: { action: 'click', targetId: 'target-0-1234567890', revision: '3' }, observation,
   }, {
     loadAgent: async () => ({ skills: ['browser'] }),
-    runtime: { execute: async input => { calls.push(input); return 'clicked'; } },
+    runtime: { execute: async input => { calls.push(input); return 'clicked'; }, captureScreenshot: async () => assert.fail() },
   });
 
   assert.equal(result, 'clicked');
@@ -42,7 +42,7 @@ test('forwards an abort signal to the owned browser runtime', async () => {
     dataDir: 'test', agentId: 'agent-a', args: { action: 'inspect' }, observation, signal: controller.signal,
   }, {
     loadAgent: async () => ({ skills: ['browser'] }),
-    runtime: { execute: async input => { received = input.signal; return 'inspected'; } },
+    runtime: { execute: async input => { received = input.signal; return 'inspected'; }, captureScreenshot: async () => assert.fail() },
   });
 
   assert.equal(received, controller.signal);

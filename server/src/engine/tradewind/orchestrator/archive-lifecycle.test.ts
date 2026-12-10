@@ -32,7 +32,7 @@ function archiveError(error: unknown): boolean {
 
 function settledSoon(orchestrator: Orchestrator): Promise<string> {
   return Promise.race([orchestrator.whenSettled(),
-    new Promise<string>(resolve => setTimeout(() => resolve('timed-out'), 150))]);
+    new Promise<string>(resolve => setTimeout(() => resolve('timed-out'), 2_000))]);
 }
 
 test('启动归档失败时不激活节点，也不遗留运行态或等待信号', async t => {

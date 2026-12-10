@@ -9,7 +9,7 @@ export interface SystemStatusDef {
 }
 
 export const SYSTEM_STATUSES: SystemStatusDef[] = [
-  { id: 'idle', label: '空闲', labelKey: 'dashboard.status.idle', color: '#4ade80' },
-  { id: 'busy', label: '工作中', labelKey: 'dashboard.status.running', color: '#fbbf24' },
-  { id: 'offline', label: '离线', labelKey: 'dashboard.filter.offline', color: '#ef4444' },
+  { id: 'idle', label: '空闲', labelKey: 'dashboard.status.idle', color: 'var(--work-idle-lamp)' },
+  { id: 'busy', label: '工作中', labelKey: 'dashboard.status.running', color: 'var(--work-working-lamp)' },
+  { id: 'offline', label: '离线', labelKey: 'dashboard.filter.offline', color: 'var(--work-error-lamp)' },
 ];

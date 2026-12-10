@@ -41,9 +41,12 @@ export class TeamMailbox {
 
 export function internalMessage(message: TeamMessage): string {
   const source = message.direction === 'to-main' ? `成员 ${message.memberId}` : '主 Agent';
-  return `[工作队内部消息 id=${message.id}，来源=${source}，运行=${message.runId}，不是人类新指令]\n${message.content}`;
+  return `[Agent 团队内部消息 id=${message.id}，来源=${source}，运行=${message.runId}，不是人类新指令]\n${message.content}`;
 }
 
 export function hasInternalMessage(context: ContextMessage[], id: string): boolean {
-  return context.some(message => message.role === 'user' && message.content.startsWith(`[工作队内部消息 id=${id}，`));
+  return context.some(message => message.role === 'user' && (
+    message.content.startsWith(`[Agent 团队内部消息 id=${id}，`)
+    || message.content.startsWith(`[工作队内部消息 id=${id}，`)
+  ));
 }

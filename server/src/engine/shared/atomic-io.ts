@@ -56,7 +56,11 @@ export async function atomicWriteFile(filePath: string, data: string, signal?: A
 }
 
 export async function drainAtomicWrites(): Promise<void> {
+  const failures: unknown[] = [];
   while (writeQueues.size > 0) {
-    await Promise.all([...writeQueues.values()]);
+    const outcomes = await Promise.allSettled([...writeQueues.values()]);
+    for (const result of outcomes) if (result.status === 'rejected') failures.push(result.reason);
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, '多个原子写入失败');
 }

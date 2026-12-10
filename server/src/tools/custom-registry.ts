@@ -9,6 +9,7 @@ import { inspectToolNames, toolNameProblem, toolSourceIssue, type ToolNameIssue 
 function stripFrameworkCapability(tool: ToolDefinition): ToolDefinition {
   const safe = { ...tool };
   delete safe.frameworkCapability;
+  delete safe.managedBy;
   delete (safe as ToolDefinition & { _skillId?: string })._skillId;
   return safe;
 }

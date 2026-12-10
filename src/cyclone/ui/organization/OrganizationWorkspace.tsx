@@ -255,7 +255,8 @@ export function OrganizationWorkspace(props: Props) {
   return <section className="cyclone-org-workspace">
     {props.panel === 'bulletin' ? <BulletinBoard workshopId={props.workshopId} title={props.title}
       entries={props.bulletin} onSaved={props.onBulletinSaved} onRenamed={props.onRenamed} />
-      : draft ? <CycloneOrganizationCanvas draft={draft} seats={props.seats} agents={props.agents}
+      : draft && props.summaryReady ? <CycloneOrganizationCanvas key={props.workshopId}
+        active={props.active} draft={draft} seats={props.seats} agents={props.agents}
         seatStatuses={visibleSeatStatuses} completedSignals={completedSignals}
         activeContactPairs={activeContactPairs} activeDispatchPairs={activeDispatchPairs}
         contactReturnSignals={contactReturnSignals}

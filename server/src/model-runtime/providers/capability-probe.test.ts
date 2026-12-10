@@ -6,9 +6,8 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import Fastify from 'fastify';
-import sharp from 'sharp';
 import { modelRuntimeRoutes } from '../../routes/model-runtime.js';
-import { createProvider, findProvider, mutateProviderDocument, patchProvider, type StoredProvider } from '../config/provider-store.js';
+import { createProvider, findProvider, isRecord, mutateProviderDocument, patchProvider, type StoredProvider } from '../config/provider-store.js';
 import { buildProbeBody, probeConfiguredProvider, requestProbe } from './capability-probe.js';
 import { resolveToolTransportContract } from '../config/tool-transport-contract.js';
 
@@ -28,7 +27,7 @@ test('backend probes preserve ordinary, Kimi, proxy-profile and llama.cpp reques
     assert.equal(body.max_completion_tokens, 64); assert.equal(body.max_tokens, undefined);
   }
   const llama = buildProbeBody({ ...provider, modelProfiles: { model: 'llama-cpp' } }, 'model', 'tools');
-  assert.equal(llama.chat_template_kwargs, undefined);
+  assert.deepEqual(llama.chat_template_kwargs, { enable_thinking: true });
   assert.equal(llama.max_tokens, 64);
   const proxy = buildProbeBody({ ...provider, modelProfiles: { 'vendor-model': 'kimi' } }, 'vendor-model', 'tools');
   assert.equal(proxy.max_completion_tokens, 64);
@@ -41,27 +40,105 @@ test('backend probes preserve ordinary, Kimi, proxy-profile and llama.cpp reques
   assert.equal(configured.top_k, 12); assert.equal(configured.max_tokens, 64);
 });
 
-test('only correct image answers confirm vision; empty, ignored, wrong and embedded errors stay inconclusive', async () => {
-  for (const protocol of ['openai-chat-completions', 'anthropic-messages'] as const) {
-    for (const response of ['correct', 'empty', 'ignored', 'wrong', 'error']) {
-      const result = await requestProbe({ ...provider, providerType: protocol === 'anthropic-messages'
-        ? 'anthropic' : 'openai-compatible', transport: protocol }, 'model', 'vision', {
-        fetchImpl: async (_url, init) => {
-          const body = JSON.parse(String(init?.body));
-          const [, image] = body.messages[0].content;
-          const png = protocol === 'anthropic-messages' ? image.source.data : image.image_url.url.split(',')[1];
-          const { data } = await sharp(Buffer.from(png, 'base64')).raw().toBuffer({ resolveWithObject: true });
-          const correct = ['RED', 'GREEN', 'BLUE'][data.indexOf(Math.max(...data.subarray(0, 3)))];
-          const answer = response === 'correct' ? correct : response === 'wrong'
-            ? ['RED', 'GREEN', 'BLUE'].find(value => value !== correct) : 'OK';
-          return Response.json(response === 'empty' ? {} : response === 'error' ? { error: { message: 'probe failed' } }
-            : protocol === 'anthropic-messages' ? { content: [{ type: 'text', text: answer }] }
-              : { choices: [{ message: { content: answer } }] });
-        },
-      });
-      assert.equal(result.status, response === 'correct' ? 'supported' : 'inconclusive', `${protocol}: ${response}`);
+for (const protocol of ['openai-chat-completions', 'anthropic-messages'] as const) {
+  test(`${protocol} image probe sends pixels and checks completion without grading the answer`, async () => {
+    const anthropic = protocol === 'anthropic-messages';
+    const configured = { ...provider, providerType: anthropic ? 'anthropic' : 'openai-compatible',
+      transport: protocol, customRequestParameters: { max_tokens: 4096 } };
+    const ordinary = openAIImageReply('The image appears to contain a square.');
+    const acknowledgment = openAIImageReply('OK');
+    const outcomes = anthropic ? [
+      ['description', { content: [{ type: 'text', text: 'The image appears to contain a square.' }], stop_reason: 'end_turn' }, 'accepted'],
+      ['acknowledgment', { content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }, 'accepted'],
+      ['reasoning at output cap', { content: [{ type: 'thinking', thinking: 'Analyzing input.' }], stop_reason: 'max_tokens' }, 'accepted'],
+      ['silence', { content: [], stop_reason: null }, 'inconclusive'],
+      ['invalid envelope', { content: 'not a Messages response', stop_reason: 'end_turn' }, 'inconclusive'],
+      ['embedded error', { content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn', error: { message: 'probe failed' } }, 'inconclusive'],
+    ] : [
+      ['description', ordinary, 'accepted'],
+      ['acknowledgment', acknowledgment, 'accepted'],
+      ['reasoning at output cap', { choices: [{ message: { content: null, reasoning_content: 'Analyzing input.' }, finish_reason: 'length' }] }, 'accepted'],
+      ['silence', { choices: [{ message: { content: '' }, finish_reason: null }] }, 'inconclusive'],
+      ['invalid envelope', { choices: [{ finish_reason: 'stop' }] }, 'inconclusive'],
+      ['embedded error', { ...acknowledgment, error: { message: 'probe failed' } }, 'inconclusive'],
+    ];
+
+    for (const [index, [label, response, expected]] of outcomes.entries()) {
+      const requests: Array<{ url: string; body: string }> = [];
+      const result = await requestProbe(configured, 'model', 'vision', { fetchImpl: async (url, init) => {
+        requests.push({ url: String(url), body: String(init?.body) });
+        return Response.json(response);
+      } });
+      assert.equal(result.status, expected, String(label));
+      assert.equal(requests.length, 1);
+      if (index !== 0) continue;
+      assert.equal(requests[0].url, `${provider.baseUrl}/${anthropic ? 'messages' : 'chat/completions'}`);
+      const body = JSON.parse(requests[0].body);
+      assert.equal(body.max_tokens, 512);
+      assert.equal(body.model, 'model');
+      assert.notEqual(body.stream, true);
+      assert.equal(body.tools, undefined);
+      assert.equal(body.tool_choice, undefined);
+      assert.equal(body.messages.length, 1);
+      assert.equal(body.messages[0].role, 'user');
+      const parts = body.messages[0].content;
+      assert.equal(parts.length, 2);
+      assert.ok(parts.some((part: { type: string; text?: string }) => part.type === 'text' && part.text?.trim()));
+      const image = parts.find((part: { type: string }) => part.type === (anthropic ? 'image' : 'image_url'));
+      assert.ok(image);
+      const png = anthropic ? image.source.data : image.image_url.url.replace(/^data:image\/png;base64,/, '');
+      if (anthropic) assert.deepEqual(image.source, { type: 'base64', media_type: 'image/png', data: png });
+      else assert.match(image.image_url.url, /^data:image\/png;base64,/);
+      assert.equal(Buffer.from(png, 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     }
+  });
+}
+
+test('an explicit image-input refusal differs from payload errors, authentication and transient failures', async () => {
+  for (const [httpStatus, message, expected] of [
+    [400, 'This model does not support image inputs.', 'unsupported'],
+    [422, 'This model does not support image inputs.', 'unsupported'],
+    [400, 'Unsupported image file format.', 'inconclusive'],
+    [413, 'Image size exceeds the maximum allowed.', 'inconclusive'],
+    [401, 'Invalid API key', 'inconclusive'],
+    [429, 'Rate limit exceeded', 'inconclusive'],
+    [503, 'Service unavailable', 'inconclusive'],
+  ] as const) {
+    const result = await requestProbe(provider, 'model', 'vision', { fetchImpl: async () =>
+      Response.json({ error: { message } }, { status: httpStatus }) });
+    assert.equal(result.status, expected, message);
+    assert.equal(result.error, message);
   }
+});
+
+test('image-input probes only persist conclusive outcomes and identify how the evidence was obtained', async t => {
+  const dataDir = await temporaryData(t);
+  const configured = await createProvider(dataDir, providerPatch());
+  const input = { providerId: configured.id, model: 'model', capability: 'vision' };
+  const probe = async (response: unknown, status = 200) => probeConfiguredProvider(dataDir, input, {
+    fetchImpl: async () => Response.json(response, { status }),
+  });
+  const storedVision = async () => (await findProvider(dataDir, configured.id)).modelCapabilities?.model.vision;
+
+  const accepted = await probe(openAIImageReply('OK'));
+  assert.equal(accepted.status, 'accepted');
+  assert.equal('persisted' in accepted && accepted.persisted, true);
+  const evidence = await storedVision();
+  assert.ok(isRecord(evidence) && typeof evidence.checkedAt === 'string');
+  assert.deepEqual(evidence, { status: 'accepted', checkedAt: evidence.checkedAt, method: 'image-input-v1' });
+
+  const file = path.join(dataDir, 'providers.json');
+  const before = await fs.readFile(file, 'utf8');
+  const inconclusive = await probe({});
+  assert.equal(inconclusive.status, 'inconclusive');
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+
+  const refused = await probe({ error: { message: 'This model does not support image inputs.' } }, 400);
+  assert.equal(refused.status, 'unsupported');
+  assert.equal('persisted' in refused && refused.persisted, true);
+  const rejection = await storedVision();
+  assert.ok(isRecord(rejection) && typeof rejection.checkedAt === 'string');
+  assert.deepEqual(rejection, { status: 'unsupported', checkedAt: rejection.checkedAt, method: 'image-input-v1' });
 });
 
 test('settings changes invalidate native evidence without exposing custom parameter values', () => {
@@ -82,17 +159,15 @@ test('only actual ping calls confirm native support; ordinary successful replies
   }
 });
 
-test('explicit unsupported input differs from credentials, transient errors and incompatible tool choice', async () => {
-  for (const [capability, status, message, expected] of [
-    ['tools', 400, 'This model does not support tools or function calling.', 'text-required'],
-    ['tools', 400, "tool_choice 'specified' is incompatible with this model", 'unknown'],
-    ['tools', 401, 'Invalid API key', 'unknown'], ['tools', 429, 'Rate limit exceeded', 'unknown'],
-    ['tools', 503, 'Model is busy', 'unknown'],
-    ['tools', 400, 'invalid temperature: only 1 is allowed for this model', 'unknown'],
-    ['vision', 400, 'This model does not support image inputs.', 'unsupported'],
-    ['vision', 401, 'Invalid API key', 'inconclusive'],
+test('explicit tool refusal differs from credentials, transient errors and incompatible tool choice', async () => {
+  for (const [status, message, expected] of [
+    [400, 'This model does not support tools or function calling.', 'text-required'],
+    [400, "tool_choice 'specified' is incompatible with this model", 'unknown'],
+    [401, 'Invalid API key', 'unknown'], [429, 'Rate limit exceeded', 'unknown'],
+    [503, 'Model is busy', 'unknown'],
+    [400, 'invalid temperature: only 1 is allowed for this model', 'unknown'],
   ] as const) {
-    const result = await requestProbe(provider, 'model', capability,
+    const result = await requestProbe(provider, 'model', 'tools',
       { fetchImpl: async () => Response.json({ error: { message } }, { status }) });
     assert.equal(result.status, expected); assert.equal(result.error, message);
   }
@@ -206,6 +281,10 @@ test('configuration-backed model lists and probes use backend credentials agains
   assert.ok(!configuration.body.includes('header-secret'));
   assert.deepEqual(configuration.json().providers[1].customHeaders, { Authorization: '' });
 });
+
+function openAIImageReply(content: string) {
+  return { choices: [{ message: { content }, finish_reason: 'stop' }] };
+}
 
 function providerPatch() { return { label: 'Fixture provider', baseUrl: provider.baseUrl, models: ['model'] }; }
 async function temporaryData(t: test.TestContext) {

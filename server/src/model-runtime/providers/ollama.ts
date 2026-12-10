@@ -39,7 +39,7 @@ export const ollamaAdapter: ProviderAdapter = {
   capabilities: {
     temperature: 'passthrough',
     maxTokensField: 'max_tokens',
-    reasoningHistory: 'omit',
+    reasoningHistory: 'reasoning',
   },
   discoverRuntimeCapabilities: discoverRuntime,
   normalizeRequest(body, identity) {

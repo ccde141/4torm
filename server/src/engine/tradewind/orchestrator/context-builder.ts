@@ -1,8 +1,5 @@
 /**
- * Context 构造工厂 —— 为每个节点构造 ExecutionContext
- *
- * Phase R2 只实现 BaseContext（Entry/Output 用）。
- * Phase R3 加 AgentContext，Phase R4 加 MeetingContext。
+ * Context 构造工厂 —— 为工作流节点构造 ExecutionContext
  *
  * 职责：
  * - 持有 orchestrator 的共享资源引用（EventBus, EnvelopeRouter, InputBuffer map）
@@ -24,6 +21,8 @@ import type { EnvelopeRouter } from '../foundation/envelope-router';
 import type { EventBus } from '../foundation/event-bus';
 import type { HandoffRuntime } from './handoff-runtime.js';
 import type { HandoffSelection } from '../foundation/handoff-target.js';
+import { finishStrictEnvelopeBatch, recordStrictEnvelopeBatch } from '../foundation/node-status-store.js';
+import { handoffContentPreview } from '../foundation/handoff-preview.js';
 
 export interface ContextBuilderDeps {
   executionId: string;
@@ -80,7 +79,7 @@ export class ContextBuilder {
     return Object.freeze(map);
   }
 
-  /** Phase R2：构造 BaseContext（Entry/Output 用） */
+  /** 构造节点基础 ExecutionContext */
   buildBase(nodeId: string): BaseContext {
     const { deps } = this;
     const node = deps.nodes.get(nodeId);
@@ -108,7 +107,18 @@ export class ContextBuilder {
       waitForInputs(): Promise<Envelope[]> {
         if (deps.handoff) return deps.handoff.wait(nodeId);
         if (!buffer) return Promise.resolve([]);
-        return buffer.waitReady();
+        return buffer.waitReady().then(envelopes => {
+          if (deps.signal.aborted || !envelopes.length) return envelopes;
+          recordStrictEnvelopeBatch(deps.executionId, nodeId, envelopes, 'received');
+          const receivedAt = new Date().toISOString();
+          for (const { source, timestamp, portIndex, content } of envelopes) {
+            // Strict execution keeps event logging best-effort and delivers the original batch.
+            void deps.eventBus.emit({ timestamp: receivedAt, nodeId, eventTypeId: 'handoff-received',
+              payload: { source, target: nodeId, sentAt: timestamp, receivedAt, portIndex,
+                ...handoffContentPreview(content) } });
+          }
+          return envelopes;
+        });
       },
 
       sendHandoff(content: string, eventTypeId: string, sourcePort?: number, header?: EnvelopeHeader,
@@ -123,7 +133,10 @@ export class ContextBuilder {
           executionId: deps.executionId,
           ...(header ? { header } : {}),
         };
-        deps.router.routeHandoff(env, sourcePort);
+        const routed = deps.router.routeHandoff(env, sourcePort);
+        if (node.type === 'entry' && routed && !deps.signal.aborted) {
+          recordStrictEnvelopeBatch(deps.executionId, nodeId, [env], 'sent');
+        }
         deps.eventBus.emit({
           timestamp: new Date().toISOString(),
           nodeId,
@@ -137,7 +150,15 @@ export class ContextBuilder {
         deps.onStateChange?.(nodeId, state);
       },
 
-      emit(eventTypeId: string, payload?: unknown) {
+      async emit(eventTypeId: string, payload?: unknown) {
+        if (!deps.handoff && eventTypeId === BUILTIN_EVENT_IDS.WORK_DONE) {
+          finishStrictEnvelopeBatch(deps.executionId, nodeId);
+        }
+        if (deps.handoff && eventTypeId === 'agent-round-started' && payload && typeof payload === 'object'
+          && 'source' in payload && (payload.source === 'human' || payload.source === 'contact')) {
+          // The envelope checkpoint does not contain independent node chat or contact context.
+          await deps.handoff.markIndependentRound(nodeId);
+        }
         return deps.eventBus.emit({
           timestamp: new Date().toISOString(),
           nodeId,

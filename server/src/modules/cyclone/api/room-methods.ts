@@ -3,18 +3,32 @@ import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type {
   CycloneRoomService, CreateRoomInput, ExpectedRoomMessage,
 } from '../application/room-service.js';
+import { commandId, commandLabel, completedAgentCommand, withAgentCommand } from './agent-command-manifest.js';
 
 const audiences: ModuleMethodManifest['audiences'] = ['human', 'internal'];
+const roomIdentity = { workshopId: commandId, roomId: commandId };
+const roomKeys = ['workshopId', 'roomId'];
 
 export function cycloneRoomManifests(): ModuleMethodManifest[] {
   return [
     method('createRoom', 'design'), method('joinRoom', 'design'),
-    method('leaveRoom', 'design'), method('setRoomParticipants', 'design'),
-    method('renameRoom', 'design'), method('setRoomTopic', 'design'),
-    method('setRoomMode', 'design'), method('editRoomMessage', 'design'),
+    method('leaveRoom', 'design'),
+    withAgentCommand(method('setRoomParticipants', 'design'), 'set_collaboration_room_members',
+      '按提交的完整名单设置群聊成员和发言顺序。运行中的群聊拒绝修改。获得执行授权后可另行安排入会发言。',
+      [...roomKeys, 'seatIds'], { ...roomIdentity,
+        seatIds: { type: 'array', uniqueItems: true, items: commandId } }),
+    withAgentCommand(method('renameRoom', 'design'), 'rename_collaboration_room',
+      '修改群聊名称。', [...roomKeys, 'title'], { ...roomIdentity, title: commandLabel }),
+    withAgentCommand(method('setRoomTopic', 'design'), 'set_collaboration_room_topic',
+      '修改群聊议题。', [...roomKeys, 'topic'], { ...roomIdentity, topic: commandLabel }),
+    withAgentCommand(method('setRoomMode', 'design'), 'set_collaboration_room_mode',
+      '在执行模式 build 与讨论模式 plan 之间切换。', [...roomKeys, 'mode'],
+      { ...roomIdentity, mode: { type: 'string', enum: ['build', 'plan'] } }),
+    method('editRoomMessage', 'design'),
     method('deleteRoomMessage', 'administer'), method('resetRoomContext', 'administer'),
     method('compactRoomContext', 'administer'),
-    method('deleteRoom', 'administer'),
+    withAgentCommand(method('deleteRoom', 'administer'), 'delete_collaboration_room',
+      '删除指定群聊。正在运行或有未结束派发的群聊拒绝删除。', roomKeys, roomIdentity),
   ];
 }
 
@@ -23,16 +37,16 @@ export function cycloneRoomHandlers(rooms: CycloneRoomService): Record<string, M
     createRoom: handler(parseCreate, input => rooms.create(input)),
     joinRoom: handler(parseSeat, input => rooms.join(input.workshopId, input.roomId, input.seatId)),
     leaveRoom: handler(parseSeat, input => rooms.leave(input.workshopId, input.roomId, input.seatId)),
-    setRoomParticipants: handler(parseParticipants, input => rooms.participants(
+    setRoomParticipants: settingsHandler(parseParticipants, input => rooms.participants(
       input.workshopId, input.roomId, input.seatIds,
     )),
-    renameRoom: handler(parseText('title'), input => rooms.rename(
+    renameRoom: settingsHandler(parseText('title'), input => rooms.rename(
       input.workshopId, input.roomId, input.value,
     )),
-    setRoomTopic: handler(parseText('topic'), input => rooms.topic(
+    setRoomTopic: settingsHandler(parseText('topic'), input => rooms.topic(
       input.workshopId, input.roomId, input.value,
     )),
-    setRoomMode: handler(parseMode, input => rooms.mode(input.workshopId, input.roomId, input.mode)),
+    setRoomMode: settingsHandler(parseMode, input => rooms.mode(input.workshopId, input.roomId, input.mode)),
     editRoomMessage: handler(parseEdit, input => rooms.editMessage(
       input.workshopId, input.roomId, input.index, input.content, input.expectedMessage,
     )),
@@ -45,7 +59,8 @@ export function cycloneRoomHandlers(rooms: CycloneRoomService): Record<string, M
     compactRoomContext: handler(parseCompact, (input, signal) => rooms.reset(
       input.workshopId, input.roomId, { mode: 'summary', scope: input.scope }, signal,
     )),
-    deleteRoom: handler(parseIdentityValue, input => rooms.remove(input.workshopId, input.roomId)),
+    deleteRoom: handler(parseIdentityValue, async (input, _signal, audience) =>
+      completedAgentCommand(audience, await rooms.remove(input.workshopId, input.roomId))),
   };
 }
 
@@ -54,8 +69,18 @@ function method(id: string, permission: ModuleMethodManifest['permission']): Mod
     inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' } };
 }
 
-function handler<T>(parse: (value: unknown) => T, invoke: (value: T, signal?: AbortSignal) => Promise<unknown>): ModuleMethodHandler {
-  return { parse, invoke: async (context, input) => invoke(input as T, context.signal) };
+function handler<T>(parse: (value: unknown) => T,
+  invoke: (value: T, signal: AbortSignal | undefined, audience: string) => Promise<unknown>): ModuleMethodHandler {
+  return { parse, invoke: async (context, input) => invoke(input as T, context.signal, context.audience) };
+}
+
+function settingsHandler<T>(parse: (value: unknown) => T,
+  invoke: (input: T) => ReturnType<CycloneRoomService['participants']>): ModuleMethodHandler {
+  return { parse, async invoke(context, input) {
+    const room = await invoke(input as T);
+    return context.audience !== 'agent' ? room : { status: 'completed', roomId: room.id,
+      title: room.title, topic: room.topic, mode: room.mode ?? 'build', participantSeatIds: room.participantSeatIds };
+  } };
 }
 
 function parseCreate(value: unknown): CreateRoomInput {
@@ -76,7 +101,9 @@ function parseSeat(value: unknown) {
 
 function parseParticipants(value: unknown) {
   const record = recordWith(value, ['workshopId', 'roomId', 'seatIds']);
-  return { ...identity(record), seatIds: ids(record.seatIds) };
+  const seatIds = ids(record.seatIds);
+  if (new Set(seatIds).size !== seatIds.length) throw invalidInput();
+  return { ...identity(record), seatIds };
 }
 
 function parseText(field: string) {

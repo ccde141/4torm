@@ -8,7 +8,7 @@ export type InputEvent =
   | { type: 'input-received'; receipt: Receipt }
   | { type: 'input-context'; runId: string; checkpoint: Checkpoint }
   | { type: 'input-closed'; runId: string; retained: Receipt[] }
-  | { type: 'input-skipped'; tool: string; reason: string };
+  | { type: 'input-skipped'; tool: string; reason: string; inputId?: string };
 
 export function applyInputEvent(messages: ChatMessage[], id: string, event: InputEvent): ChatMessage[] {
   return messages.map(message => {
@@ -16,34 +16,45 @@ export function applyInputEvent(messages: ChatMessage[], id: string, event: Inpu
     const runId = event.type === 'input-received' ? event.receipt.runId
       : event.type === 'input-skipped' ? message.inputRunId : event.runId;
     if (runId !== message.inputRunId) return message;
-    if (event.type === 'input-ready') return { ...message, inputReady: true };
+    if (event.type === 'input-ready') return message.inputClosed ? message : { ...message, inputReady: true };
     if (event.type === 'input-skipped') return { ...message,
-      inputSkipped: [...(message.inputSkipped ?? []), `${event.tool}: ${event.reason}`] };
+      inputSkipped: [...(message.inputSkipped ?? []), event.inputId
+        ? { inputId: event.inputId, tool: event.tool } : `${event.tool}: ${event.reason}`] };
     if (event.type === 'input-context') {
+      if ((message.inputClosed && !event.checkpoint.closed)
+        || message.inputIncludedIds?.some(id => !event.checkpoint.includedIds.includes(id))) return message;
       return updateStates({ ...message, nativeContext: event.checkpoint.context, contextExact: true,
-        inputIncludedIds: event.checkpoint.includedIds, inputClosed: event.checkpoint.closed });
+        inputIncludedIds: [...new Set([...(message.inputIncludedIds ?? []), ...event.checkpoint.includedIds])],
+        inputClosed: !!message.inputClosed || event.checkpoint.closed });
     }
     const receipts = event.type === 'input-received' ? [event.receipt] : event.retained;
     const entries = new Map((message.humanInputs ?? []).map(input => [input.id, input]));
     for (const receipt of receipts) {
       if (!entries.has(receipt.id)) entries.set(receipt.id, { ...receipt, state: 'received' });
     }
-    return updateStates({ ...message, humanInputs: [...entries.values()].sort((a, b) => a.sequence - b.sequence),
+    const sequence = message.activitySequence ?? [];
+    const activitySequence = event.type === 'input-received' && !sequence.some(item =>
+      item.kind === 'human-input' && item.inputId === event.receipt.id)
+      ? [...sequence, { kind: 'human-input' as const, inputId: event.receipt.id, timestamp: event.receipt.receivedAt,
+        reasoningOffset: message.reasoningContent?.length ?? 0, toolOffset: message.toolSteps?.length ?? 0 }]
+      : message.activitySequence;
+    return updateStates({ ...message, activitySequence, humanInputs: [...entries.values()].sort((a, b) => a.sequence - b.sequence),
       ...(event.type === 'input-closed' ? { inputReady: false, inputClosed: true } : {}) });
   });
 }
 
 function updateStates(message: ChatMessage): ChatMessage {
   return { ...message, humanInputs: message.humanInputs?.map(input => ({ ...input,
-    state: message.inputIncludedIds?.includes(input.id) ? 'included'
+    state: input.state === 'included' || message.inputIncludedIds?.includes(input.id) ? 'included'
       : message.inputClosed ? 'retained' : 'received',
   })) };
 }
 
 export function editInputAnswer(message: ChatMessage, content: string): ChatMessage {
   // Replace the answer while retaining the tool and collaboration evidence beside it.
+  const lastInput = message.activitySequence?.findLastIndex(item => item.kind === 'human-input') ?? -1;
   const activitySequence: ChatMessage['activitySequence'] = message.activitySequence
-    ? [...message.activitySequence.filter(item => item.kind !== 'text'), { kind: 'text', content }]
+    ? [...message.activitySequence.filter((item, index) => index <= lastInput || item.kind !== 'text'), { kind: 'text', content }]
     : undefined;
   if (!message.contextExact) return { ...message, content, activitySequence };
   const context = [...(message.nativeContext ?? [])];

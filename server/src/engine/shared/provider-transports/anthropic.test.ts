@@ -8,6 +8,56 @@ import {
 import type { ContextMessage } from '../types.js';
 import { parseAnthropicUsage } from './anthropic-usage.js';
 
+const generationInput = {
+  baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-6', stream: false,
+  messages: [{ role: 'user', content: 'Hello' }] as ContextMessage[], maxTokens: 8192, temperature: 0.7,
+};
+
+test('official Claude models requiring opt-in use adaptive thinking and keep the output budget', () => {
+  for (const model of ['claude-opus-4-6', 'claude-opus-4-7', 'claude-opus-4-8', 'claude-sonnet-4-6']) {
+    const { body } = buildAnthropicRequest({ ...generationInput, model });
+    assert.deepEqual(body.thinking, { type: 'adaptive', display: 'summarized' }, model);
+    assert.equal(body.temperature, undefined, model);
+    assert.equal(body.max_tokens, 8192, model);
+  }
+  for (const input of [{ model: 'claude-sonnet-4-5' }, { baseUrl: 'https://anthropic-compatible.example/v1' }]) {
+    const { body } = buildAnthropicRequest({ ...generationInput, ...input });
+    assert.equal(body.thinking, undefined);
+    assert.equal(body.temperature, 0.7);
+  }
+});
+
+test('Anthropic opt-in preserves written thinking and sampling parameters', () => {
+  const disabled = buildAnthropicRequest({ ...generationInput,
+    customRequestParameters: { thinking: { type: 'disabled' }, temperature: 0.2, max_tokens: 512 },
+  }).body;
+  assert.deepEqual(disabled.thinking, { type: 'disabled' });
+  assert.equal(disabled.temperature, 0.2);
+  assert.equal(disabled.max_tokens, 512);
+
+  const sampling = buildAnthropicRequest({ ...generationInput,
+    customRequestParameters: { top_k: 10 },
+  }).body;
+  assert.equal(sampling.thinking, undefined);
+  assert.equal(sampling.top_k, 10);
+
+  const adaptive = buildAnthropicRequest({ ...generationInput,
+    customRequestParameters: { top_p: 0.98, output_config: { effort: 'low' } },
+  }).body;
+  assert.deepEqual(adaptive.thinking, { type: 'adaptive', display: 'summarized' });
+  assert.equal(adaptive.top_p, 0.98);
+  assert.deepEqual(adaptive.output_config, { effort: 'low' });
+});
+
+test('Anthropic body-only requests keep their small budget without enabling adaptive thinking', () => {
+  const { body } = buildAnthropicRequest({ ...generationInput, model: 'claude-opus-4-8',
+    maxTokens: 64, preferBody: true,
+  });
+  assert.equal(body.thinking, undefined);
+  assert.equal(body.temperature, undefined);
+  assert.equal(body.max_tokens, 64);
+});
+
 test('Anthropic request preserves canonical history while ordering references, system and tool pairs', () => {
   const messages: ContextMessage[] = [
     { role: 'system', content: 'You are precise.' },
@@ -170,6 +220,7 @@ test('Anthropic request converts user images to base64 source blocks', () => {
     role: 'user',
     content: [
       { type: 'text', text: '描述图片' },
+      { type: 'text', text: '图片身份 {"name":"screen.png","image_id":"image-1"}。此标识对应紧随其后的图片。向用户描述图片时，请原样使用 name（含扩展名）。image_id 用于工具参数和结构化引用。' },
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
     ],
   }]);

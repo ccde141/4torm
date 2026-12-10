@@ -10,6 +10,8 @@ import { Orchestrator } from './orchestrator.js';
 import { EntryExecutor } from '../nodes/entry.js';
 import { OutputExecutor } from '../nodes/output.js';
 import { frameworkError } from '../../shared/framework-error.js';
+import { handoffRecoveryPath, loadHandoffRecovery, type QueuedHandoffCheckpoint } from './handoff-checkpoint.js';
+import { ArchiveManager } from './archive-manager.js';
 
 function graph(): WorkflowGraph {
   return { orchestration: 'handoff', nodes: ['first', 'second', 'worker', 'reviewer', 'output'].map(id => ({
@@ -18,10 +20,184 @@ function graph(): WorkflowGraph {
   })), edges: [['first', 'worker'], ['second', 'worker'], ['worker', 'reviewer'], ['reviewer', 'worker'], ['reviewer', 'output']]
     .map(([source, target]) => ({ id: `${source}-${target}`, source, target, sourcePort: 0, targetPort: 0, kind: 'handoff' })) };
 }
+
+const recoveryIdentity = { workflowId: 'wf-recovery', executionId: 'exec-recovery' };
+
+async function recoveryFixture(root: string) {
+  const nodes = ['entry', 'a', 'b', 'output'];
+  const definition: WorkflowGraph = { orchestration: 'handoff', nodes: nodes.map(id => ({ id,
+    type: id === 'entry' || id === 'output' ? id : 'agent', label: id, config: {}, position: { x: 0, y: 0 } })),
+    edges: nodes.slice(1).map((target, offset) => ({ id: `edge-${target}`, kind: 'handoff',
+      source: nodes[offset], target, sourcePort: 0, targetPort: 0 })) };
+  await fs.writeFile(path.join(root, 'graph-snapshot.json'), JSON.stringify(definition));
+  const open = (resume?: QueuedHandoffCheckpoint) => {
+    const controller = new AbortController();
+    const events = new EventBus(path.join(root, 'events.jsonl'), true);
+    const runtime = new HandoffRuntime({ ...recoveryIdentity, graph: definition, runDir: root,
+      eventBus: events, signal: controller.signal, resume });
+    return { runtime, events, controller };
+  };
+  return { definition, open, read: () => loadHandoffRecovery(root, recoveryIdentity) };
+}
+
+async function startA(runtime: HandoffRuntime) {
+  await runtime.wait('entry');
+  await runtime.send('entry', 'original input', 'handoff');
+  await runtime.wait('a');
+}
+
+test('checkpoint before A handoff retains the uncertain activation and blocks a queued restore', async () => temporary(async root => {
+  const fixture = await recoveryFixture(root);
+  const first = fixture.open();
+  await startA(first.runtime);
+  first.controller.abort();
+  const recovered = await fixture.read();
+  assert.equal(recovered?.checkpoint.phase, 'started');
+  assert.equal(recovered?.checkpoint.nodeId, 'a');
+  assert.equal(recovered?.checkpoint.revision, 3);
+}));
+
+test('checkpoint committed before enqueue restores the same B input without running A again', async () => temporary(async root => {
+  const fixture = await recoveryFixture(root);
+  const first = fixture.open();
+  await startA(first.runtime);
+  const emit = first.events.emit.bind(first.events);
+  first.events.emit = event => event.eventTypeId === 'handoff-received' && event.nodeId === 'b'
+    ? Promise.reject(new Error('crash after handoff checkpoint, before enqueue')) : emit(event);
+  const header = { idempotencyKey: 'stable-key', loopNote: 'sealed header' };
+  await assert.rejects(first.runtime.send('a', 'sealed output from A', 'handoff', header, { targetNodeId: 'b' }), /before enqueue/);
+  assert.deepEqual(first.runtime.snapshot().nodes.find(node => node.nodeId === 'b')?.queuedEnvelopeIds, []);
+  first.controller.abort();
+
+  const recovered = await fixture.read();
+  const queued = recovered?.checkpoint;
+  assert.equal(queued?.phase, 'queued');
+  if (!queued || queued.phase !== 'queued') assert.fail('queued checkpoint missing');
+  const next = fixture.open(queued);
+  await assert.rejects(next.runtime.wait('entry'), /不能重复产生/);
+  assert.deepEqual(next.runtime.snapshot().nodes.find(node => node.nodeId === 'a')?.queuedEnvelopeIds, []);
+  const [envelope] = await next.runtime.wait('b');
+  assert.deepEqual(envelope, queued.envelope);
+  assert.equal(envelope.content, 'sealed output from A');
+  assert.deepEqual(envelope.header, header);
+  assert.deepEqual(next.runtime.snapshot().nodes.find(node => node.nodeId === 'b')?.queuedEnvelopeIds, []);
+  await assert.rejects(next.runtime.wait('b'), /上一封/);
+  await next.runtime.send('b', 'accepted once', 'handoff', undefined, { targetNodeId: 'output' });
+  const [output] = await next.runtime.wait('output');
+  assert.equal(await next.runtime.finishOutput('output', output), true);
+  assert.equal((await fixture.read())?.checkpoint.phase, 'completed');
+  const delivered = JSON.parse(await fs.readFile(path.join(root, 'output.json'), 'utf8'));
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].envelopeId, queued.rootEnvelopeId);
+  const facts = (await fs.readFile(path.join(root, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(facts.filter(fact => fact.nodeId === 'a' && fact.eventTypeId === 'activation-started').length, 1);
+  assert.equal(facts.filter(fact => fact.nodeId === 'b' && fact.eventTypeId === 'activation-started').length, 1);
+  assert.equal(facts.find(fact => fact.nodeId === 'b' && fact.eventTypeId === 'activation-started').payload.resumedFromRevision, queued.revision);
+}));
+
+test('checkpoint after B claim holds the original activation for verification', async () => temporary(async root => {
+  const fixture = await recoveryFixture(root);
+  const first = fixture.open();
+  await startA(first.runtime);
+  await first.runtime.send('a', 'a completed', 'handoff', undefined, { targetNodeId: 'b' });
+  const [envelope] = await first.runtime.wait('b');
+  first.controller.abort();
+  const checkpoint = (await fixture.read())?.checkpoint;
+  assert.equal(checkpoint?.phase, 'started');
+  if (!checkpoint || checkpoint.phase !== 'started') assert.fail('started checkpoint missing');
+  assert.equal(checkpoint.nodeId, 'b');
+  assert.equal(checkpoint.envelope.activationId, envelope.activationId);
+}));
+
+test('independent node rounds remain visible beside an otherwise queued checkpoint', async () => temporary(async root => {
+  const fixture = await recoveryFixture(root);
+  const first = fixture.open();
+  await startA(first.runtime);
+  await first.runtime.markIndependentRound('b');
+  await first.runtime.markIndependentRound('a');
+  await first.runtime.send('a', 'formal handoff', 'handoff', undefined, { targetNodeId: 'b' });
+  first.controller.abort();
+  const recovered = await fixture.read();
+  assert.equal(recovered?.checkpoint.phase, 'queued');
+  assert.deepEqual(recovered?.blocked, { nodeId: 'b' });
+}));
+
+test('checkpoint after final output commit keeps exactly one delivery even when its event is interrupted', async () => temporary(async root => {
+  const runsRoot = path.join(root, 'runs');
+  const runDir = path.join(runsRoot, recoveryIdentity.workflowId, recoveryIdentity.executionId);
+  const archive = new ArchiveManager(runDir, recoveryIdentity.executionId, recoveryIdentity.workflowId);
+  await archive.writeStart();
+  const fixture = await recoveryFixture(runDir);
+  const first = fixture.open();
+  await startA(first.runtime);
+  await first.runtime.send('a', 'a completed', 'handoff', undefined, { targetNodeId: 'b' });
+  await first.runtime.wait('b');
+  await first.runtime.send('b', 'final result', 'handoff', undefined, { targetNodeId: 'output' });
+  const [envelope] = await first.runtime.wait('output');
+  const emit = first.events.emit.bind(first.events);
+  first.events.emit = event => event.eventTypeId === 'envelope-completed'
+    ? Promise.reject(new Error('crash after output commit')) : emit(event);
+  await assert.rejects(first.runtime.finishOutput('output', envelope), /after output commit/);
+  first.controller.abort();
+  const checkpoint = (await fixture.read())?.checkpoint;
+  assert.equal(checkpoint?.phase, 'completed');
+  if (!checkpoint || checkpoint.phase !== 'completed') assert.fail('completed checkpoint missing');
+  const outputFile = path.join(runDir, 'output.json');
+  assert.deepEqual(JSON.parse(await fs.readFile(outputFile, 'utf8')), [checkpoint.output]);
+  // A completed checkpoint can have landed before the output projection was materialized.
+  await fs.unlink(outputFile);
+  assert.equal(await ArchiveManager.healCrashed(runsRoot), 0);
+  assert.equal((await ArchiveManager.readMeta(runDir, recoveryIdentity)).status, 'done');
+  assert.equal(await ArchiveManager.healCrashed(runsRoot), 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(outputFile, 'utf8')), [checkpoint.output]);
+}));
+
+test('checkpoint recovery rejects a different graph and leaves multi-root graphs unchanged', async () => temporary(async root => {
+  assert.equal(handoffRecoveryPath(graph()), undefined);
+  const fixture = await recoveryFixture(root);
+  assert.equal(await fixture.read(), undefined);
+  const run = fixture.open();
+  await startA(run.runtime);
+  fixture.definition.nodes[0].label = 'different pinned graph';
+  await fs.writeFile(path.join(root, 'graph-snapshot.json'), JSON.stringify(fixture.definition));
+  await assert.rejects(fixture.read(), /与运行图无法核对/);
+}));
 async function temporary(action: (root: string) => Promise<void>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-handoff-'));
   try { await action(root); } finally { await fs.rm(root, { recursive: true, force: true }); }
 }
+
+test('live and archived transfer previews use the sealed envelope without truncating delivery', async () => temporary(async root => {
+  const controller = new AbortController();
+  const eventsFile = path.join(root, 'events.jsonl');
+  const runtime = new HandoffRuntime({ graph: graph(), executionId: 'exec', runDir: root,
+    eventBus: new EventBus(eventsFile, true), signal: controller.signal });
+  const prefix = '甲'.repeat(3_999);
+  const content = `${prefix}📨尾`;
+  await runtime.wait('first');
+  await runtime.send('first', content, 'handoff');
+  const [envelope] = await runtime.wait('worker');
+  assert.equal(envelope.content, content);
+  const active = runtime.snapshot().nodes.find(item => item.nodeId === 'worker');
+  assert.deepEqual(active?.currentEnvelope, { source: 'first', content: prefix, truncated: true });
+
+  await runtime.send('worker', 'sealed reply', 'handoff', undefined, { targetNodeId: 'reviewer' });
+  const after = runtime.snapshot();
+  assert.equal(after.nodes.find(item => item.nodeId === 'worker')?.currentEnvelope, undefined);
+  const incoming = after.lastHandoffs.find(item => item.handoffId === envelope.handoffId);
+  assert.equal(incoming?.target, 'worker');
+  assert.equal(incoming?.activationId, envelope.activationId);
+  assert.equal(incoming?.content, prefix);
+  assert.equal(incoming?.truncated, true);
+  assert.equal(after.lastHandoffs.at(-1)?.content, 'sealed reply');
+  const facts = (await fs.readFile(eventsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const received = facts.find(item => item.eventTypeId === 'handoff-received' && item.payload.handoffId === envelope.handoffId);
+  const sent = facts.find(item => item.eventTypeId === 'handoff-sent' && item.payload.handoffId === envelope.handoffId);
+  assert.equal(received.payload.content, prefix);
+  assert.equal(received.payload.truncated, true);
+  assert.equal(sent.payload.content, undefined);
+  controller.abort();
+}));
 
 test('双入口 FIFO、返工保持 root、不分裂，全部逐封输出后才完成', async () => temporary(async root => {
   const abort = new AbortController();

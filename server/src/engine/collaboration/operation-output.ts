@@ -1,5 +1,6 @@
 import { FrameworkError, frameworkError } from '../shared/framework-error.js';
 import type {
+  CollaborationContext,
   CollaborationFeature,
   FeatureOperationHandler,
   OperationIdentity,
@@ -31,10 +32,13 @@ export async function inspectOperationFact(
   feature: CollaborationFeature,
   method: string,
   identity: OperationIdentity,
+  signal?: AbortSignal,
+  context?: Pick<CollaborationContext, 'actor' | 'audience'>,
 ): Promise<ProbeItem | null> {
+  signal?.throwIfAborted();
   let fact: ProbeItem | null;
   try {
-    fact = await operations.inspect(identity);
+    fact = await operations.inspect(identity, signal, context);
   } catch (error) {
     if (error instanceof FrameworkError) throw error;
     throw operationError(
@@ -46,6 +50,7 @@ export async function inspectOperationFact(
       error,
     );
   }
+  signal?.throwIfAborted();
   if (!fact) return null;
   try {
     validateProbe(fact);

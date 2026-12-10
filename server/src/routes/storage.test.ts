@@ -157,3 +157,38 @@ test('canonical aliases, junctions and recursive parent deletion retain feature 
   assert.equal((await app.inject({ method: 'PUT', url: `/api/storage/write?path=${encodeURIComponent(ordinary)}`, payload: {} })).statusCode, 200);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/storage/delete?path=${encodeURIComponent(path.posix.dirname(ordinary))}` })).statusCode, 200);
 });
+
+test('raw storage keeps delegation state, settings and receipts behind their owned APIs', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-delegation-storage-'));
+  const app = Fastify();
+  app.decorate('dataDir', dataDir);
+  app.decorate('projectRoot', path.dirname(dataDir));
+  await app.register(storageRoutes, { prefix: '/api/storage' });
+  t.after(async () => { await app.close(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const names = ['delegation/coordinators.json', 'runtime/delegations/state.json', 'receipt-files/item.json'];
+  for (const name of names) {
+    const file = path.join(dataDir, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'private');
+  }
+  await fs.mkdir(path.join(dataDir, 'collaboration'));
+  await fs.symlink(path.join(dataDir, 'receipt-files'), path.join(dataDir, 'collaboration', 'receipts'), 'junction');
+  await fs.symlink(path.join(dataDir, 'runtime'), path.join(dataDir, 'runtime-link'), 'junction');
+  const request = (method: 'GET' | 'PUT' | 'POST' | 'DELETE', route: string, target: string) =>
+    app.inject({ method, url: `/api/storage/${route}?path=${encodeURIComponent(target)}`,
+      ...(method === 'PUT' ? { payload: {} } : {}) });
+  for (const target of [...names, 'collaboration/receipts/item.json', 'runtime-link/delegations/state.json',
+    'delegation./new.json', 'runtime/delegations/new.json'].filter(name =>
+    process.platform === 'win32' || !name.includes('delegation./'))) {
+    for (const [method, route] of [
+      ['GET', 'read'], ['GET', 'file'], ['PUT', 'write'], ['PUT', 'upload'], ['POST', 'mkdir'], ['DELETE', 'delete'],
+    ] as const) assert.equal((await request(method, route, target)).statusCode, 403, `${method} ${route} ${target}`);
+  }
+  for (const parent of ['runtime', 'runtime-link', 'collaboration']) {
+    assert.equal((await request('DELETE', 'delete', parent)).statusCode, 403);
+    assert.equal((await request('PUT', 'write', parent)).statusCode, 403);
+    assert.equal((await request('POST', 'mkdir', parent)).statusCode, 200);
+  }
+  assert.equal((await request('PUT', 'write', 'runtime/delegations-archive/example.txt')).statusCode, 200);
+  for (const name of names) assert.equal(await fs.readFile(path.join(dataDir, name), 'utf8'), 'private');
+});

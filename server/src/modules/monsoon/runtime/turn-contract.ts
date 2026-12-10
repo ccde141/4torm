@@ -6,8 +6,12 @@ import type { FrameworkErrorKind } from '../../../engine/shared/framework-error.
 import type { CompactionProgress } from '../../../engine/shared/compaction/index.js';
 import type { MonsoonContextMarker } from '../application/context-port.js';
 import type { ModelRequestUsageEvent } from '../../../engine/shared/model-request-usage.js';
+import type { ModelImageInput } from '../../../engine/shared/model-request/image-input.js';
+import type { MonsoonImageOmission } from '../../../shared/monsoon-attachments.js';
+import type { AgentPromptProfile } from '../../../shared/agent-prompt-profile.js';
 
 export interface MonsoonTurnSpec {
+  imageInput?: Omit<ModelImageInput, 'onOmission'> & { sourceMessageId?: string };
   dataDir: string;
   agentId: string;
   sessionId: string;
@@ -19,6 +23,7 @@ export interface MonsoonTurnSpec {
   workspace: string;
   sandboxLevel: SandboxLevel;
   native: boolean;
+  promptProfile?: AgentPromptProfile;
 }
 
 export interface MonsoonInputReceipt {
@@ -41,7 +46,7 @@ export type MonsoonInputEvent =
     context: ContextMessage[]; includedIds: string[]; closed: boolean;
   } }
   | { type: 'input-closed'; runId: string; retained: MonsoonInputReceipt[] }
-  | { type: 'input-skipped'; tool: string; reason: string };
+  | { type: 'input-skipped'; tool: string; reason: string; inputId?: string };
 
 export interface MonsoonTeamActivityEvent {
   type: 'team-activity';
@@ -62,9 +67,10 @@ export type MonsoonEvent = MonsoonInputEvent | CompactionProgress | MonsoonTeamA
   | { type: 'token'; content: string }
   | { type: 'reasoning'; content: string }
   | { type: 'notice'; message: string }
+  | ({ type: 'image-omission' } & MonsoonImageOmission)
   | { type: 'compaction-notice'; message: string }
   | { type: 'context-compacted'; revision: number; marker: MonsoonContextMarker }
-  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec' | 'team-waiting' | 'memory-recalling'; elapsed: number; members?: string[] }
+  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec' | 'team-waiting' | 'delegation-waiting' | 'memory-recalling'; elapsed: number; members?: string[] }
   | ({ type: 'tool-progress' } & ToolPreparationProgress)
   | { type: 'tool-call'; tool: string; args: Record<string, unknown> }
   | { type: 'tool-result'; tool: string; result: string; ok: boolean; meta?: unknown;
@@ -79,7 +85,7 @@ export type MonsoonEvent = MonsoonInputEvent | CompactionProgress | MonsoonTeamA
   | { type: 'answer'; content: string; rawContent: string; native?: boolean; nativeContext?: ContextMessage[] }
   | { type: 'usage'; usage: TokenUsage | null }
   | { type: 'error'; message: string; code?: string; kind?: FrameworkErrorKind }
-  | { type: 'done' };
+  | { type: 'done'; status?: 'completed' | 'aborted' | 'waiting' };
 
 export interface MonsoonTurn {
   getCurrentInput?(): Promise<import('../../../engine/shared/model-request-usage.js').CurrentInputEstimate> | undefined;
@@ -88,8 +94,13 @@ export interface MonsoonTurn {
   getAgentId(): string;
   getInputRuntime(): MonsoonInputRuntime | null;
   abort(): void;
-  chat(prompt: string, messages: ContextMessage[], emit: (event: MonsoonEvent) => void,
+  chat(prompt: string, messages: ContextMessage[], emit: MonsoonEventSink,
     runId?: string): Promise<{ content: string; rawContent: string }>;
-  resume(answer: string, emit: (event: MonsoonEvent) => void,
+  resume(answer: string, emit: MonsoonEventSink,
     runId?: string): Promise<{ content: string; rawContent: string }>;
 }
+
+/** For input checkpoints the runner awaits a journaled sink's append. */
+export type MonsoonEventSink = (event: MonsoonEvent) => unknown;
+
+export type MonsoonTurnOutcome = NonNullable<Extract<MonsoonEvent, { type: 'done' }>['status']>;

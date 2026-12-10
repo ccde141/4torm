@@ -7,7 +7,7 @@ import type {
 
 export function tradewindMeetingManifests(): ModuleMethodManifest[] {
   return [
-    command('endMeeting', 'end_workflow_meeting', '结束当前信风会议并生成纪要，随后继续下游节点。', identitySchema()),
+    command('endMeeting', 'end_workflow_meeting', '结束当前信风会议并生成纪要；回执 waiting 表示会议已结束，仍需跟踪下游。', identitySchema()),
     command('joinMeeting', 'join_workflow_meeting', '将已配置的节点加入当前信风会议。', participantSchema()),
     command('leaveMeeting', 'leave_workflow_meeting', '将节点请离当前信风会议。', participantSchema()),
     command('reorderMeeting', 'reorder_workflow_meeting', '调整当前信风会议参与节点的完整发言顺序。', orderSchema()),
@@ -20,18 +20,35 @@ export function tradewindMeetingHandlers(
   commands: TradewindMeetingCommands,
 ): Record<string, ModuleMethodHandler> {
   return {
-    endMeeting: handler(parseIdentity, commands.end),
-    joinMeeting: handler(parseParticipant, commands.join),
-    leaveMeeting: handler(parseParticipant, commands.leave),
-    reorderMeeting: handler(parseOrder, commands.reorder),
-    speakMeeting: handler(parseMessage, commands.speak),
-    messageMeetingChair: handler(parseMessage, commands.messageChair),
+    endMeeting: handler(parseIdentity, commands.end, 'waiting'),
+    joinMeeting: handler(parseParticipant, commands.join, 'completed'),
+    leaveMeeting: handler(parseParticipant, commands.leave, 'completed'),
+    reorderMeeting: handler(parseOrder, commands.reorder, 'completed'),
+    speakMeeting: messageHandler(commands.speak),
+    messageMeetingChair: messageHandler(commands.messageChair),
   };
 }
 
-function handler<T>(parse: (value: unknown) => T,
-  invoke: (input: T, options?: { signal?: AbortSignal }) => Promise<unknown>): ModuleMethodHandler {
-  return { parse, invoke: (context, input) => invoke(input as T, { signal: context.signal }) };
+function handler<T>(parse: (value: unknown) => T, invoke: (input: T) => Promise<object>,
+  status: 'completed' | 'waiting'): ModuleMethodHandler {
+  return { parse, async invoke(context, input) {
+    const result = await invoke(input as T);
+    if (context.actor.type !== 'agent') return result;
+    return status === 'waiting' ? { ...result, status, meetingCompleted: true, waitingFor: 'workflow' }
+      : { ...result, status };
+  } };
+}
+
+function messageHandler(invoke: TradewindMeetingCommands['speak'] | TradewindMeetingCommands['messageChair']): ModuleMethodHandler {
+  return { parse: parseMessage, async invoke(context, input) {
+    const command = input as MeetingMessageCommand;
+    if (context.actor.type !== 'human' && /^\/(compact|reset)$/.test(command.message)) {
+      throw frameworkError({ code: 'TRADEWIND_MEETING_CONTEXT_COMMAND_REQUIRED', kind: 'permission',
+        message: '请使用具有相应授权的专用会议压缩或清理工具', source: 'tradewind.meeting', retryable: false });
+    }
+    const result = await invoke(command, { signal: context.signal, actor: context.actor });
+    return context.actor.type === 'agent' ? { ...result, status: 'completed' } : result;
+  } };
 }
 
 function parseIdentity(value: unknown): MeetingIdentity {

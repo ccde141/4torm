@@ -1,6 +1,8 @@
 import type { ProviderType } from './provider-config.js';
 
 export interface ProviderModelIdentity {
+  modelHistoryState?: import('./reasoning-state.js').ModelHistoryState;
+  reasoningHistory?: import('./reasoning-state.js').HistoryPolicy;
   baseUrl: string;
   model: string;
   profile?: string;
@@ -14,7 +16,7 @@ export interface ProviderModelCapabilities {
   temperature: 'passthrough' | 'omit';
   maxTokensField: 'max_tokens' | 'max_completion_tokens' | 'omit';
   defaultMaxOutputTokens?: number;
-  reasoningHistory: 'omit' | 'reasoning' | 'reasoning_content' | 'reasoning_details';
+  reasoningHistory: 'observed' | 'omit' | 'reasoning' | 'reasoning_content' | 'reasoning_details';
 }
 
 export interface ProviderRuntimeCapabilities {

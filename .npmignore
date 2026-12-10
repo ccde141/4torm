@@ -19,9 +19,6 @@
 !/README.zh-CN.md
 !/LINUX.md
 !/REMOTE.md
-!/.dockerignore
-!/Dockerfile
-!/compose.yaml
 !/build/
 !/data/
 !/docs/
@@ -49,7 +46,6 @@
 !/scripts/linux/start.sh
 !/scripts/linux/runtime.sh
 !/scripts/linux/backend.sh
-!/scripts/linux/container-entrypoint.mjs
 /design/
 /prototypes/
 /_release/
@@ -109,6 +105,7 @@
 !/docs/en/guide/concepts.md
 !/docs/en/guide/getting-started.md
 !/docs/en/guide/introduction.md
+!/docs/en/guide/memory.md
 !/docs/en/guide/providers.md
 !/docs/en/guide/troubleshooting.md
 !/docs/en/modes/
@@ -129,6 +126,7 @@
 !/docs/guide/concepts.md
 !/docs/guide/getting-started.md
 !/docs/guide/introduction.md
+!/docs/guide/memory.md
 !/docs/guide/providers.md
 !/docs/guide/troubleshooting.md
 !/docs/index.md
@@ -207,6 +205,7 @@
 !/data/tools/executors/edit_file.js
 !/data/tools/executors/list_directory.js
 !/data/tools/executors/read_file.js
+!/data/tools/executors/read_image.js
 !/data/tools/executors/run_command.js
 !/data/tools/executors/run_command.test.mjs
 !/data/tools/executors/search_content.js
@@ -221,11 +220,3 @@
 !/data/skills/browser/SKILL.md
 !/data/skills/browser/config.json
 !/data/skills/browser/tools.json
-!/data/skills/code-review/
-/data/skills/code-review/*
-!/data/skills/code-review/SKILL.md
-!/data/skills/code-review/config.json
-!/data/skills/web-search/
-/data/skills/web-search/*
-!/data/skills/web-search/SKILL.md
-!/data/skills/web-search/config.json

@@ -1,0 +1,40 @@
+.cyclone-transcript {
+  --cyclone-code-surface: rgb(16 23 30 / 78%);
+  --cyclone-code-border: rgb(198 215 229 / 18%);
+  --cyclone-code-ink: #f3f6fa;
+}
+
+/* Only the formatted panel paints a surface; the outer Markdown pre is structural. */
+.cyclone-transcript .md-rendered pre:has(> .md-code-block) { display: contents; }
+.cyclone-transcript .md-code-block {
+  background: var(--cyclone-code-surface); border-color: var(--cyclone-code-border);
+  border-radius: 8px; text-shadow: none;
+}
+.cyclone-transcript .md-code-block__header { background: transparent; border-bottom-color: var(--cyclone-code-border); }
+.cyclone-transcript :is(.md-code-block__lang, .md-code-block__copy) { color: #c2ced8; }
+.cyclone-transcript .md-code-block__copy:is(:hover, :focus-visible) { background: rgb(235 245 255 / 9%); color: var(--cyclone-code-ink); }
+.cyclone-transcript .md-code-block > .md-code-block__body {
+  margin: 0; padding: 10px 12px; background: transparent; color: var(--cyclone-code-ink);
+  white-space: pre; overflow-wrap: normal; word-break: normal; overflow-x: auto;
+}
+.cyclone-transcript :is(pre.tool-record-code, .tool-record-details pre:where(:not(.process-scroll-text)), .tool-file-diff:where(:not(.process-scroll-edges)), .process-scroll-text-surface) {
+  border: 1px solid var(--cyclone-code-border); background: var(--cyclone-code-surface);
+  color: var(--cyclone-code-ink); text-shadow: none; -webkit-text-stroke: 0;
+}
+.cyclone-transcript .tool-file-diff.process-scroll-edges { border: 0; background: transparent; }
+.cyclone-transcript .chat__message--tool > .chat__bubble {
+  --glass-reading-text-stroke: .68px rgb(8 11 16 / .92);
+  --glass-panel-text-shadow: 0 0 1px rgb(6 9 14 / .88), 0 1px 1.5px rgb(6 9 14 / .82);
+  --color-text-secondary: var(--cyclone-code-ink);
+}
+.cyclone-transcript .chat__message--tool > .chat__bubble > button[aria-expanded] {
+  --color-accent: color-mix(in srgb, white 84%, var(--glass-reading-accent));
+  --color-text-tertiary: var(--glass-text-secondary);
+  color: var(--cyclone-code-ink);
+  text-shadow: var(--glass-panel-text-shadow);
+}
+.cyclone-transcript .tool-file-edit [data-tool-result] {
+  --color-text-tertiary: var(--cyclone-code-ink);
+}
+.cyclone-transcript .tool-file-edit { --tool-diff-add: #8cd9ad; --tool-diff-del: #f3a4a5; --tool-diff-tint: 7%; }
+.cyclone-transcript .tool-file-diff__sign { color: var(--diff-mark); }

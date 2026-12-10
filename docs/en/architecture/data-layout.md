@@ -32,6 +32,7 @@ data/
 │       │   └── {memorySlug}.md
 │       ├── profile/
 │       │   └── avatar.webp       # agent avatar
+│       ├── recall/              # memory and work-record recall index and cache
 │       ├── sessions/
 │       │   ├── _index.json
 │       │   ├── {sessionId}.json
@@ -96,14 +97,19 @@ data/
 │   ├── servers.json
 │   └── media/                   # tool images; conversations store references
 ├── runtime/
-│   └── execution-observations.json
+│   ├── execution-observations.json
+│   ├── delegations/
+│   └── delegation-participants/ # cross-workspace delegation state and coordinator records
 ├── providers.json
 ├── providers.template.json
 ├── transport/                   # local backend HTTPS certificate and key
 ├── labels.json
 │   Legacy Agent category labels; not read or written by this version
+├── compaction-policy.json
+├── memory-recall-settings.json
 ├── skin-config.json
-└── skin-textures/
+├── skin-textures/
+└── skin-videos/                 # user-imported background videos
 ```
 
 ## Current Input Preview

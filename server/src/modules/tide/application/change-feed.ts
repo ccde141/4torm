@@ -2,6 +2,7 @@
 export type TideChangeTarget =
   | { scope: 'task'; agentId: string; taskId: string }
   | { scope: 'run'; agentId?: string; taskId: string; runId: string }
+  | { scope: 'stream'; agentId: string; taskId: string; runId: string; sessionId?: string }
   | { scope: 'record'; taskId: string; runId?: string }
   | { scope: 'session'; agentId: string; sessionId: string; taskId?: string };
 

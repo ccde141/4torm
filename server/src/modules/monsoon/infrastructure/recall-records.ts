@@ -20,7 +20,7 @@ export async function syncMonsoonRecallRecords(dataDir: string, agentId: string,
     for (const item of changed) {
       signal?.throwIfAborted();
       const session = await sessions.get(agentId, item.id);
-      for (const marker of session?.messages ?? []) if (marker.type === 'compact-marker' && marker.content.trim()) {
+      for (const marker of session?.messages ?? []) if (marker.type === 'compact-marker' && !marker.branchHistory && marker.content.trim()) {
         pending.push({ sessionId: item.id, id: marker.id, timestamp: marker.timestamp });
       }
     }

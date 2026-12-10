@@ -1,10 +1,12 @@
 import type { CycloneExecutionSnapshot } from '../domain/operation-snapshot.js';
+import type { CycloneDelegatedAskAnswer } from '../../../engine/cyclone/types.js';
 
 export interface StartCycloneSeatChatInput {
   workshopId: string;
   seatId: string;
   mode: 'chat' | 'resume';
   text: string;
+  delegatedAnswer?: CycloneDelegatedAskAnswer;
 }
 
 export interface PreparedCycloneSeatChat {

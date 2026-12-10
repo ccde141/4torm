@@ -16,7 +16,8 @@ export function useCycloneContextOperation(identity: string, reload: (notify?: b
     request.current?.abort();
     setActivity(value => value ? { ...value, message: t('compaction.status.checkingStop') } : value);
   };
-  async function run(operation: 'compact' | 'reset', invoke: (signal: AbortSignal) => Promise<unknown>): Promise<'completed' | 'stopped' | 'failed'> {
+  async function run(operation: 'compact' | 'reset', invoke: (signal: AbortSignal) => Promise<unknown>,
+    onCommitted?: () => void): Promise<'completed' | 'stopped' | 'failed'> {
     if (request.current) return 'failed';
     const controller = new AbortController(); request.current = controller;
     const valid = () => mounted.current && current.current === identity && request.current === controller;
@@ -25,6 +26,7 @@ export function useCycloneContextOperation(identity: string, reload: (notify?: b
     setBusy(true); setActivity(started);
     try {
       await invoke(controller.signal);
+      onCommitted?.();
       if (!valid()) return 'failed';
       await reload(true);
       if (valid()) setActivity({ ...started, phase: 'completed', updatedAt: Date.now() });

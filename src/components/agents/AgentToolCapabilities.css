@@ -31,11 +31,13 @@
 }
 
 .agent-capability-card {
+  position: relative;
+  --panel-backing-filter: var(--glass-inset-filter);
   min-width: 0;
   padding: var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-bg-primary);
+  --panel-backing-surface: var(--surface-well);
   transition: border-color var(--duration-fast) var(--ease-out-expo),
     background var(--duration-fast) var(--ease-out-expo);
 }
@@ -43,7 +45,7 @@
 .agent-capability-card--on,
 .agent-capability-card--partial {
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
-  background: color-mix(in srgb, var(--color-accent) 5%, var(--color-bg-primary));
+  --panel-backing-surface: color-mix(in srgb, var(--color-accent) 5%, var(--surface-well));
 }
 
 .agent-capability-card__head {
@@ -76,7 +78,8 @@
 .agent-tool-chip {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: var(--color-bg-secondary);
+  background: var(--glass-bg-soft);
+  backdrop-filter: var(--glass-control-filter);
   color: var(--color-text-secondary);
   cursor: pointer;
 }
@@ -97,6 +100,20 @@
 }
 
 .agent-capability-card__toggle[data-state='partial'] { opacity: 0.78; }
+
+.agent-tool-grants__hint {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-xs);
+  line-height: 1.45;
+}
+
+.agent-tool-grants__load {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 
 .agent-capability-card__details { margin-top: var(--space-2); }
 .agent-capability-card__details summary {
@@ -122,7 +139,11 @@
 }
 
 .agent-tool-row input { margin-top: 2px; accent-color: var(--color-accent); }
-.agent-tool-row__name { color: var(--color-text-primary); font-family: var(--font-mono); }
+.agent-tool-row--readonly {
+  grid-template-columns: minmax(110px, auto) minmax(0, 1fr);
+  cursor: inherit;
+}
+.agent-tool-row__name { color: var(--color-text-primary); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .agent-tool-row__description { color: var(--color-text-tertiary); line-height: 1.4; }
 
 .agent-tool-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -167,4 +188,6 @@
   .agent-capability-list { grid-template-columns: 1fr; }
   .agent-tool-row { grid-template-columns: auto 1fr; }
   .agent-tool-row__description { grid-column: 2; }
+  .agent-tool-row--readonly { grid-template-columns: minmax(0, 1fr); }
+  .agent-tool-row--readonly .agent-tool-row__description { grid-column: 1; }
 }

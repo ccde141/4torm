@@ -17,7 +17,9 @@ export async function loadDashboardSnapshot(
 ): Promise<DashboardSnapshot> {
   const agentsPromise = deps.getAgentsWithActivity();
   const sessionsPromise = deps.getAllSessions();
-  const { agents, activityAvailable } = await agentsPromise;
+  const { agents: fetchedAgents, activityAvailable } = await agentsPromise;
+  const agents = [...fetchedAgents].sort((left, right) =>
+    (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id));
   onAgentsReady(agents, activityAvailable);
   const sessions = await sessionsPromise;
   const onlineAgents = agents.filter(agent => (

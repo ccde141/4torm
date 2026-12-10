@@ -1,4 +1,6 @@
 import BoundedText from '../../../engine/text-display/BoundedText';
+import { LiveTextInk } from '../../../components/common/StreamInkText';
+import { StreamCaret, StreamGlyph } from '../../../components/common/StreamGlyph';
 import { memo, useMemo, useState } from 'react';
 import { renderTextWithCode } from '../../../engine/markdown';
 import { computeDiffView, type DiffLine } from '../../../utils/diff';
@@ -9,11 +11,14 @@ import { isCompactedHistory } from '../compaction-events';
 import type { ToolMediaScope } from '../../../engine/tool-media';
 import ToolResultImages from '../../../components/common/ToolResultImages';
 import { splitMeetingCompactions } from './meeting-compaction';
+import type { ReplyPhase } from '../chat/reply-feedback';
 
 interface Props {
   msg: MeetingMessage;
   mediaScope?: ToolMediaScope;
   continued?: boolean;
+  motionId?: string;
+  phase?: ReplyPhase;
 }
 
 function getFileEdit(step: ToolStep): { path: string; before: string; after: string } | null {
@@ -36,7 +41,7 @@ function getFileEdit(step: ToolStep): { path: string; before: string; after: str
 function DiffRows({ lines }: { lines: DiffLine[] }) {
   const { t } = useLocale();
   return (
-    <div style={{ overflow: 'auto', maxHeight: 320, border: '1px solid var(--border-color)', borderRadius: 6, background: 'var(--color-bg)' }}>
+    <div className="tw-meeting-tool__diff">
       {lines.slice(0, 400).map((line, index) => {
         const background = line.type === 'add' ? 'rgba(46,160,67,0.14)'
           : line.type === 'del' ? 'rgba(248,81,73,0.14)' : 'transparent';
@@ -58,11 +63,11 @@ function DiffRows({ lines }: { lines: DiffLine[] }) {
   );
 }
 
-const ToolBubble = memo(function ToolBubble({ step, mediaScope }: { step: ToolStep; mediaScope?: ToolMediaScope }) {
+const ToolBubble = memo(function ToolBubble({ step, mediaScope, part }: { step: ToolStep; mediaScope?: ToolMediaScope; part: string }) {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
-  const status = step.status || 'done';
-  const icon = status === 'running' ? '...' : status === 'error' ? 'X' : 'OK';
+  const status = step.status ?? (step.result !== undefined ? 'done' : 'unconfirmed');
+  const icon = status === 'error' ? '✗' : status === 'unconfirmed' ? '?' : '✓';
   const edit = getFileEdit(step);
   // Headers also render while collapsed: bound the LCS before allocating it.
   const view = useMemo(() => edit ? computeDiffView(edit.before, edit.after) : null,
@@ -70,15 +75,18 @@ const ToolBubble = memo(function ToolBubble({ step, mediaScope }: { step: ToolSt
   const stat = view ?? { add: 0, del: 0 };
 
   return (
-    <div className={`tw-meeting-tool tw-meeting-tool--${status}`}>
+    <div className={`tw-meeting-tool tw-meeting-tool--${status}`} data-tw-stream-part={part}>
       <button className="tw-meeting-tool__header" onClick={() => setOpen(value => !value)} aria-expanded={open}>
         <span className="tw-meeting-tool__arrow">{open ? '▼' : '▶'}</span>
-        <span className={`tw-meeting-tool__icon tw-meeting-tool__icon--${status}`}>{icon}</span>
+        <span className={`tw-meeting-tool__icon tw-meeting-tool__icon--${status}`}
+          title={status === 'unconfirmed' ? t('tradewind.chat.feedback.unconfirmedTool') : undefined}
+          data-tw-stream-part={step.result !== undefined ? `${part}/status` : undefined}>
+          {status === 'running' ? <StreamGlyph kind="tool" tool={step.tool} /> : icon}
+        </span>
         <span className="tw-meeting-tool__name">{step.tool}</span>
         {edit?.path && <span className="tw-meeting-tool__path">{edit.path}</span>}
         {stat.add > 0 && <span style={{ color: '#2ea043', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>+{stat.add}</span>}
         {stat.del > 0 && <span style={{ color: '#f85149', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>-{stat.del}</span>}
-        {status === 'running' && <span className="tw-meeting-tool__spinner" />}
       </button>
       {mediaScope && !!step.toolImages?.length && <ToolResultImages images={step.toolImages} scope={mediaScope} />}
       {open && (
@@ -90,7 +98,7 @@ const ToolBubble = memo(function ToolBubble({ step, mediaScope }: { step: ToolSt
               : <DiffRows lines={view.lines} />) : <pre><BoundedText text={(JSON.stringify(step.args, null, 2)) ?? ''} /></pre>}
           </div>
           {step.result !== undefined && (
-            <div className="tw-meeting-tool__section">
+            <div className="tw-meeting-tool__section" data-tw-stream-part={`${part}/result`}>
               <span className="tw-meeting-tool__label">{t('tradewind.meeting.tools.result')}</span>
               <pre><BoundedText text={(step.result || t('tradewind.meeting.tools.noOutput')) ?? ''} /></pre>
             </div>
@@ -101,12 +109,13 @@ const ToolBubble = memo(function ToolBubble({ step, mediaScope }: { step: ToolSt
   );
 });
 
-export const MeetingMessageItem = memo(function MeetingMessageItem({ msg, mediaScope, continued }: Props) {
+export const MeetingMessageItem = memo(function MeetingMessageItem({ msg, mediaScope, continued, phase, motionId = `public/${msg.timestamp}` }: Props) {
   const { t, locale } = useLocale();
-  if (msg.speaker === '系统' && isCompactedHistory(msg.content)) return <CompactedHistory content={msg.content} handoff={!!msg.compactionId} />;
+  if (msg.speaker === '系统' && isCompactedHistory(msg.content)) return <CompactedHistory content={msg.content} handoff={!!msg.compactionId}
+    motion={{ 'data-tw-message': msg.compactionId ? `compact/${msg.compactionId}` : motionId }} />;
   if (msg.speaker === '人类') {
     return (
-      <div className="tw-meeting-msg tw-meeting-msg--user">
+      <div className="tw-meeting-msg tw-meeting-msg--user" data-tw-message={motionId} data-chat-arrival-origin="right">
         <span className="tw-meeting-msg__content">
           {renderTextWithCode(msg.content, `mtg-u-${msg.timestamp}`)}
         </span>
@@ -115,7 +124,7 @@ export const MeetingMessageItem = memo(function MeetingMessageItem({ msg, mediaS
   }
   if (msg.noReply) {
     return (
-      <div className="tw-meeting-msg tw-meeting-msg--no-reply">
+      <div className="tw-meeting-msg tw-meeting-msg--no-reply" data-tw-message={motionId}>
         <span className="tw-meeting-msg__speaker">{msg.speaker}</span>
         <span className="tw-meeting-msg__no-reply">{t('tradewind.meeting.noReply')}</span>
       </div>
@@ -123,39 +132,48 @@ export const MeetingMessageItem = memo(function MeetingMessageItem({ msg, mediaS
   }
   const parts = splitMeetingCompactions(msg);
   if (parts.length > 1) return <>{parts.map((part, index) => <div key={part.boundary?.id ?? index} style={{ display: 'contents' }}>
-    {part.boundary && <CompactedHistory content={part.boundary.summary} handoff />}
+    {part.boundary && <CompactedHistory content={part.boundary.summary} handoff
+      motion={{ 'data-tw-message': `compact/${part.boundary.id}` }} />}
     {(part.message.content || part.message.reasoning || part.message.toolCalls?.length || part.message.streaming)
-      ? <MeetingMessageItem msg={part.message} mediaScope={mediaScope} continued={part.continued} /> : null}
+      ? <MeetingMessageItem msg={part.message} mediaScope={mediaScope} continued={part.continued}
+        phase={part.continued ? undefined : phase} motionId={part.boundary ? `${motionId}/${part.boundary.id}` : motionId} /> : null}
   </div>)}</>;
 
   const content = msg.content.trim();
   const tools = msg.toolCalls || [];
   return (
-    <div className="tw-meeting-msg">
+    <div className="tw-meeting-msg" data-tw-message={content || msg.reasoning || tools.length ? motionId : undefined}
+      data-tw-streaming={msg.streaming || undefined}>
       <span className="tw-meeting-msg__speaker">{msg.speaker}{continued && ` · ${locale === 'en-US' ? 'Continued' : '已接续'}`}</span>
-      {msg.reasoning && <ThinkBlock content={msg.reasoning} streaming={msg.streaming} />}
-      {tools.map((step, index) => <ToolBubble key={index} step={step} mediaScope={mediaScope} />)}
+      {msg.reasoning && <ThinkBlock content={msg.reasoning} streaming={msg.streaming} reasoning={phase === 'reasoning'} />}
+      {tools.map((step, index) => <ToolBubble key={index} step={step} mediaScope={mediaScope} part={`tool/${index}`} />)}
       {content && (
-        <span className="tw-meeting-msg__content">
-          {renderTextWithCode(content, `mtg-a-${msg.timestamp}`)}
-          {msg.streaming && <span className="tw-chat-cursor" />}
+        <span className="tw-meeting-msg__content" data-tw-stream-part="answer">
+          <LiveTextInk active={!!msg.streaming}>{renderTextWithCode(content, `mtg-a-${motionId}`,
+            <StreamCaret active={!!msg.streaming && phase === 'streaming'} />)}</LiveTextInk>
         </span>
       )}
-      {!content && msg.streaming && tools.length === 0 && <span className="tw-meeting-msg__content">...</span>}
+      {!content && !msg.reasoning && msg.streaming && tools.length === 0 && phase === 'waiting'
+        && <span className="tw-meeting-msg__content"><StreamGlyph kind="waiting" /></span>}
     </div>
   );
 });
 
-const ThinkBlock = memo(function ThinkBlock({ content, streaming = false }: { content: string; streaming?: boolean }) {
+const ThinkBlock = memo(function ThinkBlock({ content, streaming = false, reasoning }: {
+  content: string; streaming?: boolean; reasoning: boolean;
+}) {
   const { t } = useLocale();
   const [open, setOpen] = useState(streaming);
   return (
-    <div className="tw-meeting-think">
+    <div className="tw-meeting-think" data-tw-stream-part="reasoning">
       <button className="tw-meeting-think__trigger" onClick={() => setOpen(value => !value)} aria-expanded={open}>
         <span className="tw-meeting-think__arrow">{open ? '▼' : '▶'}</span>
-        <span className="tw-meeting-think__label">{t('tradewind.meeting.reasoning')}{streaming && '...'}</span>
+        <span className="tw-meeting-think__label">{t('tradewind.meeting.reasoning')}</span>
+        <StreamGlyph kind="reasoning" active={reasoning} />
       </button>
-      {open && <div className="tw-meeting-think__body"><BoundedText text={content} followTail={streaming} />{streaming && '...'}</div>}
+      {open && <div className="tw-meeting-think__body">
+        <LiveTextInk active={streaming}><BoundedText text={content} followTail={streaming} /></LiveTextInk>
+      </div>}
     </div>
   );
 });

@@ -1,0 +1,84 @@
+@import './node-shell.css';
+@import './node-feedback.css';
+
+:is(.tw-canvas, .tw-runtime-canvas) {
+  --tw-graph-edge: color-mix(in srgb, var(--color-text-primary) 64%, var(--color-text-secondary));
+  --tw-graph-selected: color-mix(in srgb, var(--color-info) 44%, var(--color-text-primary));
+  --tw-graph-note-edge: #bca879;
+}
+.tw-route--traced .react-flow__edge-path { stroke-width: 2.5; opacity: 1 !important; filter: drop-shadow(0 0 3px rgb(165 205 235 / .35)); }
+.tw-canvas .tw-node {
+  --tw-resize-hit-size: 20px;
+}
+.tw-canvas .tw-node .react-flow__resize-control.line {
+  z-index: 1;
+  border: 0;
+}
+.tw-canvas .tw-node .react-flow__resize-control.line:is(.left, .right) {
+  inline-size: calc(var(--tw-resize-hit-size) * var(--tw-resize-edge-scale, 1));
+}
+.tw-canvas .tw-node .react-flow__resize-control.line:is(.top, .bottom) {
+  block-size: calc(var(--tw-resize-hit-size) * var(--tw-resize-edge-scale, 1));
+}
+.tw-canvas .tw-node .react-flow__resize-control.handle {
+  z-index: 2;
+  inline-size: var(--tw-resize-hit-size);
+  block-size: var(--tw-resize-hit-size);
+  border: 0;
+  background: transparent;
+}
+.tw-canvas .tw-node .react-flow__resize-control::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+.tw-canvas .tw-node .react-flow__resize-control.handle::after {
+  box-sizing: border-box;
+  inline-size: 8px;
+  block-size: 8px;
+  border: 1px solid var(--color-bg-primary);
+  border-radius: 50%;
+  background: var(--tw-graph-selected);
+}
+.tw-canvas .tw-node .react-flow__resize-control.line:hover::after {
+  background: var(--tw-graph-selected);
+}
+.tw-canvas .tw-node .react-flow__resize-control.line:is(.left, .right)::after {
+  inline-size: 1px;
+}
+.tw-canvas .tw-node .react-flow__resize-control.line:is(.top, .bottom)::after {
+  block-size: 1px;
+}
+/* The connection dot and its existing hit area sit above the resize strip. */
+.tw-canvas .tw-node .tw-handle {
+  z-index: 3;
+}
+
+.tw-canvas .react-flow__node.draggable.dragging > .tw-node {
+  --tw-node-elevation: inset 0 1px 0 rgb(235 246 250 / .37), inset 1px 0 0 rgb(235 246 250 / .13),
+    inset 0 -1px 0 rgb(3 12 19 / .20), 0 6px 12px -3px rgb(3 12 19 / .28), 0 22px 32px -10px rgb(3 12 19 / .52);
+  cursor: grabbing;
+}
+.tw-canvas .react-flow__node.draggable.dragging > .tw-node > .tw-node__face::before { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .tw-canvas .react-flow__node.draggable > .tw-node { perspective: 640px; }
+  .tw-canvas .react-flow__node.draggable > .tw-node > .tw-node__face {
+    --tw-drag-motion: 390ms;
+    --tw-drag-ease: cubic-bezier(.22, .75, .26, 1.28);
+    transition: transform var(--tw-drag-motion) var(--tw-drag-ease),
+      rotate var(--tw-tilt-motion, var(--tw-drag-motion)) var(--tw-drag-ease),
+      box-shadow var(--tw-drag-motion) var(--ease-emphasized), border-color 160ms var(--work-ease);
+  }
+  .tw-canvas .react-flow__node.draggable.dragging > .tw-node > .tw-node__face {
+    --tw-drag-motion: 220ms;
+    --tw-drag-ease: cubic-bezier(.22, .72, .25, 1);
+    --tw-tilt-motion: 100ms;
+    transform: translateY(-6px) scale(1.032);
+    rotate: var(--tw-drag-tilt, none);
+  }
+  .tw-canvas .react-flow__node.draggable.dragging > .tw-node--selected::after {
+    opacity: .26;
+  }
+}

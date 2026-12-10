@@ -118,8 +118,8 @@ test('user-created tools and skills stay local while built-ins remain versioned'
   assert.match(gitignore, /^!data\/tools\/executors\/read_file\.js$/m);
   assert.match(gitignore, /^!data\/tools\/executors\/run_command\.js$/m);
   assert.match(gitignore, /^data\/skills\/\*$/m);
-  assert.match(gitignore, /^!data\/skills\/code-review\/$/m);
-  assert.match(gitignore, /^!data\/skills\/web-search\/$/m);
+  assert.match(gitignore, /^!data\/skills\/browser\/$/m);
+  assert.doesNotMatch(gitignore, /data\/skills\/web-search/);
 });
 
 test('browser is a versioned skill with one runtime-backed tool entry', async () => {
@@ -476,8 +476,8 @@ test('中英文模型提供商文档只说明用户可操作的配置与能力�
   assert.match(providers, /OpenAI Compatible.*MiniMax.*LM Studio.*vLLM/s);
   assert.match(providersEn, /provider type.*matches the model service/is);
   assert.match(providersEn, /presets include.*MiniMax.*LM Studio.*vLLM/is);
-  assert.match(providers, /图片理解.*检测/s);
-  assert.match(providersEn, /image understanding.*test/is);
+  assert.match(providers, /图片输入.*检测/s);
+  assert.match(providersEn, /image input.*test/is);
   assert.match(gettingStarted, /\[模型提供商\]\(\.\/providers\)/);
   assert.match(gettingStarted, /选择与实际服务一致的提供商类型/);
   assert.match(gettingStartedEn, /choose the provider type that matches the service/i);
@@ -512,7 +512,7 @@ test('Agent 管理区分控制台工具与功能区系统能力', async () => {
 
   assert.match(agents, /框架协作能力/);
   assert.match(agents, /可调用的操作由你的选择决定/);
-  assert.match(chat, /当前会话创建工作队/);
+  assert.match(chat, /当前会话创建 Agent 团队/);
   assert.doesNotMatch(agents, /SubAgent|`delegate`/);
   assert.match(agentsEn, /framework collaboration/i);
 });
@@ -525,14 +525,14 @@ test('季风文档以工作队描述协作且不再暴露 delegate', async () =>
     fs.readFile(new URL('../docs/en/index.md', import.meta.url), 'utf8'),
   ]);
 
-  assert.match(chat, /工作队/);
+  assert.match(chat, /Agent 团队/);
   assert.match(chat, /主 Agent 负责协调/);
   assert.doesNotMatch(chat, /`delegate`|SubAgent/);
-  assert.match(chatEn, /team in the current conversation/i);
+  assert.match(chatEn, /agent team in the current conversation/i);
   assert.match(chatEn, /main agent coordinates/i);
   assert.doesNotMatch(chatEn, /`delegate`|SubAgent/i);
-  assert.match(index, /工作队/);
-  assert.match(indexEn, /organize a team/i);
+  assert.match(index, /Agent 团队/);
+  assert.match(indexEn, /organize an agent team/i);
 });
 
 test('季风文档说明图片输入、保存方式与模型要求', async () => {
@@ -542,7 +542,7 @@ test('季风文档说明图片输入、保存方式与模型要求', async () =>
   );
 
   assert.match(chat, /附件按钮选择图片.*粘贴.*拖入/s);
-  assert.match(chat, /单条消息最多附带 4 张图片/);
+  assert.match(chat, /单条消息最多附带 16 张图片/);
   assert.match(chat, /每张不超过 8 MB/);
   assert.match(chat, /PNG、JPEG、WebP 和 GIF/);
   assert.match(chat, /图片保存在当前会话/);

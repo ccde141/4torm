@@ -34,7 +34,8 @@ test('overflow aborts the producer and closes the slow connection once', () => {
   let aborted = 0;
   const writer = new BoundedSseWriter(raw, 100, () => { aborted++; });
   writer.send({ type: 'token', content: 'first' });
-  writer.send({ type: 'token', content: 'x'.repeat(200) });
+  writer.send({ type: 'token', content: 'x'.repeat(40) });
+  writer.send({ type: 'token', content: 'x'.repeat(40) });
   writer.send({ type: 'done' });
   assert.equal(aborted, 1);
   assert.equal(raw.destroyed, true);
@@ -49,4 +50,31 @@ test('disconnect discards unsent frames and cannot resurrect the stream on drain
   raw.emit('close');
   raw.emit('drain');
   assert.equal(raw.frames.length, 1);
+});
+
+test('disconnect releases a blocked large event without writing a trailing fragment', async () => {
+  const raw = new FakeResponse();
+  const writer = new BoundedSseWriter(raw, 100, () => assert.fail('unexpected overflow'));
+  const sending = writer.send({ type: 'answer', content: '风'.repeat(100) });
+  assert.equal(raw.frames.length, 1);
+  assert.ok(Buffer.byteLength(raw.frames[0]!) <= 100);
+  raw.emit('close');
+  await sending;
+  writer.finish();
+  raw.emit('drain');
+  assert.equal(raw.frames.length, 1);
+  assert.equal(raw.listenerCount('drain'), 0);
+});
+
+test('a large event waiting for a stalled reader has a bounded wait', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const raw = new FakeResponse();
+  let aborted = 0;
+  const writer = new BoundedSseWriter(raw, 100, () => { aborted++; });
+  const sending = writer.send({ type: 'answer', content: '风'.repeat(100) });
+  t.mock.timers.tick(30_000);
+  await sending;
+  assert.equal(aborted, 1);
+  assert.equal(raw.destroyed, true);
+  assert.equal(raw.listenerCount('drain'), 0);
 });

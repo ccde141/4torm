@@ -12,6 +12,7 @@ import { createMonsoonExternalSessionPort } from '../../monsoon/public.js';
 import { FileMonsoonSessionRepository } from '../../monsoon/infrastructure/session-repository.js';
 import { createTideFeature, type TideFeature } from '../api/factory.js';
 import { FileTideTaskRepository } from '../infrastructure/task-repository.js';
+import { tideTasksFile } from '../../../services/data-paths.js';
 import { FileTideRunRepository } from '../infrastructure/run-repository.js';
 import { resolveTarget, saveTurn } from '../sessions/session-resolver.js';
 import { readTideSession } from '../sessions/session-store.js';
@@ -181,6 +182,59 @@ test('暂停后仍在执行的一轮不能被删除当前会话，结束后删�
 });
 
 const identity = { agentId: 'first', sessionId: 'human-conversation' };
+
+test('解除绑定落盘失败时保留原会话，修复后重复删除安全', async t => {
+  const { dataDir, feature } = await fixture(t);
+  const task = await feature.tasks.create({ ...input, windowN: 4 }, { enabled: false });
+  const saved = await saveTurn(dataDir, task, await resolveTarget(dataDir, task),
+    'First', 'test:model', '', '保留输入', '保留回复');
+  const repository = new FileTideTaskRepository(dataDir);
+  await repository.upsert({ ...task, ...saved });
+  const activeFile = path.join(tideTaskSessionDir(dataDir, task.agentId, task.id, task.name),
+    `${saved.targetSessionId}.json`);
+  const rename = fs.rename.bind(fs);
+  let fail = true;
+  t.mock.method(fs, 'rename', async (source, target) => {
+    if (target === tideTasksFile(dataDir) && fail) throw new Error('simulated unlink commit failure');
+    await rename(source, target);
+  });
+  await assert.rejects(feature.tasks.removeSession(task.id), /simulated unlink commit failure/);
+  assert.equal((await repository.get(task.id))?.targetSessionId, saved.targetSessionId);
+  assert.ok(await fs.stat(activeFile));
+  fail = false;
+  await feature.tasks.removeSession(task.id);
+  await feature.tasks.removeSession(task.id);
+  assert.equal((await repository.get(task.id))?.targetSessionId, undefined);
+  await assert.rejects(fs.stat(activeFile), { code: 'ENOENT' });
+});
+
+test('已解除绑定但索引删除失败时能在重启恢复', async t => {
+  const { dataDir, feature } = await fixture(t);
+  const task = await feature.tasks.create({ ...input, windowN: 4 }, { enabled: false });
+  const saved = await saveTurn(dataDir, task, await resolveTarget(dataDir, task),
+    'First', 'test:model', '', '保留输入', '保留回复');
+  const repository = new FileTideTaskRepository(dataDir);
+  await repository.upsert({ ...task, ...saved });
+  const index = path.join(tideTaskSessionDir(dataDir, task.agentId, task.id, task.name), '_index.json');
+  const rename = fs.rename.bind(fs);
+  let fail = true;
+  t.mock.method(fs, 'rename', async (source, target) => {
+    if (target === index && fail) throw new Error('simulated index commit failure');
+    await rename(source, target);
+  });
+  await assert.rejects(feature.tasks.removeSession(task.id), /simulated index commit failure/);
+  assert.equal((await repository.get(task.id))?.targetSessionId, undefined);
+  const pending = (await feature.tasks.detail(task.id)).task;
+  assert.equal(pending.sessionCleanupPending, true);
+  assert.equal(Object.hasOwn(pending, 'pendingSessionDeletion'), false);
+  assert.equal((await feature.tasks.list()).find(item => item.id === task.id)?.sessionCleanupPending, true);
+  fail = false;
+  const restarted = createTideFeature({ dataDir });
+  assert.deepEqual(await restarted.tasks.recoverDeletions(), []);
+  assert.deepEqual(JSON.parse(await fs.readFile(index, 'utf8')), []);
+  assert.equal((await restarted.tasks.detail(task.id)).task.sessionCleanupPending, undefined);
+  await restarted.tasks.removeSession(task.id);
+});
 const input = { name: '检查', agentId: 'first', schedule: 'daily 08:00', prompt: '检查资料' };
 
 async function fixture(t: test.TestContext,

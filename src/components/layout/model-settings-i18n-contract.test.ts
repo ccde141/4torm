@@ -7,7 +7,6 @@ test('model settings localizes UI without changing provider configuration values
     readFile(new URL('./SettingsPage.tsx', import.meta.url), 'utf8'),
     readFile(new URL('./ProviderCard.tsx', import.meta.url), 'utf8'),
     readFile(new URL('./ModelCapabilityPanel.tsx', import.meta.url), 'utf8'),
-    readFile(new URL('./ModelProfileSelect.tsx', import.meta.url), 'utf8'),
     readFile(new URL('./ProviderConfigurationForm.tsx', import.meta.url), 'utf8'),
     readFile(new URL('./ProviderCustomParametersForm.tsx', import.meta.url), 'utf8'),
     readFile(new URL('./ProviderNavigator.tsx', import.meta.url), 'utf8'),
@@ -40,7 +39,6 @@ test('model settings localizes UI without changing provider configuration values
   assert.doesNotMatch(source, /AdvancedFields/);
   assert.doesNotMatch(source, /showAdvanced/);
   assert.match(source, /model\.capability\.title/);
-  assert.match(source, /model\.profile\.label/);
   assert.match(source, /preset\.label/);
   assert.doesNotMatch(files[0]!, /addCustom/);
   assert.doesNotMatch(files[0]!, /onCustom/);

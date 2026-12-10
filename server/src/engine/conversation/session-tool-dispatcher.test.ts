@@ -49,3 +49,18 @@ test('session dispatcher forwards task board conflict status without adding dupl
     ['tool-call', undefined], ['tool-result', false],
   ]);
 });
+
+test('recall extensions own their tools without colliding with the memory fallback', async () => {
+  const calls: string[] = [];
+  const caller = createSessionToolCaller({
+    dataDir: 'unused', agentId: 'agent-a', model: 'provider:model', workspace: 'unused',
+    sandboxLevel: 'project', signal: new AbortController().signal, guideToolDefs: [],
+    ledger: new FileChangeLedger(), setPendingRegistration: () => undefined, emit: () => undefined,
+    extension: {
+      definitions: ['recall_search', 'recall_read'].map(name => ({ name, description: '', parameters: {} })),
+      call: async name => { calls.push(name); return 'recall result'; },
+    },
+  });
+  for (const name of ['recall_search', 'recall_read']) assert.equal(await caller.call(name, {}), 'recall result');
+  assert.deepEqual(calls, ['recall_search', 'recall_read']);
+});

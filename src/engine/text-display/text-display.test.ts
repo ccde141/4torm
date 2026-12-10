@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { LocaleProvider } from '../../i18n/LocaleContext';
 import MarkdownText from './MarkdownText';
 import BoundedText from './BoundedText';
+import { TextLeafContext } from './TextLeaf';
 import { mayRenderMarkdown } from './markdown-budget';
 import { messagePageOffsets, needsTextPaging, selectedTextPage } from './text-pages';
 
@@ -18,6 +19,38 @@ test('normal Markdown, fenced code and ordinary math preserve their formatted ou
   assert.match(html, /target="_blank"/);
   assert.match(html, /class="katex"/);
   assert.match(html, /md-code-block/);
+});
+
+test('the optional tail stays at the actual end of prose, outside code and off earlier text pages', () => {
+  const tail = createElement('span', { 'data-tail': true });
+  const renderTail = (text: string) => renderToStaticMarkup(createElement(LocaleProvider, null,
+    createElement(MarkdownText, { text, id: 'display-tail', tail })));
+  assert.match(renderTail('First\n\nLast *line*'), /<p>Last <em>line<\/em><span data-tail="true"><\/span><\/p>/);
+  const code = renderTail('```js\nconst n = 1;\n```');
+  assert.ok(code.indexOf('data-tail') > code.indexOf('</pre>'));
+  assert.doesNotMatch(renderTail('x'.repeat(40_000)), /data-tail/);
+  assert.match(renderToStaticMarkup(createElement(LocaleProvider, null,
+    createElement(BoundedText, { text: 'plain text', tail }))), /plain text<span data-tail="true"><\/span>/);
+});
+
+test('a local leaf renderer receives source text while math, controls and Markdown layout keep their original markup', () => {
+  const source = [
+    '## Title', '*em* **bold** ~~del~~ [link](https://example.com) `inline` $x^2$',
+    '- [x] task', '| head |\n| --- |\n| cell |', '```js\nconst n = 42;\n```',
+  ].join('\n\n');
+  const leaves: string[] = [];
+  function Leaf({ text }: { text: string }) {
+    leaves.push(text);
+    return text;
+  }
+  const renderWithLeaf = (text: string) => renderToStaticMarkup(createElement(LocaleProvider, null,
+    createElement(TextLeafContext.Provider, { value: Leaf }, createElement(MarkdownText, { text, id: 'display-test' }))));
+  assert.equal(renderWithLeaf(source), render(source));
+  assert.deepEqual(leaves.filter(text => text.trim()), ['Title', 'em', 'bold', 'del', 'link', 'inline', 'task', 'head', 'cell', 'const n = 42;']);
+  leaves.length = 0;
+  const long = 'x'.repeat(40_000);
+  assert.equal(renderWithLeaf(long), render(long));
+  assert.deepEqual(leaves, [long.slice(0, 16_384)]);
 });
 
 test('small dense math cannot expand into the previously reproduced megabyte KaTeX tree', () => {
@@ -77,6 +110,15 @@ test('long sources remain completely addressable, including surrogate pairs and 
   assert.equal(pages[1]?.startsWith('🙂'), true);
   assert.ok(pages.every(page => page.length <= 16_384));
   assert.equal(messagePageOffsets('x'.repeat(100_000), 16_384).at(-1), 100_000);
+});
+
+test('page boundaries prefer a nearby line break so reading resumes at a new line', () => {
+  const source = 'line\n'.repeat(100);
+  const offsets = messagePageOffsets(source, 18);
+  assert.equal(offsets[1], 15);
+  assert.equal(source.slice(offsets[1]).startsWith('line\n'), true);
+  assert.equal(offsets.slice(0, -1).map((start, index) =>
+    source.slice(start, offsets[index + 1])).join(''), source);
 });
 
 test('short dense lines are bounded before both Markdown parsing and raw text layout', () => {

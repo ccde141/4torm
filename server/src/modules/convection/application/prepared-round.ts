@@ -25,11 +25,11 @@ export class ConvectionPreparedRound implements PreparedConvectionRound {
   ) {}
 
   run(onEvent: ConvectionEventSink = () => undefined): Promise<void> {
+    try { this.assertRunnable(); } catch (error) { return Promise.reject(error); }
     if (this.state !== 'prepared') return Promise.reject(frameworkError({
       code: 'CONVECTION_ROUND_ALREADY_STARTED', kind: 'conflict',
       message: '对流轮次已经启动或释放', source: 'convection.round-service', retryable: false,
     }));
-    try { this.assertRunnable(); } catch (error) { return Promise.reject(error); }
     this.state = 'running';
     this.task = Promise.resolve().then(() => this.execute(onEvent)).finally(() => {
       this.state = 'disposed';
@@ -37,6 +37,8 @@ export class ConvectionPreparedRound implements PreparedConvectionRound {
     });
     return this.task;
   }
+
+  get settling(): boolean { return this.state === 'settling'; }
 
   async settle(commit: () => Promise<unknown>): Promise<void> {
     this.state = 'settling';

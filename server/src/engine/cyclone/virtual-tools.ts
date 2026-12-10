@@ -1,9 +1,9 @@
-import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
+import { SUB_AGENT_MAX_ROUNDS } from './sub-agent-lifecycle.js';
 /**
  * 气旋工位虚拟工具 schema —— 原生工具调用模式专用
  *
  * 依赖边界：cyclone 不 import 季风/对流的 virtual-tools。
- * 只 import shared/。
+ * 子任务预算由气旋持有；工具协议类型来自 shared/。
  *
  * 各场景的虚拟工具组合：
  * - 私聊：ask + delegate + contact + dispatch（可同步联络，也可异步交办固定工位）
@@ -138,12 +138,12 @@ export function buildSeatVirtualToolDefs(opts: SeatVirtualToolOpts = {}): ToolDe
     const roster = dispatchTargets.map(target => `  - ${target.title}：${target.duty}`).join('\n');
     defs.push({
       name: 'dispatch',
-      description: `把明确、可独立完成的工作异步派发给本工作室的固定工位。不必等待结果；在群聊中会于本轮结束后启动，在工位私聊中会立即进入后台队列。群聊副本可以派发给自己的固定工位，让讨论结论进入长期执行上下文。\n可选目标（工位：职责）：\n${roster}`,
+      description: `向本工作室的固定工位异步派发，无需等待结果。固定工位可交办职责内可独立完成的工作。群聊中仅在人类授意时同步信息，只有人类明确要求执行才派发执行任务；用当前场景要求的开头标记区分意图。\n可选目标（工位：职责）：\n${roster}`,
       parameters: {
         type: 'object',
         properties: {
           target: { type: 'string', description: `目标工位名称（可选值：${nameList}）` },
-          task: { type: 'string', description: '要交办的完整任务，包含目标、必要背景和交付要求' },
+          task: { type: 'string', description: '仅同步时提供讨论信息；执行时提供目标、必要背景和交付要求。群聊中需区分两种意图。' },
         },
         required: ['target', 'task'],
       },

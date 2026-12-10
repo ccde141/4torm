@@ -69,6 +69,38 @@ test('a returned prepared handle cannot start after closing even while another p
   assert.equal((await feature.runs.latest(room.id))?.status, 'aborted');
 });
 
+test('shutdown signals an active round before waiting for another room to prepare', async t => {
+  const { feature, room } = await fixture(t);
+  const active = gate();
+  const preparing = gate();
+  const proceed = gate();
+  let activeSignal: AbortSignal | undefined;
+  feature.executor.speak = async (_session, _message, _emit, signal) => {
+    activeSignal = signal;
+    const aborted = gate();
+    signal?.addEventListener('abort', aborted.release, { once: true });
+    active.release();
+    await aborted.promise;
+  };
+  await feature.discussionRounds.start({ sessionId: room.id, round: 'public', message: '运行中' });
+  await active.promise;
+  const require = feature.sessions.require.bind(feature.sessions);
+  t.mock.method(feature.sessions, 'require', async (id: string) => {
+    if (id !== 'pending-room') return require(id);
+    preparing.release();
+    await proceed.promise;
+    return { ...room, id };
+  });
+  const rejected = assert.rejects(feature.discussionRounds.prepare({
+    sessionId: 'pending-room', round: 'public', message: '等待准备',
+  }), /运行时正在关闭/);
+  await preparing.promise;
+  const shutdown = feature.discussionRounds.shutdown();
+  try { assert.equal(activeSignal?.aborted, true); }
+  finally { proceed.release(); await rejected; await shutdown; }
+  assert.equal((await feature.runs.latest(room.id))?.status, 'aborted');
+});
+
 test('running disposal reports terminal IO failure but still releases the lock', async t => {
   const { feature, room } = await fixture(t);
   feature.executor.speak = async (_session, _message, _emit, signal) => new Promise<void>(resolve => {
@@ -100,7 +132,10 @@ test('disposal during terminal commit waits without a second finish or abort', a
   t.mock.method(feature.runs, 'finish', async (...args: Parameters<typeof finish>) => {
     commits++; entered.release(); await blocked.promise; return finish(...args);
   });
-  feature.executor.speak = async () => undefined;
+  feature.executor.speak = async session => {
+    session.runPlan!.steps[0].state = 'completed';
+    session.runPlan!.currentStepIndex = 1;
+  };
   await feature.discussionRounds.start({ sessionId: room.id, round: 'public', message: '结束' });
   await entered.promise;
   const closing = feature.discussionRounds.shutdown();

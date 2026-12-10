@@ -1,8 +1,7 @@
-import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
 /**
  * 季风虚拟工具 schema —— 原生工具调用模式专用
  *
- * 背景：ask / delegate 等会话级能力不在 tools/registry.json，
+ * 背景：ask 等会话级能力不在 tools/registry.json，
  * 是 session-runner 的 toolCaller 按工具名拦截执行的「虚拟工具」。
  *
  * 文本模式：虚拟工具与普通工具共用 JSON 调用信封。
@@ -14,6 +13,11 @@ import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
 
 import type { ToolDef } from '../shared/tool-defs-loader';
 import { buildRegisterToolDef } from '../shared/tool-registration.js';
+import type { AgentPromptProfile } from '../../shared/agent-prompt-profile.js';
+
+export function isToolVisibleForPromptProfile(name: string, profile?: AgentPromptProfile): boolean {
+  return profile !== 'creative' || (name !== 'review_changes' && name !== 'register_tool');
+}
 
 export function shouldAttachToolCaller(
   visibleToolDefs: readonly ToolDef[],
@@ -29,10 +33,11 @@ export function buildVirtualToolDefs(
   allowToolRegistration = false,
   capabilities: {
     allowAsk?: boolean;
-    allowDelegate?: boolean;
     allowFrameworkStatus?: boolean;
+    promptProfile?: AgentPromptProfile;
   } = {},
 ): ToolDef[] {
+  const creative = capabilities.promptProfile === 'creative';
   const defs: ToolDef[] = [
     {
       name: 'ask',
@@ -44,19 +49,6 @@ export function buildVirtualToolDefs(
           options: { type: 'string', description: "可选。JSON 数组字符串，2-4个互斥短语（每项≤10字），如 '[\"方案A\",\"方案B\"]'。用户也可自由输入选项外答案。" },
         },
         required: ['question'],
-      },
-    },
-    {
-      name: 'delegate',
-      description: `将子任务委托给独立 SubAgent 执行。SubAgent 在隔离上下文中完成任务后返回结果摘要。涉及阅读/探索/调查/对比时可使用。单个 SubAgent 工具调用上限为${SUB_AGENT_MAX_ROUNDS}轮，按任务复杂度拆分。`,
-      parameters: {
-        type: 'object',
-        properties: {
-          task: { type: 'string', description: '任务描述（清晰、具体、可独立执行）' },
-          context: { type: 'string', description: '必要背景信息。SubAgent 看不到你的对话历史，涉及文件/目录时必须写明绝对路径' },
-          systemPrompt: { type: 'string', description: 'SubAgent 的角色定义' },
-        },
-        required: ['task', 'context', 'systemPrompt'],
       },
     },
     {
@@ -83,29 +75,31 @@ export function buildVirtualToolDefs(
   if (capabilities.allowFrameworkStatus) {
     defs.push({
       name: 'framework_status',
-      description: '读取 4torm 中心路由的统一只读快照：季风、对流、气旋、信风、潮汐的真实运行状态。可调用能力以本轮工具定义和能力路由卡为准；启动持续工作后核对状态，或继续旧任务前判断是否已有执行时使用。',
+      description: creative ? '读取当前可见的协作运行状态与记录。' : '读取 4torm 中心路由的统一只读快照：季风、对流、气旋、信风、潮汐的真实运行状态。可调用能力以本轮工具定义和能力路由卡为准；启动持续工作后核对状态，或继续旧任务前判断是否已有执行时使用。',
       parameters: { type: 'object', properties: {}, required: [] },
     });
     defs.push({
       name: 'framework_guide',
-      description: '按功能区读取工作指南。默认只返回该区说明和协作示例，未开启执行权限也可读取；view=tools 查询当前获准操作，action 展开单项字段。读取指南不会启动任务或开启执行权限。',
+      description: '查阅 4torm 公开使用手册或功能区能力指南。问 4torm 用法、界面入口与机制时，传 query 按关键词查公开手册，或传 doc（与可选 section）精读小节——无需功能区执行权限；查某功能区协作规则传 capability；查本轮获准操作与参数传 view="tools" 或 action。读取指南不会启动任务或开启权限。',
       parameters: {
         type: 'object',
         properties: {
-          capability: { type: 'string', description: '功能区或本会话能力标识，例如 convection、tradewind、cyclone、tide、team' },
-          view: { type: 'string', enum: ['guide', 'tools'], description: 'guide（默认）读取二级工作指南；tools 查询当前权限允许的操作目录或工具定义。' },
+          capability: { type: 'string', description: creative ? '当前能力卡片中的标识，例如 team、delegation'
+            : '功能区或本会话能力标识，例如 convection、tradewind、cyclone、tide、team、delegation' },
+          view: { type: 'string', enum: ['guide', 'tools', 'manual'], description: 'guide 读取功能区指南；tools 查询当前获准操作；manual 检索或读取公开手册。' },
           action: { type: 'string', description: '三级单项操作名；未填view时自动使用tools，只展开该项获准操作的字段。' },
+          query: { type: 'string', description: 'view=manual 时的检索关键词，用于搜索本版公开使用手册的对应小节。' },
+          doc: { type: 'string', description: 'view=manual 时要读取的公开文档路径，例如 modes/tradewind.md 或 extend/skills.md。' },
+          section: { type: 'string', description: '配合 doc 精读指定小节标题；省略时返回该文档概述与小节目录。' },
+          lang: { type: 'string', enum: ['zh', 'en'], description: '可选，指定检索中文或英文手册；默认按 query 语言自动选择。' },
         },
-        required: ['capability'],
+        required: [],
       },
     });
   }
 
   if (allowToolRegistration) defs.push(buildRegisterToolDef());
 
-  return defs.filter(def => {
-    if (def.name === 'ask') return capabilities.allowAsk !== false;
-    if (def.name === 'delegate') return capabilities.allowDelegate !== false;
-    return true;
-  });
+  return defs.filter(def => (def.name !== 'ask' || capabilities.allowAsk !== false)
+    && isToolVisibleForPromptProfile(def.name, capabilities.promptProfile));
 }

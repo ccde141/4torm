@@ -1,46 +1,39 @@
 import ToolCallMessage from '../../../components/chat/ToolCallMessage';
 import DelegateCard from '../../../components/chat/DelegateCard';
-import AskCard from '../../../components/chat/AskCard';
 import ContactCard from './ContactCard';
 import CycloneToolActivityList from './CycloneToolActivityList';
 import CycloneSystemToolCard from './CycloneSystemToolCard';
 import { isCycloneSystemTool } from './cyclone-system-tool';
-import type { DisplayBlock } from './messageDisplay';
+import type { SeatWorkBlock } from './seat-turn-projection';
 import type { CycloneDispatch } from './dispatch-timeline';
 import type { ToolMediaScope } from '../../../engine/tool-media';
 
-function BlockRow({ block, dispatches, onAskReply, mediaScope }: {
-  block: DisplayBlock;
+function BlockRow({ block, dispatches, mediaScope }: {
+  block: SeatWorkBlock;
   dispatches: CycloneDispatch[];
-  onAskReply?: (answer: string) => void;
   mediaScope?: ToolMediaScope;
 }) {
   if (block.kind === 'tool') {
     if (isCycloneSystemTool(block.tool)) {
       return <CycloneSystemToolCard block={block} dispatches={dispatches} />;
     }
-    return <ToolCallMessage mediaScope={mediaScope} toolCall={{
+    return <ToolCallMessage mediaScope={mediaScope} trackEdgeDistance toolCall={{
       toolName: block.tool, params: block.args, result: block.result, toolImages: block.toolImages, status: block.status,
     }} />;
   }
   if (block.kind === 'delegate') {
-    return <DelegateCard mediaScope={mediaScope} toolCall={{
+    return <DelegateCard mediaScope={mediaScope} trackEdgeDistance toolCall={{
       toolName: 'delegate', params: { task: block.task }, result: block.summary,
       status: block.status, steps: block.steps as any,
     }} content={block.content} />;
   }
-  if (block.kind === 'ask') {
-    return <AskCard question={block.question} options={block.options} answered={block.answered}
-      reply={block.reply} onReply={onAskReply || (() => {})} />;
-  }
   return <ContactCard data={block} />;
 }
 
-export function BlockRows({ blocks, prefix, dispatches, onAskReply, mediaScope }: {
-  blocks: DisplayBlock[];
+export function BlockRows({ blocks, prefix, dispatches, mediaScope }: {
+  blocks: SeatWorkBlock[];
   prefix: string;
   dispatches: CycloneDispatch[];
-  onAskReply?: (answer: string) => void;
   mediaScope?: ToolMediaScope;
 }) {
   const items = blocks.map(block => ({
@@ -51,8 +44,7 @@ export function BlockRows({ blocks, prefix, dispatches, onAskReply, mediaScope }
   }));
   return (
     <CycloneToolActivityList items={items} renderItem={(item, index) => (
-      <BlockRow key={`${prefix}-${index}`} block={item.block} dispatches={dispatches}
-        onAskReply={onAskReply} mediaScope={mediaScope} />
+      <BlockRow key={`${prefix}-${index}`} block={item.block} dispatches={dispatches} mediaScope={mediaScope} />
     )} />
   );
 }

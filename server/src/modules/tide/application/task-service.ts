@@ -1,5 +1,7 @@
-import { frameworkError } from '../../../engine/shared/framework-error.js';
+import { frameworkError, frameworkErrorFromUnknown } from '../../../engine/shared/framework-error.js';
 import { nextTideRun, parseTideSchedule } from '../domain/schedule.js';
+import type { TideRunRecord } from '../domain/run.js';
+import { projectTideRunState } from '../domain/run-state.js';
 import { parseTideTask, type TidePushMode, type TideTask } from '../domain/task.js';
 import type { TideRunRepository } from '../infrastructure/run-repository.js';
 import type { TideRunStateRepository } from '../infrastructure/run-state-repository.js';
@@ -46,20 +48,24 @@ export class TideTaskService {
     private readonly seasonSessions?: SeasonSessionPort,
   ) {}
 
-  async list(): Promise<TideTask[]> {
-    return (await this.tasks.read()).tasks;
+  async list() {
+    return (await this.tasks.read()).tasks.map(projectTask);
   }
 
   async detail(taskId: string) {
     const task = await this.requireTask(taskId);
-    const [recent, runState] = await Promise.all([
-      this.runs.list(taskId, 5), this.runStates.get(taskId),
+    const recentLimit = 5;
+    const [archived, runState] = await Promise.all([
+      this.runs.list(taskId, recentLimit), this.runStates.get(taskId),
     ]);
     const session = task.targetSessionId ? await readTideSession(this.dataDir, task.agentId, task.targetSessionId)
       ?? (task.pushMode === 'designated' && this.seasonSessions
         ? await readSeasonSession(this.seasonSessions, task.agentId, task.targetSessionId) : null) : null;
     const currentInput = session ? await currentTideInput(this.dataDir, session, task, this.seasonSessions) : undefined;
-    return { task: { ...task, currentInput }, recent, runState };
+    const activity = runState?.status === 'running' ? this.scheduler.readStreamActivity(taskId, runState.runId) : undefined;
+    return { task: { ...projectTask(task), currentInput },
+      recent: includePendingOutcome(archived, runState?.pendingOutcome, recentLimit),
+      runState: runState ? { ...projectTideRunState(runState), ...(activity ? { activity } : {}) } : null };
   }
 
   async create(input: CreateTideTaskInput, options: { enabled?: boolean } = {}): Promise<TideTask> {
@@ -85,7 +91,9 @@ export class TideTaskService {
   async update(taskId: string, patch: Partial<TideTask>, acknowledgeNotice = false): Promise<TideTask> {
     validatePatch(patch);
     const updated = await this.scheduler.exclusive(taskId, () => this.mutate(taskId, async () => {
-      const current = await this.requireTask(taskId);
+      const current = await this.scheduler.reconcileTask(taskId);
+      if (!current) throw taskNotFound(taskId);
+      if (current.pendingSessionDeletion) throw invalidTaskState('请先完成潮汐会话清理');
       const task = structuredClone(current);
       applyTaskPatch(task, patch);
       const release = await prepareTaskReassignment(this.dataDir, current, task, patch, this.seasonSessions);
@@ -111,6 +119,7 @@ export class TideTaskService {
   async setEnabled(taskId: string, enabled: boolean): Promise<TideTask> {
     return this.mutate(taskId, async () => {
       const task = await this.tasks.mutate(taskId, current => {
+        if (enabled && current.pendingSessionDeletion) throw invalidTaskState('请先完成潮汐会话清理');
         if (current.enabled !== enabled) {
           current.enabled = enabled;
           if (enabled) current.nextRun = nextTideRun(current.schedule);
@@ -118,7 +127,7 @@ export class TideTaskService {
         return current;
       });
       if (!task) throw taskNotFound(taskId);
-      return task;
+      return projectTask(task);
     });
   }
 
@@ -134,15 +143,38 @@ export class TideTaskService {
   }
 
   async remove(taskId: string): Promise<void> {
+    assertIdentifier(taskId, 'taskId');
     const result = await this.scheduler.exclusive(taskId, () => this.mutate(taskId, async () => {
-      const task = await this.requireTask(taskId);
+      const task = await this.tasks.beginDeletion(taskId);
+      if (!task) throw taskNotFound(taskId);
+      assertIdentifier(task.agentId, 'agentId');
       await deleteTaskSessionDir(this.dataDir, task.agentId, task.id, task.name);
       await this.runs.removeTask(taskId);
       await this.runStates.removeTask(taskId);
-      await this.tasks.remove(taskId);
+      await this.tasks.finishDeletion(taskId);
       return true;
     }));
     if (result !== true) throw taskBusy(taskId);
+  }
+
+  async recoverDeletions(): Promise<Array<{ taskId: string; code: string }>> {
+    const issues: Array<{ taskId: string; code: string }> = [];
+    for (const taskId of await this.tasks.pendingDeletions()) {
+      try { await this.remove(taskId); }
+      catch (error) {
+        const { code } = frameworkErrorFromUnknown(error, 'tide.delete-recovery');
+        issues.push({ taskId, code: code === 'INTERNAL_ERROR' ? 'TIDE_TASK_DELETION_RECOVERY_FAILED' : code });
+      }
+    }
+    for (const task of (await this.tasks.read()).tasks) {
+      if (!task.pendingSessionDeletion) continue;
+      try { await this.removeSession(task.id); }
+      catch (error) {
+        const { code } = frameworkErrorFromUnknown(error, 'tide.session-delete-recovery');
+        issues.push({ taskId: task.id, code: code === 'INTERNAL_ERROR' ? 'TIDE_SESSION_DELETION_RECOVERY_FAILED' : code });
+      }
+    }
+    return issues;
   }
 
   async listRuns(taskId: string, limit: number) {
@@ -150,7 +182,8 @@ export class TideTaskService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       throw invalidTaskInput('limit 必须是 1 到 100 的整数');
     }
-    return this.runs.list(taskId, limit);
+    const [archived, runState] = await Promise.all([this.runs.list(taskId, limit), this.runStates.get(taskId)]);
+    return includePendingOutcome(archived, runState?.pendingOutcome, limit);
   }
 
   async listSessions(agentId: string) {
@@ -175,23 +208,41 @@ export class TideTaskService {
       compaction = { ...compaction, type: 'compact-failed', aborted: true, message: '压缩已中断，原始记录已保留' };
     }
     const currentInput = await currentTideInput(this.dataDir, session, owners[0], this.seasonSessions);
-    return { ...session, currentInput, ...(compaction ? { compaction } : {}),
+    const running = facts.filter(state => state?.status === 'running')
+      .sort((left, right) => (right?.startedAt ?? '').localeCompare(left?.startedAt ?? ''))[0];
+    const liveRun = running ? { runId: running.runId, startedAt: running.startedAt, status: running.status,
+      activity: this.scheduler.readStreamActivity(running.taskId, running.runId) } : undefined;
+    return { ...session, currentInput, ...(compaction ? { compaction } : {}), ...(liveRun ? { liveRun } : {}),
       ...(latest?.compactionNotice ? { compactionNotice: latest.compactionNotice } : {}) };
   }
 
   async removeSession(taskId: string): Promise<void> {
     const removed = await this.scheduler.exclusive(taskId, () => this.mutate(taskId, async () => {
-      const task = await this.requireTask(taskId);
-      if (task.enabled) throw invalidTaskState('请先暂停任务再删除会话');
-      if (!task.targetSessionId) throw invalidTaskState('该任务没有绑定的会话');
-      const deletedSessionId = task.targetSessionId;
-      const deleted = await deleteTideSession(
+      await this.scheduler.reconcileTask(taskId);
+      const task = await this.tasks.mutate(taskId, current => {
+        if (current.enabled) throw invalidTaskState('请先暂停任务再删除会话');
+        if (current.pushMode === 'designated') throw sessionNotFound();
+        if (!current.pendingSessionDeletion && current.targetSessionId) {
+          assertIdentifier(current.agentId, 'agentId');
+          assertIdentifier(current.targetSessionId, 'sessionId');
+          current.pendingSessionDeletion = current.targetSessionId;
+          delete current.targetSessionId;
+          current.roundSeq = 0;
+        }
+        return current;
+      });
+      if (!task) throw taskNotFound(taskId);
+      const deletedSessionId = task.pendingSessionDeletion;
+      if (!deletedSessionId) return true;
+      assertIdentifier(task.agentId, 'agentId');
+      assertIdentifier(deletedSessionId, 'sessionId');
+      await deleteTideSession(
         this.dataDir, task.agentId, deletedSessionId, task.id, task.name,
       );
-      if (!deleted) throw sessionNotFound();
-      task.targetSessionId = undefined;
-      task.roundSeq = 0;
-      await this.tasks.upsert(task);
+      await this.tasks.mutate(taskId, current => {
+        if (current.pendingSessionDeletion === deletedSessionId) delete current.pendingSessionDeletion;
+        return current;
+      });
       this.changes?.publish({ scope: 'session', agentId: task.agentId,
         taskId, sessionId: deletedSessionId });
       return true;
@@ -217,6 +268,16 @@ export class TideTaskService {
       if (this.mutations.get(taskId) === pending) this.mutations.delete(taskId);
     }
   }
+}
+
+function projectTask(task: TideTask) {
+  const { pendingSessionDeletion, ...visible } = task;
+  return { ...visible, ...(pendingSessionDeletion ? { sessionCleanupPending: true as const } : {}) };
+}
+
+function includePendingOutcome(archived: TideRunRecord[], pending: TideRunRecord | undefined, limit: number) {
+  if (!pending || archived.some(record => record.runId === pending.runId)) return archived;
+  return [pending, ...archived.slice(0, limit - 1)];
 }
 
 function validateCreate(input: CreateTideTaskInput): void {

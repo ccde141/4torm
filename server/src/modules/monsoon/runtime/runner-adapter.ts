@@ -12,6 +12,8 @@ import { createMonsoonTeamDeliveryEvidence } from './team-delivery-evidence.js';
 import { MonsoonExecutionTrace } from './execution-trace.js';
 import { MonsoonRecallAdapter } from './recall-adapter.js';
 import { recallToolDefs, drainRecallWorkers } from '../../../engine/shared/memory-recall/index.js';
+import type { MonsoonDelegationPort } from '../application/delegation-port.js';
+import { createMonsoonDelegationHandoff, WAIT_DELEGATION } from './delegation-handoff.js';
 
 /** The only Monsoon dependency on the former shared runner. */
 export class MonsoonRunnerAdapter {
@@ -23,13 +25,22 @@ export class MonsoonRunnerAdapter {
   constructor(
     private readonly loadCollaboration: typeof AgentCollaborationTools.load
       = AgentCollaborationTools.load,
+    private readonly delegation?: MonsoonDelegationPort,
   ) {}
+
+  effectiveModel(turn: MonsoonTurn): string | undefined {
+    return this.options.get(turn)?.model;
+  }
 
   create(spec: MonsoonTurnSpec): MonsoonTurn {
     const trace = new MonsoonExecutionTrace();
     const options = runnerOptions(spec, trace);
     const recall = new MonsoonRecallAdapter(spec, () => trace.position()?.runId);
     options.internalInbox = (context, signal) => recall.beforeModel(context, signal);
+    const delegation = this.delegation;
+    if (delegation) options.reportHandoff = () => createMonsoonDelegationHandoff(
+      delegation, spec.dataDir, { agentId: spec.agentId, sessionId: spec.sessionId },
+    );
     const runner = recall.wrap(trace.wrap(new SessionRunner(options)));
     this.options.set(runner, options);
     this.recalls.set(runner, recall);
@@ -43,15 +54,31 @@ export class MonsoonRunnerAdapter {
     const team = await this.teams.extension(options, createMonsoonTeamDeliveryEvidence(
       options.dataDir, options.agentId, options.sessionId,
     ));
-    const collaboration = await this.loadCollaboration({
-      agentId: options.agentId, sessionId: options.sessionId,
-    }, reservedNames());
+    const identity = {
+      agentId: options.agentId, sessionId: options.sessionId, role: 'monsoon',
+    } as const;
+    const reserved = reservedNames();
+    let collaboration = await this.loadCollaboration(identity, reserved);
     const recall = this.recalls.get(turn)!;
+    const memory = recallToolDefs();
+    const extensionDefinitions = [...team.definitions, ...collaboration.runtimeDefinitions, ...memory];
+    const guideDefinitions = [...team.definitions, ...collaboration.definitions, ...memory];
+    let version = JSON.stringify(collaboration.definitions);
     options.extension = {
-      definitions: [...team.definitions, ...collaboration.runtimeDefinitions, ...recallToolDefs()],
-      guideDefinitions: [...team.definitions, ...collaboration.definitions, ...recallToolDefs()],
+      definitions: extensionDefinitions,
+      guideDefinitions,
       createHandoff: team.createHandoff,
       silentTools: team.silentTools,
+      ...(this.delegation ? { interruptibleWaitTools: [WAIT_DELEGATION], refresh: async (signal?: AbortSignal) => {
+        const next = await this.loadCollaboration({ ...identity, signal }, reserved);
+        const nextVersion = JSON.stringify(next.definitions);
+        if (nextVersion === version) return false;
+        collaboration = next;
+        version = nextVersion;
+        extensionDefinitions.splice(0, extensionDefinitions.length, ...team.definitions, ...next.runtimeDefinitions, ...memory);
+        guideDefinitions.splice(0, guideDefinitions.length, ...team.definitions, ...next.definitions, ...memory);
+        return true;
+      } } : {}),
       call: (name, args, signal) => recall.handles(name) ? recall.call(name, args, signal) : collaboration.handles(name)
         ? collaboration.call(name, args, signal)
         : team.call(name, args, signal),
@@ -70,7 +97,7 @@ function reservedNames(): string[] {
   return [
     ...FRAMEWORK_TOOLS,
     ...buildVirtualToolDefs(true, {
-      allowDelegate: false, allowFrameworkStatus: true,
+      allowFrameworkStatus: true,
     }),
     ...buildBackgroundExecutionToolDefs(),
     ...buildMemoryToolDefs(),
@@ -79,6 +106,6 @@ function reservedNames(): string[] {
 }
 
 function runnerOptions(spec: MonsoonTurnSpec, trace: MonsoonExecutionTrace): SessionRunnerOpts {
-  return { ...spec, mainAgent: true, allowDelegate: false,
+  return { ...spec, mainAgent: true, collaborationRole: 'monsoon',
     llmTransform: monsoonCompactionTransform(spec, {}, () => trace.position()) };
 }

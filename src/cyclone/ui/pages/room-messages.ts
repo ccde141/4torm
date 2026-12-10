@@ -75,6 +75,7 @@ export function publicToFeed(messages: RoomMsg[], displayHistory?: { messages: R
     return {
       key: message.id || `history-${sourceIndex}`,
       sourceIndex,
+      timestamp: message.timestamp,
       turnId: message.turnId,
       speaker: archive ? '归档摘要' : message.speaker,
       content: message.content,

@@ -98,8 +98,11 @@ test('详情收起期间由同一张卡片接续内容，直到形变结束才�
   const dialog = readFileSync('src/components/agents/AgentDetailDialog.tsx', 'utf8');
   const styles = readFileSync('src/styles/components/agent-detail.css', 'utf8');
   assert.match(dialog, /agent-detail__card-preview[\s\S]*?<AgentCard/);
-  assert.match(dialog, /onTransitionEnd=/);
-  assert.match(dialog, /closeRef\.current\(\);\s*requestAnimationFrame/);
+  assert.match(dialog, /geometry\.map\(animation => animation\.finished\)/);
+  assert.match(dialog, /flushSync\(\(\) => closeRef\.current\(\)\);\s*requestAnimationFrame/);
   assert.match(styles, /agent-detail--closing \.agent-detail__card-preview\s*\{\s*opacity:\s*1/);
-  assert.match(styles, /agent-detail--closing::before\s*\{\s*opacity:\s*0/);
+  assert.match(dialog, /open && !closing \? ' agent-detail--open'/);
+  assert.match(styles, /\.agent-detail__content > \*\s*\{\s*opacity:\s*0/);
+  assert.match(styles, /agent-detail--open \.agent-detail__content > \*\s*\{\s*opacity:\s*1/);
+  assert.match(styles, /agent-detail--open \.agent-detail__content::before\s*\{\s*background-color:\s*var\(--floating-surface-color\)/);
 });

@@ -1,9 +1,9 @@
 /** 启动时清理旧版本写入 registry 的 Agent 占用状态。 */
 
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { agentRegistryFile } from '../../services/data-paths.js';
 import { atomicWriteFile } from './atomic-io';
+import { frameworkError } from './framework-error.js';
 
 interface AgentEntry {
   status?: string;
@@ -17,12 +17,25 @@ interface RegistryFile {
 
 async function readRegistry(dataDir: string): Promise<RegistryFile> {
   const file = agentRegistryFile(dataDir);
+  let raw: string;
   try {
-    const raw = await fs.readFile(file, 'utf-8');
-    return JSON.parse(raw);
-  } catch {
-    return {};
+    raw = await fs.readFile(file, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
   }
+  try {
+    const registry: unknown = JSON.parse(raw);
+    if (!isRecord(registry) || !Object.values(registry).every(isRecord)) throw new Error('Invalid agent registry');
+    return registry as RegistryFile;
+  } catch (error) {
+    throw frameworkError({ code: 'AGENT_LOCK_REGISTRY_CORRUPT', kind: 'io', message: 'Agent 登记表损坏',
+      source: 'agent-lock.recovery', retryable: false }, { cause: error });
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 async function writeRegistry(dataDir: string, data: RegistryFile): Promise<void> {

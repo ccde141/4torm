@@ -33,6 +33,17 @@ export interface TideRunState {
   usage?: TideUsageProgress;
   compactionNotice?: string;
   compaction?: TideCompactionProgress;
+  createdAt?: string;
+  startedAt?: string;
+  activity?: TideStreamActivity;
+}
+
+export interface TideStreamActivity {
+  phase: 'waiting' | 'reasoning' | 'streaming' | 'tool-preparing' | 'tool-exec';
+  startedAt: number;
+  tool?: string;
+  argumentChars?: number;
+  targetInput?: Record<string, string>;
 }
 
 export interface TideCompactionProgress {
@@ -58,6 +69,7 @@ export interface TideTask {
   repeatCount: number;
   pushMode: TidePushMode;
   targetSessionId?: string;
+  sessionCleanupPending?: boolean;
   windowN: number;
   roundSeq?: number;
   archiveBatch?: number;
@@ -147,6 +159,20 @@ export async function runNow(taskId: string): Promise<TideRunReceipt> {
   return { ok: true, accepted: result.accepted, runId: result.runId };
 }
 
+export interface TideRunAbortReceipt {
+  taskId: string;
+  runId: string;
+  accepted: boolean;
+  status: TideRunState['status'] | 'aborting';
+  reason?: 'saving' | 'already_requested';
+}
+
+export async function abortRun(taskId: string, runId: string): Promise<TideRunAbortReceipt> {
+  const result = await invokeFeature<TideRunAbortReceipt>('tide', 'abortTaskRun', { taskId, runId });
+  if (result.taskId !== taskId || result.runId !== runId) throw new Error('潮汐运行身份不匹配');
+  return result;
+}
+
 export async function listRuns(taskId: string, limit = 20): Promise<TideRunRecord[]> {
   return jsonOrThrow(await backendFetch(`${BASE}/task/${taskId}/runs?limit=${limit}`));
 }
@@ -155,6 +181,7 @@ export async function listRuns(taskId: string, limit = 20): Promise<TideRunRecor
 
 export interface TideSession {
   currentInput?: import('../lib/model-usage').CurrentInputEstimate;
+  liveRun?: TideRunState;
   id: string;
   agentId: string;
   agentName: string;

@@ -2,7 +2,9 @@
  * Meeting 节点 — 圆桌会议（紫色主色调）
  */
 import { useEffect, useState } from 'react';
-import { Handle, Position, NodeResizer, useNodes, type NodeProps } from '@xyflow/react';
+import { Position, NodeResizer, useNodes, type NodeProps } from '@xyflow/react';
+import { NodeFace, NodeHeading, NodePort, NodeConversationAction } from './NodePresentation';
+import { nodeMinimumSize } from '../node-size';
 import { useLocale } from '../../../../i18n/LocaleContext';
 
 export function MeetingNode({ id, data, selected }: NodeProps) {
@@ -11,6 +13,8 @@ export function MeetingNode({ id, data, selected }: NodeProps) {
   const label = (data as any)?.label ?? t('tradewind.canvas.node.meeting');
   const memo = (data as any)?.memo ?? '';
   const running = !!(window as any).__tw_running;
+  const workflowId = typeof data.workflowId === 'string' ? data.workflowId : null;
+  const executionId = typeof data.executionId === 'string' ? data.executionId : null;
 
   // 过滤掉画布上已不存在的 nodeId，避免计数偏差
   const allNodes = useNodes();
@@ -45,20 +49,16 @@ export function MeetingNode({ id, data, selected }: NodeProps) {
 
   return (
     <div className={cls}>
-      <NodeResizer isVisible={!!selected} minWidth={120} minHeight={60} />
-      <Handle type="target" position={Position.Left} className="tw-handle" />
-      <div className="tw-node__icon">◎</div>
-      <div className="tw-node__label">{label}</div>
-      {count > 0 && <div className="tw-node__sub">{t('tradewind.canvas.meeting.participants', { count })}</div>}
-      {memo && <div className="tw-node__memo">{memo}</div>}
-      <button
-        className={`tw-node__chat-btn ${running ? 'tw-node__chat-btn--active' : 'tw-node__chat-btn--idle'}`}
-        onClick={openMeeting}
-        title={running ? t('tradewind.canvas.meeting.enter') : t('tradewind.canvas.agent.startFirst')}
-      >
-        {running ? t('tradewind.canvas.meeting.open') : t('tradewind.canvas.node.notRunning')}
-      </button>
-      <Handle type="source" position={Position.Right} className="tw-handle" />
+      <NodeResizer isVisible={!!selected} {...nodeMinimumSize('meeting')} />
+      <NodePort type="target" position={Position.Left} className="tw-handle" />
+      <NodeFace>
+        <NodeHeading type="meeting" label={label} />
+        {count > 0 && <div className="tw-node__sub">{t('tradewind.canvas.meeting.participants', { count })}</div>}
+        {memo && <div className="tw-node__memo">{memo}</div>}
+        <NodeConversationAction available={running} onClick={openMeeting}
+          workflowId={workflowId} executionId={executionId} nodeId={id} />
+      </NodeFace>
+      <NodePort type="source" position={Position.Right} className="tw-handle" />
     </div>
   );
 }

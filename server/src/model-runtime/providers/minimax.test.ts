@@ -4,12 +4,20 @@ import { normalizeChatRequestBody, resolveMaxOutputTokens, resolveRequestTempera
 
 const source = { model: 'MiniMax-M3', messages: [], max_tokens: 4096, temperature: 0.7, stream: true };
 
-test('MiniMax fixes split reasoning while inheriting model defaults', () => {
+test('MiniMax M3 defaults to adaptive thinking with split reasoning', () => {
   const body = normalizeChatRequestBody({
     baseUrl: 'https://api.minimaxi.com/v1', model: 'MiniMax-M3', providerType: 'minimax',
   }, source);
   assert.equal(body.reasoning_split, true);
-  assert.equal('thinking' in body, false);
+  assert.deepEqual(body.thinking, { type: 'adaptive' });
+});
+
+test('MiniMax always-thinking and unverified models retain their autoselected defaults', () => {
+  for (const model of ['MiniMax-M3.1-Flash', 'MiniMax-M2.7', 'MiniMax-unknown']) {
+    const body = normalizeChatRequestBody({ baseUrl: 'https://api.minimaxi.com/v1', model }, { ...source, model });
+    assert.equal(body.reasoning_split, true, model);
+    assert.equal('thinking' in body, false, model);
+  }
 });
 
 test('MiniMax M3 consumes explicit sampling and thinking controls', () => {

@@ -1,9 +1,24 @@
 import { frameworkCapabilityToolName } from '../../shared/framework-capability.js';
 import type { AgentCapabilityConfig } from './agent-gateway.js';
+import { COLLABORATION_FEATURES, isCollaborationFeatureId, type CollaborationFeature } from './contracts.js';
 import type { CollaborationRouter } from './router.js';
 
 const TIDE = frameworkCapabilityToolName('tide');
-const GROUP_FEATURES = ['tide', 'convection', 'cyclone'] as const;
+const GROUP_FEATURES = ['tide', 'convection', 'cyclone', 'tradewind'] as const;
+
+/** Monsoon exposes its own run facts independently of the selected workspace grants. */
+export function enabledAgentFeatures(agent: AgentCapabilityConfig,
+  router: CollaborationRouter): Set<CollaborationFeature> {
+  const registered = router.registeredFeatures();
+  if (agent.toolMode === 'all') return new Set(registered);
+
+  const selected = new Set(agent.tools);
+  const enabled = new Set(groupFeatures(router).filter(feature => selected.has(frameworkCapabilityToolName(feature))));
+  for (const { feature, definition } of router.listAgentTools()) {
+    if (selected.has(definition.name)) enabled.add(feature);
+  }
+  return new Set(registered.filter(feature => feature === 'monsoon' || enabled.has(feature)));
+}
 
 /** Older selected configs stored individual Tide actions; any one meant the Tide card was enabled. */
 export function tideEnabled(agent: AgentCapabilityConfig, router: CollaborationRouter): boolean {
@@ -15,7 +30,7 @@ export function tideEnabled(agent: AgentCapabilityConfig, router: CollaborationR
 
 function groupEnabled(agent: AgentCapabilityConfig, router: CollaborationRouter,
   feature: string): boolean {
-  if (!GROUP_FEATURES.some(id => id === feature)) return false;
+  if (!groupFeatures(router).includes(feature)) return false;
   return feature === 'tide' ? tideEnabled(agent, router)
     : agent.toolMode === 'all' || agent.tools.includes(frameworkCapabilityToolName(feature));
 }
@@ -32,14 +47,20 @@ export function allowsCoordinationTool(
   agent: AgentCapabilityConfig, router: CollaborationRouter,
   tool: string, input?: unknown,
 ): boolean {
-  if (agent.toolMode === 'all' || agent.tools.includes(tool)) return true;
-  return input === undefined
-    ? GROUP_FEATURES.some(feature => groupEnabled(agent, router, feature))
-    : groupEnabled(agent, router, featureOf(input));
+  const exposed = agent.toolMode === 'all' || agent.tools.includes(tool)
+    || router.registeredFeatures().some(feature => groupEnabled(agent, router, feature));
+  if (!exposed || input === undefined) return exposed;
+  const feature = featureOf(input);
+  // Let the tool parser report malformed arguments before any port is called.
+  return !isCollaborationFeatureId(feature) || enabledAgentFeatures(agent, router).has(feature);
 }
 
-function featureOf(input: unknown): string {
-  const feature = input && typeof input === 'object' && !Array.isArray(input)
+function groupFeatures(router: CollaborationRouter): readonly string[] {
+  return [...GROUP_FEATURES, ...router.registeredFeatures().filter(feature =>
+    !COLLABORATION_FEATURES.some(builtIn => builtIn === feature))];
+}
+
+function featureOf(input: unknown): unknown {
+  return input && typeof input === 'object' && !Array.isArray(input)
     ? (input as Record<string, unknown>).feature : undefined;
-  return typeof feature === 'string' ? feature : '';
 }

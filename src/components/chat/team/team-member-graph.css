@@ -1,0 +1,84 @@
+.session-team-graph {
+  --graph-spine: 18px;
+  --graph-branch: 20px;
+  --graph-gap: 8px;
+  --graph-junction: 20px;
+  --graph-line: color-mix(in srgb, var(--monsoon-agent-line-color) 55%, transparent);
+  padding: var(--space-2);
+  border: 1px solid var(--monsoon-agent-border);
+  border-radius: var(--radius-md);
+  background-color: var(--monsoon-reading-base);
+  background-image: radial-gradient(color-mix(in srgb, var(--collaboration-rail) 12%, transparent) 0.7px, transparent 0.7px);
+  background-size: 12px 12px;
+}
+.session-team-graph__root,
+.session-team-graph__node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px var(--space-2);
+  min-block-size: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--monsoon-agent-border);
+  border-radius: var(--radius-sm);
+  background: var(--monsoon-activity-fill);
+  color: var(--collaboration-ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: start;
+}
+.session-team-graph__root {
+  align-items: center;
+  border-inline-start: 2px solid var(--collaboration-rail);
+}
+.session-team-graph__root small,
+.session-team-graph__node small,
+.session-team-graph__subject { color: var(--collaboration-muted); font-size: inherit; }
+.session-team-graph__branches {
+  padding: 0;
+  padding-inline-start: calc(var(--graph-spine) + var(--graph-branch));
+  list-style: none;
+}
+.session-team-graph__branches > li {
+  position: relative;
+  padding-block-start: var(--graph-gap);
+}
+.session-team-graph__branches > li::before,
+.session-team-graph__branches > li::after {
+  position: absolute;
+  inset-inline-start: calc(-1 * var(--graph-branch));
+  pointer-events: none;
+  content: '';
+}
+.session-team-graph__branches > li::before {
+  inset-block: 0;
+  border-inline-start: 1px solid var(--graph-line);
+}
+.session-team-graph__branches > li:last-child::before {
+  inset-block-end: auto;
+  block-size: calc(var(--graph-gap) + var(--graph-junction) + 1px);
+}
+.session-team-graph__branches > li::after {
+  inset-block-start: calc(var(--graph-gap) + var(--graph-junction));
+  inline-size: var(--graph-branch);
+  border-block-start: 1px solid var(--graph-edge, var(--graph-line));
+}
+.session-team-graph__branches > [data-running] { --graph-edge: var(--collaboration-active); }
+.session-team-graph__branches > :is([data-selected], :focus-within) { --graph-edge: var(--collaboration-rail); }
+.session-team-graph__node { inline-size: 100%; }
+.session-team-graph__node:hover,
+.session-team-graph__node[aria-pressed="true"] { background: var(--collaboration-selection); }
+.session-team-graph__node[aria-pressed="true"] { border-inline-start-color: var(--collaboration-rail); }
+.session-team-graph__node small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.session-team-graph__node small { color: var(--collaboration-status, var(--collaboration-muted)); }
+.session-team-graph__subject { grid-column: 1 / -1; }
+.session-team-graph :is(strong, .session-team-graph__subject) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

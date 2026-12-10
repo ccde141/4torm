@@ -28,19 +28,19 @@ import { providersFile } from '../../services/data-paths.js';
 import { createToolProgressTracker, type ToolPreparationProgress } from './tool-progress.js';
 import {
   discoverProviderRuntimeCapabilities,
-  mergeCustomRequestParameters,
   normalizeChatRequestBody,
   resolveMaxOutputTokens,
   resolveRequestTemperature,
   resolveSafePromptTokens,
 } from './provider-normalization.js';
 import {
-  extractReasoningContent,
+  extractReasoningText,
   extractReasoningEnvelope,
 } from './provider-messages.js';
 import { compileModelMessages } from './model-request/compile.js';
-import { prepareToolImageContext } from './model-request/tool-image-context.js';
-import { applyLearnedImageLimit, withImageLimitRecovery } from './model-request/image-limit-recovery.js';
+import { projectRequestImages, type PublishedRequestHistory } from './model-request/published-history.js';
+import { readImageInputEvidence } from '../../shared/model-image-input.js';
+import type { ModelImageInput } from './model-request/image-input.js';
 import {
   buildAnthropicRequest,
   parseAnthropicResponse,
@@ -54,17 +54,25 @@ import { resolveProviderSelection } from '../../model-runtime/config/provider-se
 import { resolveProviderAdapter } from '../../model-runtime/providers/registry.js';
 import { resolveLoggedProviderSelection } from '../../model-runtime/config/provider-selection-log.js';
 import { providerScheduler } from '../../model-runtime/scheduling/provider-scheduler.js';
-import { providerHttpError, providerNetworkError, providerResponseError, providerTransportError } from './provider-request-error.js';
-import { resolveToolTransportContract } from '../../model-runtime/config/tool-transport-contract.js';
+import { providerHttpError, providerImageCountLimit, providerNetworkError, providerResponseError,
+  providerTransportError } from './provider-request-error.js';
+import { resolveEffectiveToolFormat, resolveToolTransportContract } from '../../model-runtime/config/tool-transport-contract.js';
+import { createProviderRequestIdentity } from '../../model-runtime/config/provider-request-identity.js';
 import { resolveProviderGenerationBudget, type ProviderGenerationBudgetRequest }
   from '../../model-runtime/providers/generation-budget.js';
 import { enforceProviderOutputBudget } from './provider-output-budget.js';
 import { applyProviderOutputControl, type ProviderOutputControl } from './provider-output-control.js';
 import { createModelRequestUsage, estimateRequestInput, type CurrentInputEstimate,
   type ModelRequestPurpose } from './model-request-usage.js';
-import { frameworkError } from './framework-error.js';
+import { frameworkError, FrameworkError } from './framework-error.js';
+import { modelHistoryRevision } from '../../model-runtime/config/provider-revisions.js';
+import type { StoredProvider } from '../../model-runtime/config/provider-store.js';
+import { selectHistoryState, type HistoryPolicy } from '../../model-runtime/providers/reasoning-history.js';
+import type { ModelHistoryState, ReasoningTextField } from '../../model-runtime/contracts/reasoning-state.js';
 
 interface Provider {
+  modelHistoryRevisions?: Record<string, string>;
+  modelReasoningHistory?: Record<string, HistoryPolicy>;
   id: string;
   baseUrl: string;
   apiKey?: string;
@@ -78,7 +86,7 @@ interface Provider {
   nativeProbe?: Record<string, { native: boolean; probedAt: string }>;
   modelCapabilities?: Record<string, {
     tools?: { status: 'supported' | 'unsupported'; checkedAt: string; method?: string };
-    vision?: { status: 'supported' | 'unsupported'; checkedAt: string };
+    vision?: { status: 'accepted' | 'supported' | 'unsupported'; checkedAt: string; method?: string };
   }>;
   modelProfiles?: Record<string, string>;
   modelResponseWaitMinutes?: Record<string, number>;
@@ -120,6 +128,7 @@ export interface TokenUsage {
 
 /** callLLM 的结构化返回值 */
 export interface LLMResult {
+  modelHistoryState?: ModelHistoryState;
   content: string;
   reasoningContent?: string;
   reasoningEnvelope?: ProviderReasoningEnvelope;
@@ -155,6 +164,18 @@ async function loadProviders(dataDir: string): Promise<Provider[]> {
   }
 }
 
+async function loadRequestProvider(dataDir: string, fullModelKey: string, model: string): Promise<Provider> {
+  const provider = resolveProvider(await loadProviders(dataDir), fullModelKey);
+  if (!provider) throw frameworkError({ code: 'MODEL_PROVIDER_NOT_FOUND', kind: 'not_found',
+    message: `找不到模型 ${fullModelKey} 的提供商`, source: 'llm-bridge', retryable: false });
+  // Historical providers without a catalog still allow their existing model bindings.
+  if (provider.models !== undefined && (!Array.isArray(provider.models) || !provider.models.includes(model))) {
+    throw frameworkError({ code: 'MODEL_NOT_REGISTERED', kind: 'not_found',
+      message: `模型 ${provider.id}:${model} 已不在提供商配置中，请重新选择模型`, source: 'llm-bridge', retryable: false });
+  }
+  return provider;
+}
+
 /** 原生模式决议结果 */
 export interface NativeModeDecision {
   /** 最终是否走原生工具调用 */
@@ -174,22 +195,17 @@ export async function resolveNativeMode(dataDir: string, fullModelKey: string): 
   const providers = await loadProviders(dataDir);
   const provider = resolveProvider(providers, fullModelKey);
   const model = extractModelId(fullModelKey);
-  const mode = 'auto' as const;
-  const transport = provider?.toolTransports?.[model];
-  const validTransport = provider && transport?.fingerprint === resolveToolTransportContract(provider, model).fingerprint
-    ? transport.status : undefined;
-  const native = validTransport === 'native-confirmed' ? true
-    : validTransport === 'text-required' ? false : undefined;
-
-  // 没有有效探测记录时选择原生；提供商拒绝请求会如实抛出。
-  return { native: native ?? true, mode, forcedMismatch: false };
+  const { toolFormat } = resolveEffectiveToolFormat(provider, model);
+  return { native: toolFormat === 'native', mode: 'auto', forcedMismatch: false };
 }
 
+type ProviderLLMResult = LLMResult & { reasoningField?: ReasoningTextField };
+
 function applyTextToolFallback(
-  result: LLMResult,
+  result: ProviderLLMResult,
   tools: ToolDef[] | undefined,
   nameMap: Map<string, string>,
-): LLMResult {
+): ProviderLLMResult {
   if (!tools?.length || result.toolCalls?.length || result.finishReason === 'length') return result;
   const parsed = parseTextToolResponse(result.content);
   if (parsed.kind !== 'tool-call') return result;
@@ -209,6 +225,8 @@ function applyTextToolFallback(
 
 export interface LLMCallParams {
   purpose?: ModelRequestPurpose;
+  requestHistory?: PublishedRequestHistory;
+  imageInput?: ModelImageInput;
   dataDir: string;
   fullModelKey: string;
   messages: ContextMessage[];
@@ -279,41 +297,47 @@ async function buildRequest(params: LLMCallParams, stream: boolean) {
   const { dataDir, fullModelKey, options } = params;
   if (!fullModelKey) throw new Error('Agent.model 为空，无法确定 LLM');
 
-  const providers = await loadProviders(dataDir);
-  const provider = resolveProvider(providers, fullModelKey);
-  if (!provider) throw new Error(`找不到模型 ${fullModelKey} 的提供商`);
-
   const model = options?.model ?? extractModelId(fullModelKey);
-  const messages = await prepareToolImageContext(params.messages, {
-    dataDir, vision: provider.modelCapabilities?.[model]?.vision?.status, signal: params.signal,
+  const provider = await loadRequestProvider(dataDir, fullModelKey, model);
+  const modelHistoryState = selectHistoryState(params.messages, {
+    providerId: provider.id, model, revision: modelHistoryRevision(provider as StoredProvider, model),
   });
+  const vision = readImageInputEvidence(provider.modelCapabilities?.[model]?.vision);
   const selection = resolveLoggedProviderSelection(provider.id, provider, model);
-  const protocol = resolveToolTransportContract(provider, model).protocol;
+  const { protocol } = resolveToolTransportContract(provider, model, selection);
+  const input = params.imageInput;
+  const imageOptions = { dataDir, vision, signal: params.signal, imageInput: input };
+  const projection = params.requestHistory && await params.requestHistory.prepare(params.messages,
+    JSON.stringify([dataDir, provider.id, model, modelHistoryState.revision, protocol, vision,
+      params.tools ?? [], params.historyToolTransport, input?.imageIds, input?.limit, input?.requireAll]), imageOptions);
+  const { messages, omission } = projection ?? await projectRequestImages(params.messages, imageOptions);
   if (protocol === 'anthropic-messages') {
     const request = buildAnthropicRequest({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
       customHeaders: provider.customHeaders ?? provider.headers,
+      customRequestParameters: provider.customRequestParameters,
       model,
       messages,
+      modelHistoryState,
       tools: params.tools,
       historyToolTransport: params.historyToolTransport
         ?? (params.purpose === 'compaction' ? 'native' : undefined),
       stream,
       maxTokens: params.outputTokenBudget ?? options?.maxTokens ?? 8192,
       temperature: options?.temperature ?? 0.7,
+      preferBody: params.outputControl?.preferBody,
     });
-    const body = mergeCustomRequestParameters(request.body, provider.customRequestParameters);
-    enforceProviderOutputBudget(body, params.outputTokenBudget);
-    if (params.purpose === 'compaction' && params.tools?.length) body.tool_choice = { type: 'none' };
+    enforceProviderOutputBudget(request.body, params.outputTokenBudget);
+    if (params.purpose === 'compaction' && params.tools?.length) request.body.tool_choice = { type: 'none' };
     logCustomParameterFields(provider.id, provider.customRequestParameters);
     return {
       ...request,
-      body,
+      modelHistoryState,
+      imageOmission: omission, publishHistory: projection?.commit,
       protocol,
       providerId: provider.id,
       concurrencyLimit: resolveProviderConcurrency(provider),
-      responseWaitMs: resolveModelResponseWait(provider.modelResponseWaitMinutes, model),
     };
   }
 
@@ -338,13 +362,8 @@ async function buildRequest(params: LLMCallParams, stream: boolean) {
   }
 
   const identity = {
-    baseUrl: provider.baseUrl,
-    model,
-    profile: provider.modelProfiles?.[model],
-    ...(selection.source === 'explicit' ? { providerType: selection.providerType } : {}),
-    runtimePolicy: provider.runtimePolicy,
-    generationDefaults: provider.generationDefaults,
-    customRequestParameters: provider.customRequestParameters,
+    ...createProviderRequestIdentity(provider, model, selection),
+    modelHistoryState,
   };
   const maxOutputTokens = resolveMaxOutputTokens(identity, params.outputTokenBudget ?? options?.maxTokens);
   const temperature = resolveRequestTemperature(identity, options?.temperature);
@@ -379,11 +398,11 @@ async function buildRequest(params: LLMCallParams, stream: boolean) {
   applyProviderOutputControl(normalizedBody, identity, params.outputControl);
   logCustomParameterFields(provider.id, provider.customRequestParameters);
   return {
-    url, headers, body: normalizedBody, nameMap, protocol,
+    url, headers, body: normalizedBody, nameMap, protocol, modelHistoryState,
+    imageOmission: omission, publishHistory: projection?.commit,
     cumulativeStream: selection.providerType === 'minimax',
     providerId: provider.id,
     concurrencyLimit: resolveProviderConcurrency(provider),
-    responseWaitMs: resolveModelResponseWait(provider.modelResponseWaitMinutes, model),
   };
 }
 
@@ -420,7 +439,7 @@ export async function estimateCurrentInput(params: LLMCallParams): Promise<Curre
   try {
     // Request construction is local. It does not acquire a provider slot or emit usage.
     const request = await buildRequest(params, false);
-    estimate = estimateRequestInput(applyLearnedImageLimit(imageRequestKey(params, request), request.body));
+    estimate = estimateRequestInput(request.body);
   } catch {
     // A removed provider must not make an existing conversation unreadable.
     // Keep binary images out of the textual fallback, and describe its narrower basis.
@@ -441,39 +460,60 @@ export async function estimateCurrentInput(params: LLMCallParams): Promise<Curre
 /** Send one model request; provider slots and billing begin only on this path. */
 export async function callLLM(params: LLMCallParams): Promise<LLMResult> {
   const useStream = typeof params.onChunk === 'function';
-  const request = await buildRequest(params, useStream);
+  let request = await buildRequest(params, useStream);
   let delivered = false;
+  let narrowed = false;
   const guarded = { ...params,
     onChunk: (chunk: string) => { delivered ||= !!chunk; params.onChunk?.(chunk); },
     onReasoning: (chunk: string) => { delivered ||= !!chunk; params.onReasoning?.(chunk); },
     onToolProgress: (progress: ToolPreparationProgress) => { delivered = true; params.onToolProgress?.(progress); },
   };
-  let retryBody = request.body;
   return withModelRequestRetry({ signal: params.signal, canRetry: () => !delivered,
-    run: () => withImageLimitRecovery({
-      key: imageRequestKey(params, request),
-      body: retryBody, signal: params.signal, canRetry: () => !delivered,
-      send: body => { retryBody = body; return sendModelAttempt(guarded, { ...request, body }, useStream); },
-    }),
+    run: async () => {
+      let admitted = false;
+      const send = () => sendModelAttempt(guarded, request, useStream, () => {
+        admitted = true;
+        if (request.imageOmission) params.imageInput?.onOmission(request.imageOmission);
+      });
+      try { return await send(); }
+      catch (error) {
+        const input = params.imageInput;
+        const limit = providerImageCountLimit(error);
+        // An exact pre-admission limit permits one narrower request. Size and stream failures do not.
+        if (!input || narrowed || admitted || delivered || params.signal?.aborted || limit === undefined
+          || limit >= input.limit || limit >= estimateRequestInput(request.body).images) throw error;
+        narrowed = true;
+        input.limit = limit;
+        request = await buildRequest(params, useStream);
+        return send();
+      }
+    },
   });
-}
-
-function imageRequestKey(params: LLMCallParams, request: Awaited<ReturnType<typeof buildRequest>>): string {
-  return JSON.stringify([params.dataDir, params.fullModelKey, request.url, request.protocol]);
 }
 
 async function sendModelAttempt(
   params: LLMCallParams, request: Awaited<ReturnType<typeof buildRequest>>, useStream: boolean,
+  onAdmitted: () => void,
 ): Promise<LLMResult> {
   const meter = createModelRequestUsage(request.body, params.purpose);
   try {
     const result = await providerScheduler.run(request.providerId, request.concurrencyLimit,
-      () => withModelResponseWait(params.signal, request.responseWaitMs, (signal, touch) =>
-        callLLMInner({ ...params, signal,
-          onChunk: chunk => { if (chunk) touch(); params.onChunk?.(chunk); },
-          onReasoning: chunk => { if (chunk) touch(); params.onReasoning?.(chunk); },
-          onToolProgress: progress => { touch(); params.onToolProgress?.(progress); } },
-        request, useStream, meter.report, () => meter.update({ state: 'sent', wasSent: true }))), params.signal);
+      async () => {
+        const { model, revision } = request.modelHistoryState;
+        const provider = await loadRequestProvider(params.dataDir, params.fullModelKey, model);
+        params.signal?.throwIfAborted();
+        if (modelHistoryRevision(provider as StoredProvider, model) !== revision) {
+          throw frameworkError({ code: 'MODEL_PROVIDER_CONFIGURATION_CHANGED', kind: 'conflict',
+            message: '排队时模型提供商配置已变更，请重新发送', source: 'llm-bridge', retryable: false });
+        }
+        const responseWait = resolveModelResponseWait(provider.modelResponseWaitMinutes, model);
+        return withModelResponseWait(params.signal, responseWait, (signal, touch) =>
+          callLLMInner({ ...params, signal,
+            onChunk: chunk => { if (chunk) touch(); params.onChunk?.(chunk); },
+            onReasoning: chunk => { if (chunk) touch(); params.onReasoning?.(chunk); },
+            onToolProgress: progress => { touch(); params.onToolProgress?.(progress); } },
+          request, useStream, meter.report, () => meter.update({ state: 'sent', wasSent: true }), onAdmitted));
+      }, params.signal);
     if (params.purpose === 'compaction' && (result.toolCalls?.length || result.finishReason === 'tool_calls'
       || parseTextToolResponse(result.content).kind === 'tool-call')) {
       meter.finish('failed', result.usage, false);
@@ -481,7 +521,12 @@ async function sendModelAttempt(
         message: '压缩请求返回了工具调用，未执行，原会话保留', source: 'llm-bridge', retryable: false });
     }
     meter.finish('completed', result.usage, result.usageComplete ?? Boolean(result.usage));
-    return result;
+    request.publishHistory?.();
+    const { reasoningField, ...reply } = result;
+    return { ...reply, modelHistoryState: {
+      ...request.modelHistoryState,
+      ...(reasoningField ? { reasoningField } : {}),
+    } };
   } catch (error) {
     meter.finish(params.signal?.aborted ? 'cancelled' : 'failed');
     throw providerTransportError(error);
@@ -494,12 +539,13 @@ async function callLLMInner(
   useStream: boolean,
   onUsage: (usage: TokenUsage) => void,
   onSent: () => void,
-): Promise<LLMResult> {
+  onAdmitted: () => void,
+): Promise<ProviderLLMResult> {
   const { url, headers, body, nameMap, protocol, cumulativeStream = false } = request;
   const bodyStr = JSON.stringify(body);
 
   // 诊断埋点：每次请求打 prompt 规模，看上下文是否随轮次膨胀（框架侧信号）。
-  if (process.env.LLM_STREAM_DIAG !== '0') {
+  if (process.env.LLM_STREAM_DIAG === '1') {
     const msgCount = Array.isArray(body.messages) ? body.messages.length : 0;
     const maxTokens = body.max_completion_tokens ?? body.max_tokens;
     console.log(`[llm-request] 发送 prompt：消息数=${msgCount} body=${(bodyStr.length / 1024).toFixed(1)}KB max_tokens=${maxTokens}${body.tools ? ' +tools' : ''}`);
@@ -527,9 +573,10 @@ async function callLLMInner(
     const text = await res.text().catch(() => '');
     const failure = providerHttpError(res.status, text);
     const retryAfterMs = modelRetryAfter(res.headers.get('retry-after'));
-    if (retryAfterMs !== undefined) failure.data.details = { retryAfterMs };
+    if (retryAfterMs !== undefined) failure.data.details = { ...failure.data.details, retryAfterMs };
     throw failure;
   }
+  onAdmitted();
 
     // 成功响应
     if (!useStream) {
@@ -550,20 +597,19 @@ async function callLLMInner(
       // 工具名反解（把净化名还原成原始 mcp:... ，react-loop 才能正确分发）
       for (const tc of toolCalls) tc.name = restoreToolName(tc.name, nameMap);
       const content = typeof rawContent === 'string' ? rawContent : '';
-      const reasoningContent = extractReasoningContent(message);
+      const reasoning = extractReasoningText(message);
       const reasoningEnvelope = extractReasoningEnvelope(message);
       const rawReason = data.choices?.[0]?.finish_reason;
       const finishReason = normalizeFinishReason(rawReason);
-      if (!content && toolCalls.length === 0) {
-        // 文本模式下 content 必须有；原生模式下若既无 content 又无 tool_calls 才算异常
-        if (!params.tools && !(params.outputControl?.allowEmptyAtLimit && finishReason === 'length')) {
-          throw new Error('LLM 返回结构异常：缺少 choices[0].message.content');
-        }
+      if (!content && toolCalls.length === 0 && !params.tools?.length
+        && !(params.outputControl?.allowEmptyAtLimit && finishReason === 'length')) {
+        throw new Error('LLM 返回结构异常：缺少 choices[0].message.content');
       }
       const usage = parseUsage(data.usage);
       return applyTextToolFallback({
         content,
-        reasoningContent: reasoningContent || undefined,
+        reasoningContent: reasoning?.value,
+        reasoningField: reasoning?.field,
         reasoningEnvelope,
         finishReason,
         usage,
@@ -645,7 +691,7 @@ async function parseSSEStream(
   cumulativeStream = false,
   outputControl?: ProviderOutputControl,
   onUsage?: (usage: TokenUsage) => void,
-): Promise<LLMResult> {
+): Promise<ProviderLLMResult> {
   const reader = res.body?.getReader();
   if (!reader) throw new Error('LLM 流式响应无 body');
 
@@ -653,6 +699,7 @@ async function parseSSEStream(
   let buffer = '';
   let full = '';
   let fullReasoning = '';
+  let reasoningField: ReasoningTextField | undefined;
   let reasoningDetails: unknown[] = [];
   let finishReason: 'stop' | 'length' | 'tool_calls' | null = null;
   let explicitEnd = false;
@@ -661,14 +708,9 @@ async function parseSSEStream(
   let outputReported = false;
   const toolAcc = native ? makeToolCallAccumulator() : null;
 
-  // ── 诊断埋点：累积生成量日志 ──────────────────────────────────────
-  // 目的：区分「模型自己在复读/停不下来」(内容持续增长且尾部重复) 与
-  //       「框架问题」(prompt 喂爆/断流)。每累积约 2000 字符打一行，含尾部片段。
-  const DIAG = process.env.LLM_STREAM_DIAG !== '0'; // 累积统计，默认开，LLM_STREAM_DIAG=0 关
-  // 实时逐字回显：把 agent 正在生成的内容直接打到后端控制台（像看它打字）。
-  // 正文 / 思考链 / 工具调用参数分别标记——native 模式下"写文件内容"走 tool_call
-  // 参数流，不在正文里，故必须一并回显才能看全 agent 在敲什么。设 LLM_STREAM_ECHO=0 关。
-  const ECHO = process.env.LLM_STREAM_ECHO !== '0';
+  // 诊断只记录生成量和耗时，逐字回显需单独启用。
+  const DIAG = process.env.LLM_STREAM_DIAG === '1';
+  const ECHO = process.env.LLM_STREAM_ECHO === '1';
   const streamStart = Date.now();
   const progressTracker = createToolProgressTracker({
     startedAt: streamStart,
@@ -679,7 +721,6 @@ async function parseSSEStream(
   let lastLogAt = 0;
   let toolArgLen = 0;        // 工具参数累积字符数（判断是否在流式增长）
   let toolArgLastLog = 0;
-  let toolDeltaDumped = 0;   // 已转储的原始 tool delta 条数（只转前几条防刷屏）
   // 静默心跳：LM Studio 攒整包发 tool 参数时 reader.read() 会长时间阻塞、零输出。
   // 每 10s 打一条心跳，区分「模型在后台生成(会持续心跳直到出结果)」与「彻底死了」。
   let lastActivityAt = Date.now();
@@ -703,9 +744,8 @@ async function parseSSEStream(
     if (!DIAG) return;
     if (ECHO && echoMode) { process.stdout.write('\n'); echoMode = ''; }
     const secs = ((Date.now() - streamStart) / 1000).toFixed(1);
-    const tail = full.slice(-80).replace(/\n/g, '⏎');
     const toolInfo = toolArgLen > 0 ? ` 工具参数=${toolArgLen}字符` : '';
-    console.log(`[llm-stream] ${tag} 正文=${full.length}字符${toolInfo} chunks=${chunkCount} 耗时=${secs}s 尾部«${tail}»`);
+    console.log(`[llm-stream] ${tag} 正文=${full.length}字符${toolInfo} chunks=${chunkCount} 耗时=${secs}s`);
   };
 
   // 单行处理抽成闭包：主循环与流结束后的残留 buffer 收尾复用同一套逻辑，
@@ -725,11 +765,6 @@ async function parseSSEStream(
             delta?: {
               content?: string;
               tool_calls?: unknown[];
-              // 原生思考流：不同 provider 命名不一，按形态而非厂商兜底。
-              // 新规范出现 → 往这里加一个字段名即可（针对性补丁）。
-              reasoning_content?: string;  // DeepSeek R1 / 硅基流动 / 多数国内聚合
-              reasoning?: string;          // OpenRouter / 部分兼容端
-              thinking?: string;           // 少数把 Anthropic 转译成 OpenAI 格式的网关
               reasoning_details?: unknown[];
             };
             finish_reason?: string | null;
@@ -738,12 +773,10 @@ async function parseSSEStream(
           usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
         const choice = json.choices?.[0];
-        // 原生思考流：与正文物理分开，不进 full（不污染正文、不回灌上下文）
-        const reasoning = choice?.delta?.reasoning_content
-          ?? choice?.delta?.reasoning
-          ?? choice?.delta?.thinking;
+        const reasoning = extractReasoningText(choice?.delta);
         if (reasoning) {
-          const chunk = cumulativeStream ? cumulativeSuffix(fullReasoning, reasoning) : reasoning;
+          reasoningField ??= reasoning.field;
+          const chunk = cumulativeStream ? cumulativeSuffix(fullReasoning, reasoning.value) : reasoning.value;
           fullReasoning += chunk;
           echo('think', chunk);
           if (chunk && onReasoning) onReasoning(chunk);
@@ -766,11 +799,6 @@ async function parseSSEStream(
         if (toolAcc && choice?.delta?.tool_calls) {
           const tcs = choice.delta.tool_calls as any[];
           progressTracker.push(tcs);
-          // 诊断：转储前 3 条原始 delta 结构，看 provider 到底怎么发 arguments
-          if (DIAG && toolDeltaDumped < 3) {
-            toolDeltaDumped++;
-            console.log(`[tool-delta#${toolDeltaDumped}] ${JSON.stringify(tcs).slice(0, 300)}`);
-          }
           const frag = extractToolArgDelta(tcs);
           toolArgLen += frag.length;
           echo('tool', frag);
@@ -830,11 +858,10 @@ async function parseSSEStream(
     }
   } catch (err) {
     if (heartbeat) clearInterval(heartbeat);
-    // 流中途被对端掐断（undici "terminated"）等：先把诊断打全，再把已累积内容与
-    // 错误一并抛出，便于判断是「模型吐到一半连接断」还是「framework 侧问题」。
-    const detail = (err as any)?.cause?.code || (err as any)?.cause?.message || (err as Error)?.message || String(err);
+    // 详细错误仍交给调用方，公共日志只记录框架生成的分类。
+    const code = err instanceof FrameworkError ? err.data.code : 'MODEL_STREAM_INTERRUPTED';
     logAccum('流中断');
-    console.warn(`[llm-stream] ⚠ 流读取中断：${detail}（已累积 ${full.length} 字符，finishReason=${finishReason ?? '未收到'}）`);
+    console.warn(`[llm-stream] ⚠ 流读取中断：${code}（已累积 ${full.length} 字符，finishReason=${finishReason ?? '未收到'}）`);
     throw err;
   }
 
@@ -850,15 +877,12 @@ async function parseSSEStream(
   logAccum(`完成(finish=${finishReason ?? '无'})`);
 
   const toolCalls = toolAcc && toolAcc.hasAny() ? toolAcc.finish() : undefined;
-  // 诊断：LM Studio 对 tool_call 参数是攒整包发（不流式），故流式过程看不到内容。
-  // 这里在收尾时把每个工具调用的完整参数 dump 出来，能看到 agent 到底写了什么、多长。
-  // finish=length 说明参数被 max_tokens 截断（大概率残缺），单独标红提示。
+  // 某些模型一次性返回工具参数，收尾时记录长度和截断信号。
   if (DIAG && toolCalls) {
     for (const tc of toolCalls) {
       const argLen = tc.arguments.length;
       const truncFlag = finishReason === 'length' ? ' ⚠被max_tokens截断(参数可能残缺)' : '';
       console.log(`[tool-final] «${tc.name}» 参数${argLen}字符${truncFlag}`);
-      console.log(`[tool-final] 内容：${tc.arguments.slice(0, 600)}${argLen > 600 ? ` …（省略${argLen - 600}字符）` : ''}`);
     }
   }
   // 工具名反解（净化名 → 原始名），与非流式路径一致
@@ -866,6 +890,7 @@ async function parseSSEStream(
   return {
     content: full,
     reasoningContent: fullReasoning || undefined,
+    reasoningField,
     reasoningEnvelope: reasoningDetails.length > 0
       ? { field: 'reasoning_details', value: reasoningDetails }
       : undefined,

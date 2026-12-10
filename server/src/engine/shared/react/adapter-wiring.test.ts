@@ -16,8 +16,8 @@ const tradewindMeeting = fs.readFileSync(
 );
 
 test('feature adapters preserve reasoning callbacks on native and text paths', () => {
-  assert.match(convectionNative, /callModel: \(msgs, opts, onChunk, sig, tools, onReasoning\)/);
-  assert.match(convectionNative, /params\.llm\.call\(msgs, opts, onChunk, sig, tools, onReasoning\)/);
+  assert.match(convectionNative, /callModel: \(msgs, opts, onChunk, sig, tools, onReasoning, onToolProgress\)/);
+  assert.match(convectionNative, /params\.llm\.call\(msgs, opts, onChunk, sig, tools, onReasoning, onToolProgress\)/);
   assert.match(convectionNative, /callLLM\([\s\S]*onReasoning,/);
   assert.match(convectionNative, /onEvent\(\{ \.\.\.ev, label \}\)/);
 

@@ -1,0 +1,112 @@
+.ui-glass-picker { min-inline-size: 0; }
+.ui-glass-picker__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 38px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--border-radius-md);
+  background: var(--surface-well);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  text-shadow: var(--glass-small-text-shadow);
+  backdrop-filter: var(--glass-control-filter);
+}
+.ui-glass-picker__trigger span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-glass-picker svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ui-glass-picker__trigger:hover:not(:disabled), .ui-glass-picker__trigger[aria-expanded='true'] {
+  border-color: var(--glass-text-muted);
+  background-color: var(--glass-bg-hover);
+}
+.ui-glass-picker__trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 58%, var(--color-text-primary));
+  outline-offset: 2px;
+}
+.ui-glass-picker__trigger[aria-invalid='true'] { border-color: var(--color-error); }
+.ui-glass-picker__trigger:disabled { cursor: not-allowed; opacity: .55; }
+.ui-glass-picker__trigger svg { transition: rotate var(--motion-panel-exit) var(--ease-emphasized); }
+.ui-glass-picker__trigger[aria-expanded='true'] svg { rotate: 180deg; }
+
+.ui-glass-picker__list {
+  --ui-glass-picker-shift: -5px;
+  --ui-glass-picker-duration: var(--motion-panel-exit);
+  position: fixed;
+  inset: auto;
+  z-index: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--work-frame-radius);
+  background: var(--floating-surface);
+  backdrop-filter: var(--floating-filter);
+  box-shadow: var(--glass-panel-edge), var(--glass-shadow);
+  color: var(--color-text-primary);
+  text-shadow: var(--glass-small-text-shadow);
+  pointer-events: none;
+  translate: 0 var(--ui-glass-picker-shift);
+  transition: translate var(--ui-glass-picker-duration) var(--ease-emphasized),
+    display var(--ui-glass-picker-duration) allow-discrete,
+    overlay var(--ui-glass-picker-duration) allow-discrete;
+}
+.ui-glass-picker__list[data-above='true'] { --ui-glass-picker-shift: 5px; }
+.ui-glass-picker__list:popover-open {
+  --ui-glass-picker-duration: var(--motion-panel-duration);
+  pointer-events: auto;
+  translate: none;
+}
+.ui-glass-picker__options {
+  opacity: 0;
+  transition: opacity var(--ui-glass-picker-duration) var(--ease-emphasized);
+}
+.ui-glass-picker__list:popover-open .ui-glass-picker__options { opacity: 1; }
+@starting-style {
+  .ui-glass-picker__list:popover-open { translate: 0 var(--ui-glass-picker-shift); }
+  .ui-glass-picker__list:popover-open .ui-glass-picker__options { opacity: 0; }
+}
+.ui-glass-picker__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 6px var(--space-2);
+  border-radius: var(--border-radius-sm);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.ui-glass-picker__option[aria-selected='true'] { background: var(--color-accent-subtle); }
+.ui-glass-picker__option[data-active='true'] { background: var(--glass-bg-hover); }
+.ui-glass-picker__option[aria-disabled='true'] { cursor: not-allowed; opacity: .55; }
+.ui-glass-picker__option[data-active='true'][aria-selected='true'] {
+  background: color-mix(in srgb, var(--glass-bg-hover) 54%, var(--color-accent-subtle));
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-glass-picker__trigger svg, .ui-glass-picker__list, .ui-glass-picker__options { transition: none; }
+  .ui-glass-picker__list:popover-open { translate: none; }
+}

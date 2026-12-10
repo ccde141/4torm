@@ -53,6 +53,18 @@ test('legacy tool evidence restores MCP media references and its failure status'
   assert.doesNotMatch(JSON.stringify(context), /base64|data:image/);
 });
 
+test('legacy tool-step history keeps readable reasoning even without an answer', () => {
+  const context = projectMonsoonContext({ messages: [message('legacy', 'assistant', '', {
+    reasoningContent: 'Next inspect the second file.',
+    toolSteps: [{ tool: 'read', args: { path: 'first' }, result: 'first result' }],
+  })] });
+  assert.deepEqual(context, [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'legacy-tool-0', name: 'read', arguments: '{"path":"first"}' }] },
+    { role: 'tool', toolCallId: 'legacy-tool-0', content: 'first result' },
+    { role: 'assistant', content: '', reasoningContent: 'Next inspect the second file.' },
+  ]);
+});
+
 test('current model context includes answered human questions and unclaimed native reasoning', () => {
   const context = projectMonsoonContext({ messages: [
     message('ask', 'assistant', 'Choose a format', { ask: { answered: true, reply: 'Markdown' } }),

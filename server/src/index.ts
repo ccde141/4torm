@@ -8,7 +8,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { storageRoutes } from './routes/storage.js';
 import { skinRoutes } from './routes/skin.js';
@@ -18,36 +19,41 @@ import { skillsRoutes } from './routes/skills.js';
 import { stopActiveTradewindExecution, tradewindRoutes } from './routes/tradewind.js';
 import { convectionRoutes } from './routes/convection.js';
 import { agentWorkspaceRoutes } from './routes/agent-workspace.js';
-import { delegateRoutes } from './routes/delegate.js';
 import { tideRoutes } from './routes/tide.js';
 import { createTideFeature } from './modules/tide/public.js';
 import { internalContext } from './engine/collaboration/internal-context.js';
-import { createMonsoonFeature, createMonsoonCompactionPort, monsoonRoutes } from './modules/monsoon/public.js';
-import { createTradewindFeature } from './modules/tradewind/public.js';
+import { createMonsoonFeature, createMonsoonCompactionPort, createMonsoonWorkRecallSource, monsoonRoutes } from './modules/monsoon/public.js';
+import { bindWorkRecallSource } from './engine/shared/memory-recall/index.js';
+import { createTradewindFeature, createTradewindDelegationTarget, TRADEWIND_DELEGATION_RECEIVER,
+  TradewindCoordinatorTrace, tradewindCoordinatorRoutes } from './modules/tradewind/public.js';
 import { createConvectionFeature } from './modules/convection/public.js';
-import { createCycloneFeature } from './modules/cyclone/public.js';
+import { createCycloneFeature, CYCLONE_DELEGATION_TARGET, CycloneCoordinatorTrace } from './modules/cyclone/public.js';
 import { applyDeveloperMode } from './config/developer-mode.js';
 import { readPublicBrowserOrigin } from './config/browser-origin.js';
 import { installTransportShutdown } from './config/transport-shutdown.js';
 import { installRequestLogging } from './config/request-logger.js';
 import { drainAtomicWrites } from './engine/shared/atomic-io.js';
-import { drainCycloneDispatches, resumeCycloneDispatches } from './engine/cyclone/dispatch-queue.js';
+import { resumeCycloneDispatches, shutdownCycloneDispatches } from './engine/cyclone/dispatch-queue.js';
 import { recoverCycloneContacts, shutdownCycloneContacts } from './engine/cyclone/contact-communication.js';
 import { initMcpManager, shutdownMcpManager } from './engine/shared/mcp-manager.js';
 import { performGracefulShutdown } from './services/graceful-shutdown.js';
+import { claimDataDirectory } from './services/data-directory-lease.js';
+import { recoverStartupState, StartupRecoveryDiagnostics } from './services/startup-recovery.js';
 import { getAllAgentActivities } from './engine/shared/agent-activity.js';
 import { agentAvatarRoutes } from './routes/agent-avatar.js';
 import { executionObserver } from './services/execution-observer.js';
 import { backgroundExecutions } from './services/background-execution.js';
+import { browserRuntime } from './services/browser-runtime.js';
 import { modelRuntimeRoutes } from './routes/model-runtime.js';
 import { taskboardRoutes } from './routes/taskboard.js';
 import { installFrameworkErrorHandler } from './routes/error-handler.js';
 import { collaborationRoutes } from './routes/collaboration.js';
 import { createCollaborationRuntime } from './engine/collaboration/runtime.js';
-import { AgentCollaborationGateway, configureAgentCollaborationGateway, readAgentCollaborationCatalog } from './engine/collaboration/agent-gateway.js';
+import { FeedbackEngine } from './engine/feedback/public.js';
+import { feedbackRoutes } from './routes/feedback.js';
+import { configureAgentCollaborationGateway, readAgentCollaborationCatalog } from './engine/collaboration/agent-gateway.js';
 import { configureDynamicToolNames } from './tools/tool-name-policy.js';
 import { installHumanIdentityPort } from './routes/collaboration-context.js';
-import { loadAgent } from './engine/shared/agent-loader.js';
 import { loadTransportCredentials } from './config/transport.js';
 import { agentRoutes } from './modules/agents/public.js';
 import { createRuntimeSettingsPort } from './modules/runtime-settings/public.js';
@@ -57,11 +63,34 @@ import { createConnectionAccess, readConnectionConfiguration } from './config/co
 import { connectionRoutes } from './routes/connection.js';
 import { drainProviderWrites } from './model-runtime/config/provider-store.js';
 import { toolMediaRoutes } from './routes/tool-media.js';
+import { delegationSettingsRoutes } from './routes/delegation-settings.js';
+import { cycloneCoordinatorRoutes } from './routes/cyclone-coordinator.js';
+import { createDelegationObservation } from './engine/delegation/observation.js';
+import { isSessionDelegationOwner } from './engine/delegation/public.js';
+import { createFeatureDelegationRuntime, type CoordinatorObservationPort } from './services/feature-delegation.js';
 
 applyDeveloperMode();
 // Validate before allocating transport/runtime resources; this setting grants no identity.
 readPublicBrowserOrigin();
 const connectionConfig = readConnectionConfiguration();
+type ShutdownSource = 'SIGINT' | 'SIGTERM' | 'desktop' | 'desktop-disconnected';
+let startupComplete = false;
+let pendingShutdown: ShutdownSource | undefined;
+let shutdownPromise: Promise<void> | null = null;
+
+process.on('SIGINT', () => requestShutdown('SIGINT'));
+process.on('SIGTERM', () => requestShutdown('SIGTERM'));
+const desktopShutdownToken = process.env.FOURTORM_DESKTOP_SHUTDOWN_TOKEN;
+delete process.env.FOURTORM_DESKTOP_SHUTDOWN_TOKEN;
+if (process.connected && desktopShutdownToken && /^[a-f0-9]{64}$/.test(desktopShutdownToken)) {
+  const expected = Buffer.from(desktopShutdownToken, 'hex');
+  process.on('message', (message: { type?: unknown; token?: unknown } | null) => {
+    if (message?.type === '4torm:shutdown' && typeof message.token === 'string' && /^[a-f0-9]{64}$/.test(message.token)
+      && timingSafeEqual(Buffer.from(message.token, 'hex'), expected)) requestShutdown('desktop');
+  });
+  process.on('disconnect', () => requestShutdown('desktop-disconnected'));
+}
+
 // A process-private capability authorizes only server-to-server tool execution.
 process.env.FOURTORM_INTERNAL_TOKEN = randomBytes(32).toString('hex');
 if (!process.env.TOOL_BRIDGE_URL) {
@@ -75,6 +104,7 @@ export const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 export const DATA_DIR = process.env.FOURTORM_DATA_DIR
   ? path.resolve(process.env.FOURTORM_DATA_DIR)
   : path.join(PROJECT_ROOT, 'data');
+await claimDataDirectory(DATA_DIR);
 const transport = await loadTransportCredentials(DATA_DIR);
 process.env.FOURTORM_INTERNAL_CERT_FILE = transport.certPath;
 process.env.FOURTORM_INTERNAL_SERVERNAME = transport.serverName;
@@ -95,8 +125,18 @@ const connectionAccess = createConnectionAccess({
   configuration: connectionConfig,
   internalToken: process.env.FOURTORM_INTERNAL_TOKEN,
   desktopBrowser: Boolean(process.env.FOURTORM_DESKTOP_BRIDGE) && !connectionConfig.accessToken,
+  enabledFeatures: () => collaborationRouter.registeredFeatures(),
 });
 app.addHook('onRequest', connectionAccess.guard);
+
+app.addHook('onRequest', async (_request, reply) => {
+  if (shutdownPromise) return reply.status(503).send({
+    error: '服务器正在关闭', errorCode: 'SERVER_SHUTTING_DOWN', errorKind: 'cancelled',
+  });
+  if (!startupComplete) return reply.status(503).send({
+    error: '服务器正在恢复运行记录', errorCode: 'SERVER_STARTING', errorKind: 'unavailable',
+  });
+});
 
 // 全局错误兜底：旧 error 字段兼容，并附加稳定错误身份；未知异常不泄露堆栈。
 installFrameworkErrorHandler(app);
@@ -118,10 +158,18 @@ app.addContentTypeParser(
 );
 
 // 初始化数据目录
-import fs from 'node:fs';
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const monsoonFeature = createMonsoonFeature({ dataDir: DATA_DIR });
+const feedback = new FeedbackEngine();
+const monsoonFeature = createMonsoonFeature({ dataDir: DATA_DIR,
+  branchDelegations: owner => featureDelegation.branchHistory(owner), delegation: {
+  snapshot: owner => featureDelegation.monsoon.snapshot(owner),
+  subscribe: (owner, listener) => featureDelegation.monsoon.subscribe(owner, listener),
+  acknowledge: (owner, id, revision) => featureDelegation.monsoon.acknowledge(owner, id, revision),
+}, collaborationActivity: {
+  open: (scope, context) => feedback.activity.open(scope, context),
+} });
 const monsoonCompaction = createMonsoonCompactionPort(DATA_DIR);
+bindWorkRecallSource(DATA_DIR, createMonsoonWorkRecallSource(DATA_DIR));
 const tideFeature = createTideFeature({ dataDir: DATA_DIR, seasonSessions: monsoonFeature.externalSessions,
   seasonCompaction: async (agentId, sessionId, onNotice, signal) => {
     const prepared = await monsoonCompaction.prepare({ agentId, sessionId });
@@ -131,18 +179,13 @@ const tideFeature = createTideFeature({ dataDir: DATA_DIR, seasonSessions: monso
 const tradewindFeature = createTradewindFeature({ dataDir: DATA_DIR });
 const convectionFeature = createConvectionFeature({ dataDir: DATA_DIR });
 const cycloneFeature = createCycloneFeature({ dataDir: DATA_DIR });
-const crashedMonsoonRuns = await monsoonFeature.runtime.initialize();
-const crashedConvectionRuns = await convectionFeature.runs.initialize();
-const crashedCycloneRuns = await cycloneFeature.runs.initialize();
 const collaborationRouter = createCollaborationRuntime({
   settingsPort: createRuntimeSettingsPort(DATA_DIR),
-  monsoonModule: monsoonFeature.module,
-  tideModule: tideFeature.module,
-  tradewindModule: tradewindFeature.module,
-  convectionModule: convectionFeature.module,
-  cycloneModule: cycloneFeature.module,
+  modules: [monsoonFeature.module, convectionFeature.module, cycloneFeature.module, tradewindFeature.module, tideFeature.module],
   presencePort: { read: getAllAgentActivities },
+  activity: feedback.activity,
 });
+feedback.bindOperations(collaborationRouter);
 cycloneFeature.connectSupervisorRouter(collaborationRouter);
 installRequestLogging(app, [
   monsoonFeature.module.manifest, convectionFeature.module.manifest,
@@ -151,45 +194,70 @@ installRequestLogging(app, [
 tideFeature.scheduler.bindScheduledTrigger(taskId => collaborationRouter.invoke({
   feature: 'tide', method: 'triggerScheduledTask', input: { taskId },
 }, internalContext('tide.scheduler', randomUUID(), 'tide')));
-configureAgentCollaborationGateway(new AgentCollaborationGateway(
-  collaborationRouter, agentId => loadAgent(DATA_DIR, agentId),
-));
+const cycloneCoordinatorTrace = new CycloneCoordinatorTrace(DATA_DIR);
+const tradewindCoordinatorTrace = new TradewindCoordinatorTrace(DATA_DIR);
+const featureDelegation = createFeatureDelegationRuntime(DATA_DIR, collaborationRouter,
+  [CYCLONE_DELEGATION_TARGET, createTradewindDelegationTarget(DATA_DIR)], [TRADEWIND_DELEGATION_RECEIVER], [],
+  new Map<string, CoordinatorObservationPort>([['cyclone', cycloneCoordinatorTrace], ['tradewind', tradewindCoordinatorTrace]]),
+  { resolve: async owner => isSessionDelegationOwner(owner) ? monsoonFeature.delegationSource.model(owner) : undefined });
+feedback.activity.registerSource('delegation', featureDelegation.activity);
+configureAgentCollaborationGateway(featureDelegation.gateway);
 configureDynamicToolNames(() => [...readAgentCollaborationCatalog().map(tool => tool.name),
   ...cycloneFeature.supervisorToolNames()]);
 
-// 启动自愈：释放 Agent 死锁，并把中断的信风运行标记为 crashed
-import { recoverStartupState } from './services/startup-recovery.js';
-const recovery = await recoverStartupState(DATA_DIR);
-await recoverCycloneContacts(DATA_DIR);
-const crashedObservations = await executionObserver.restore(path.join(DATA_DIR, 'runtime', 'execution-observations.json'));
-if (recovery.releasedAgents.length > 0) {
-  console.log(`[startup] 释放死锁 Agent: ${recovery.releasedAgents.join(', ')}`);
-}
-if (recovery.crashedRuns > 0) {
-  console.log(`[startup] 标记异常中断的信风运行: ${recovery.crashedRuns}`);
-}
-if (recovery.removedTempFiles > 0) {
-  console.log(`[startup] 清理原子写残留临时文件: ${recovery.removedTempFiles}`);
-}
-if (recovery.failedCycloneDispatches > 0) {
-  console.log(`[startup] 标记异常中断的气旋派发: ${recovery.failedCycloneDispatches}`);
-}
-if (crashedObservations > 0) console.log(`[startup] 标记异常中断的终端观察: ${crashedObservations}`);
-if (crashedMonsoonRuns > 0) console.log(`[startup] 标记异常中断的季风执行: ${crashedMonsoonRuns}`);
-if (crashedConvectionRuns > 0) {
-  console.log(`[startup] 标记异常中断的对流轮次: ${crashedConvectionRuns}`);
-}
-if (crashedCycloneRuns > 0) {
-  console.log(`[startup] 标记异常中断的气旋执行: ${crashedCycloneRuns}`);
-}
-if (recovery.crashedTideRuns > 0) {
-  console.log(`[startup] 标记异常中断的潮汐执行: ${recovery.crashedTideRuns}`);
+const startupRecovery = new StartupRecoveryDiagnostics(issue => app.log.warn(issue, '启动恢复遇到异常记录或依赖'));
+
+async function recoverServerState(): Promise<void> {
+  const recovery = await recoverStartupState(DATA_DIR, {
+    recoverDeletions: () => tideFeature.tasks.recoverDeletions(),
+    recoverRuns: () => tideFeature.scheduler.recoverRuns(),
+  }, startupRecovery);
+  const [crashedMonsoonRuns, crashedConvectionRuns, crashedCycloneRuns, crashedObservations] = await Promise.all([
+    startupRecovery.run('monsoon-runs', async () => {
+      const crashed = await monsoonFeature.runtime.initialize();
+      startupRecovery.recordIssues('monsoon-runs', monsoonFeature.runtime.recoveryIssues());
+      return crashed;
+    }),
+    startupRecovery.run('convection-runs', async () => {
+      const crashed = await convectionFeature.runs.initialize();
+      startupRecovery.recordIssues('convection-runs', convectionFeature.runs.recoveryIssues());
+      return crashed;
+    }),
+    startupRecovery.run('cyclone-runs', async () => {
+      const crashed = await cycloneFeature.runs.initialize();
+      startupRecovery.recordIssues('cyclone-runs', cycloneFeature.runs.recoveryIssues());
+      return crashed;
+    }),
+    startupRecovery.run('execution-observations', () => executionObserver.restore(
+      path.join(DATA_DIR, 'runtime', 'execution-observations.json'))),
+    startupRecovery.run('cyclone-contacts', () => recoverCycloneContacts(DATA_DIR)),
+    startupRecovery.run('delegation', () => featureDelegation.engine.initialize()),
+  ]);
+  if (recovery.releasedAgents.length > 0) {
+    console.log(`[startup] 释放死锁 Agent: ${recovery.releasedAgents.join(', ')}`);
+  }
+  if (recovery.crashedRuns > 0) console.log(`[startup] 标记异常中断的信风运行: ${recovery.crashedRuns}`);
+  if (recovery.removedTempFiles > 0) console.log(`[startup] 清理原子写残留临时文件: ${recovery.removedTempFiles}`);
+  if (recovery.failedCycloneDispatches > 0) {
+    console.log(`[startup] 标记异常中断的气旋派发: ${recovery.failedCycloneDispatches}`);
+  }
+  if (crashedObservations) console.log(`[startup] 标记异常中断的终端观察: ${crashedObservations}`);
+  if (crashedMonsoonRuns) console.log(`[startup] 标记异常中断的季风执行: ${crashedMonsoonRuns}`);
+  if (crashedConvectionRuns) console.log(`[startup] 标记异常中断的对流轮次: ${crashedConvectionRuns}`);
+  if (crashedCycloneRuns) console.log(`[startup] 标记异常中断的气旋执行: ${crashedCycloneRuns}`);
+  if (recovery.crashedTideRuns > 0) console.log(`[startup] 标记异常中断的潮汐执行: ${recovery.crashedTideRuns}`);
 }
 
 // 注册路由
 await app.register(storageRoutes, { prefix: '/api/storage' });
 await app.register(toolMediaRoutes, { prefix: '/api/tool-media', router: collaborationRouter });
 await app.register(runtimeSettingsRoutes, { prefix: '/api/settings', router: collaborationRouter });
+await app.register(delegationSettingsRoutes, { prefix: '/api/settings', settings: featureDelegation.settings });
+await app.register(cycloneCoordinatorRoutes, { prefix: '/api/cyclone',
+  observation: createDelegationObservation(DATA_DIR), router: collaborationRouter, trace: cycloneCoordinatorTrace });
+await app.register(tradewindCoordinatorRoutes, { prefix: '/api/tradewind',
+  observation: createDelegationObservation(DATA_DIR), trace: tradewindCoordinatorTrace,
+  sourceTitle: monsoonFeature.delegationSource.title, recentRuns: tradewindFeature.recentRuns });
 await app.register(taskboardRoutes, { prefix: '/api/taskboard' });
 await app.register(modelRuntimeRoutes, { prefix: '/api/model-runtime' });
 await app.register(skinRoutes, { prefix: '/skin' });
@@ -203,7 +271,6 @@ await app.register(convectionRoutes, {
   prefix: '/api/convection', router: collaborationRouter, feature: convectionFeature,
 });
 await app.register(agentWorkspaceRoutes, { prefix: '/api/chat' });
-await app.register(delegateRoutes, { prefix: '/api/delegate' });
 await app.register(monsoonRoutes, {
   prefix: '/api/conversation', feature: monsoonFeature, router: collaborationRouter,
 });
@@ -216,6 +283,7 @@ await app.register(collaborationRoutes, {
   prefix: '/api/collaboration',
   router: collaborationRouter,
 });
+await app.register(feedbackRoutes, { prefix: '/api/feedback', feedback });
 import { mcpRoutes } from './routes/mcp';
 await app.register(mcpRoutes, { prefix: '/api/mcp' });
 import { cycloneRoutes } from './routes/cyclone';
@@ -237,17 +305,8 @@ await app.register(cycloneActivityRoutes, {
 import { memoryRoutes } from './routes/memory';
 await app.register(memoryRoutes, { prefix: '/api/memory' });
 
-// 启动潮汐调度器（必须在路由注册后，确保 unlock hook 注册前没有 unlock 触发）
-tideFeature.scheduler.start();
-
-// 初始化 MCP Manager（连接外部 MCP server）
-initMcpManager(DATA_DIR)
-  .catch(e => console.error('[MCP] init failed:', e.message))
-  .finally(() => resumeCycloneDispatches(DATA_DIR)
-    .catch(e => console.error('[cyclone] 恢复异步派发失败:', e.message)));
-
 // 健康检查
-app.get('/api/health', async () => ({ status: 'ok', ts: Date.now() }));
+app.get('/api/health', async () => ({ ...startupRecovery.health(), ts: Date.now() }));
 
 // 文档站（VitePress 构建产物）自托管在 /docs/。
 // dev：Fastify 在 :3001，前端经 Vite 代理 /docs → 此处；prod：与应用同进程托管。
@@ -282,26 +341,40 @@ if (SERVE_STATIC && fs.existsSync(DIST_DIR)) {
 }
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
-let shutdownPromise: Promise<void> | null = null;
 
-function requestShutdown(signal: 'SIGINT' | 'SIGTERM'): void {
+function requestShutdown(signal: ShutdownSource): void {
   if (shutdownPromise) return;
+  if (!startupComplete) {
+    pendingShutdown ??= signal;
+    return;
+  }
   console.log(`[shutdown] 收到 ${signal}，开始排空运行时写入`);
   shutdownPromise = performGracefulShutdown({
-    stopScheduler: () => tideFeature.scheduler.stop(),
-    stopMonsoon: () => monsoonFeature.runtime.shutdown(),
+    stopScheduler: () => tideFeature.scheduler.beginShutdown(),
+    stopMonsoon: async () => {
+      const results = await Promise.allSettled([monsoonFeature.runtime.shutdown(), featureDelegation.dispose()]);
+      const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, '季风或委托执行收尾失败');
+    },
     stopTradewind: stopActiveTradewindExecution,
     drainTide: () => tideFeature.scheduler.drain(),
     drainCyclone: async () => {
-      await cycloneFeature.shutdown();
-      await shutdownCycloneContacts(DATA_DIR);
-      await drainCycloneDispatches();
+      const results = await Promise.allSettled([
+        cycloneFeature.shutdown(), shutdownCycloneContacts(DATA_DIR), shutdownCycloneDispatches(DATA_DIR),
+      ]);
+      const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, '气旋子任务收尾失败');
     },
     drainConvection: () => convectionFeature.discussionRounds.shutdown(),
     stopBackgroundExecutions: () => backgroundExecutions.shutdown(),
+    stopBrowserExecutions: () => browserRuntime.shutdown(),
     drainWrites: async () => {
-      await Promise.all([executionObserver.flush(), drainProviderWrites()]);
+      const results = await Promise.allSettled([
+        executionObserver.flush(), drainProviderWrites(), drainAtomicWrites(),
+      ]);
       await drainAtomicWrites();
+      const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, '运行记录或配置写入收尾失败');
     },
     shutdownMcp: shutdownMcpManager,
     closeServer: () => app.close(),
@@ -314,16 +387,33 @@ function requestShutdown(signal: 'SIGINT' | 'SIGTERM'): void {
   });
 }
 
-process.once('SIGINT', () => requestShutdown('SIGINT'));
-process.once('SIGTERM', () => requestShutdown('SIGTERM'));
-
 try {
   // Local mode remains loopback-only; a public listener requires configured identity.
   await app.listen({ port: PORT, host: connectionConfig.host });
-  console.log(`4torm HTTPS/2 server listening on :${PORT}`);
+  if (!pendingShutdown) await recoverServerState();
 } catch (err) {
   app.log.error(err);
   process.exit(1);
+}
+startupComplete = true;
+if (pendingShutdown) {
+  requestShutdown(pendingShutdown);
+} else {
+  // Routes and recovery must both be ready before background producers begin.
+  if (!startupRecovery.failed('tide-runs') && !startupRecovery.failed('agent-locks')) tideFeature.scheduler.start();
+  void initMcpManager(DATA_DIR)
+    .catch(error => console.error('[MCP] init failed:', error.message))
+    .finally(async () => {
+      if (!shutdownPromise && !startupRecovery.failed('cyclone-dispatches') && !startupRecovery.failed('cyclone-runs')
+        && !startupRecovery.failed('agent-locks')) {
+        await startupRecovery.run('cyclone-dispatch-resume', () => resumeCycloneDispatches(DATA_DIR));
+      }
+    });
+  const address = app.server.address();
+  console.log(`4torm HTTPS/2 server listening on :${typeof address === 'object' && address ? address.port : PORT}`);
+  if (!startupRecovery.failed('delegation') && !startupRecovery.failed('agent-locks')) {
+    await startupRecovery.run('delegation-monitoring', () => featureDelegation.restoreOperations());
+  }
 }
 
 export { app };

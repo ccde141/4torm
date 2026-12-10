@@ -20,8 +20,7 @@ export default function DispatchIndex({ dispatches, onSelect }: {
         {t('cyclone.dispatch.index')}
         {pending > 0 && <span className="cyclone-dispatch-index__count">{pending}</span>}
       </button>
-      {open && (
-        <div className="cyclone-dispatch-index__menu" role="menu">
+        <div className="cyclone-dispatch-index__menu" role="menu" hidden={!open} inert={!open}>
           {dispatches.length === 0 && <div className="cyclone-dispatch-index__empty">{t('cyclone.dispatch.indexEmpty')}</div>}
           {[...dispatches].reverse().map(item => (
             <button key={item.id} type="button" role="menuitem" onClick={() => { setOpen(false); onSelect(item); }}>
@@ -30,7 +29,6 @@ export default function DispatchIndex({ dispatches, onSelect }: {
             </button>
           ))}
         </div>
-      )}
     </div>
   );
 }

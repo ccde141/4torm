@@ -40,6 +40,6 @@ test('stopping after a committed boundary preserves both segments and informs th
   assert.match(modelContext.at(-1)!.content, /原始证据/);
   assert.doesNotMatch(modelContext.at(-1)!.content, /原始思考/);
   assert.equal(modelContext.at(-1)!.origin, 'framework');
-  editConvectionDisplay(restored, 0, '修订真实要求');
+  editConvectionDisplay(restored, restored.publicMessages[0].recordId!, '修订真实要求');
   assert.equal(restored.publicMessages[0].content, '修订真实要求');
 });

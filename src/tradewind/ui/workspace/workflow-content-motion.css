@@ -1,0 +1,27 @@
+:root:active-view-transition-type(tradewind-panel-arrival) { view-transition-name: none; }
+:root:active-view-transition-type(tradewind-panel)::view-transition { pointer-events: none; }
+:root:active-view-transition-type(tradewind-panel)::view-transition-group(*) { animation: none; }
+:root:active-view-transition-type(tradewind-panel):not(:active-view-transition-type(tradewind-panel-arrival))
+  [data-tradewind-panel-departure] {
+  view-transition-name: match-element;
+  view-transition-class: tradewind-panel-label;
+}
+:root:active-view-transition-type(tradewind-panel)::view-transition-old(*.tradewind-panel-label) {
+  mix-blend-mode: normal;
+  animation: workspace-dissolve-out var(--motion-panel-duration) var(--ease-workspace-out) both;
+}
+:root:active-view-transition-type(tradewind-panel)::view-transition-old(root) {
+  clip-path: inset(var(--tradewind-panel-clip));
+  mix-blend-mode: normal;
+  animation: workspace-frame-out var(--motion-panel-duration) var(--ease-workspace-out) both;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Position-only entrance keeps the live glass sampling the wallpaper. */
+  :root:active-view-transition-type(tradewind-panel-arrival) [data-tradewind-panel-arrival] {
+    animation: tradewind-panel-rise var(--motion-panel-duration) var(--ease-emphasized) backwards;
+  }
+}
+@keyframes tradewind-panel-rise {
+  from { translate: 0 var(--motion-slide-distance); }
+  to { translate: none; }
+}

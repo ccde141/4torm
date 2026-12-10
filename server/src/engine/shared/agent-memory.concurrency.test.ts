@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { writeMemory, updateMemory, deleteMemory, listMemory, readMemory } from './agent-memory.js';
+import { createRecallCatalog } from './memory-recall/catalog.js';
 import { agentMemoryDir } from '../../services/data-paths.js';
 
 const agentId = 'agent';
@@ -101,6 +102,78 @@ test('索引缺失时不复用磁盘已有条目的 slug，也不能越界读取
   assert.equal((await readMemory(f.dataDir, agentId, first.slug))?.detail, 'first detail');
   assert.equal((await readMemory(f.dataDir, agentId, second.slug))?.detail, 'second detail');
   await assert.rejects(readMemory(f.dataDir, agentId, '../../outside'), /slug 无效/);
+});
+
+test('多行标签可以保存，随后读取正文与索引得到同一组标签', async t => {
+  const f = await fixture(t);
+  const { slug } = await writeMemory(f.dataDir, agentId, {
+    ...memory('release check'), tags: ['release QA\nregression', 'build|test'],
+  });
+  const [row] = await listMemory(f.dataDir, agentId);
+  assert.deepEqual(row.tags, ['release QA regression', 'build｜test']);
+  assert.deepEqual((await readMemory(f.dataDir, agentId, slug))?.tags, row.tags);
+});
+
+test('索引替换失败时回退正文写入、编辑和删除，重试仍使用原标识与版本', async t => {
+  const f = await fixture(t);
+  const index = path.join(f.directory, 'index.md');
+  const originalRename = fs.rename.bind(fs);
+  let fail = true;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === index && fail) {
+      fail = false;
+      throw Object.assign(new Error('fixture: index replace failed'), { code: 'EIO' });
+    }
+    return originalRename(from, to);
+  });
+
+  await assert.rejects(f.write('release check'), /index replace failed/);
+  assert.equal(await readMemory(f.dataDir, agentId, 'release-check'), null);
+  const { slug } = await f.write('release check');
+  assert.equal(slug, 'release-check');
+  fail = true;
+  await assert.rejects(updateMemory(f.dataDir, agentId, slug, { detail: 'updated', expectedUpdated: now, now }),
+    /index replace failed/);
+  assert.equal((await readMemory(f.dataDir, agentId, slug))?.updated, now);
+  assert.equal((await readMemory(f.dataDir, agentId, slug))?.detail, 'release check');
+  fail = true;
+  await assert.rejects(deleteMemory(f.dataDir, agentId, slug, now), /index replace failed/);
+  assert.equal((await readMemory(f.dataDir, agentId, slug))?.detail, 'release check');
+  assert.deepEqual((await listMemory(f.dataDir, agentId)).map(row => row.slug), [slug]);
+  await deleteMemory(f.dataDir, agentId, slug, now);
+  assert.deepEqual(await listMemory(f.dataDir, agentId), []);
+});
+
+test('重启后首次读取会恢复尚未提交的记忆正文和索引', async t => {
+  const f = await fixture(t);
+  const { slug } = await f.write('original', 'previous detail');
+  const entry = path.join(f.directory, `${slug}.md`);
+  const index = path.join(f.directory, 'index.md');
+  const journal = path.join(f.directory, '.memory-undo.json');
+  const beforeEntry = await fs.readFile(entry, 'utf8');
+  const beforeIndex = await fs.readFile(index, 'utf8');
+  await fs.writeFile(journal, JSON.stringify({ version: 1, slug, entry: beforeEntry, index: beforeIndex }));
+  await fs.writeFile(entry, beforeEntry.replace('previous detail', 'uncommitted detail'));
+  await fs.writeFile(index, beforeIndex.replaceAll('original', 'uncommitted'));
+
+  assert.equal((await readMemory(f.dataDir, agentId, slug))?.detail, 'previous detail');
+  assert.equal(await fs.readFile(index, 'utf8'), beforeIndex);
+  assert.equal(await fs.readFile(entry, 'utf8'), beforeEntry);
+  await assert.rejects(fs.access(journal), { code: 'ENOENT' });
+});
+
+test('主动召回先恢复上次尚未提交的删除，再返回同版本正文', async t => {
+  const f = await fixture(t);
+  const { slug } = await f.write('release check', 'previous detail');
+  const entry = path.join(f.directory, `${slug}.md`);
+  const index = path.join(f.directory, 'index.md');
+  await fs.writeFile(path.join(f.directory, '.memory-undo.json'), JSON.stringify({
+    version: 1, slug, entry: await fs.readFile(entry, 'utf8'), index: await fs.readFile(index, 'utf8'),
+  }));
+  await fs.rm(entry);
+  const record = await createRecallCatalog(f.dataDir).read(agentId, `memory:${slug}`);
+  assert.equal(record?.content, 'previous detail');
+  assert.ok(record?.revision);
 });
 
 test('损坏的记忆条目与不存在的条目明确区分，编辑不会覆盖损坏原文', async t => {

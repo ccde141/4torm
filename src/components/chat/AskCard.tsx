@@ -15,6 +15,9 @@ const statusKeys = {
  * - answered=true 后变为静态已回复状态
  */
 export interface AskCardProps {
+  messageId?: string;
+  sourceRunId?: string;
+  historical?: boolean;
   question: string;
   options?: string[];
   answered: boolean;
@@ -25,7 +28,7 @@ export interface AskCardProps {
   onReply: (answer: string) => void;
 }
 
-export default function AskCard({ question, options, answered, reply, status, statusDetail,
+export default function AskCard({ messageId, sourceRunId, question, options, answered, reply, status, statusDetail, historical,
   onCheck, onReply }: AskCardProps) {
   const { t } = useLocale();
   const blocked = status === 'checking' || status === 'submitting'
@@ -37,7 +40,7 @@ export default function AskCard({ question, options, answered, reply, status, st
   };
 
   return (
-    <div className="chat__message chat__message--assistant">
+    <div className="chat__message chat__message--assistant" data-monsoon-reply-run={sourceRunId} data-question-id={messageId}>
       <div className="chat__bubble" style={{
         minWidth: '280px', maxWidth: '500px',
         border: '1px solid var(--glass-border)',
@@ -60,6 +63,10 @@ export default function AskCard({ question, options, answered, reply, status, st
             color: 'var(--color-accent)',
           }}>
             ✓ {reply}
+          </div>
+        ) : historical ? (
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
+            {options?.join(' / ')}
           </div>
         ) : (
           /* 待回复状态 */

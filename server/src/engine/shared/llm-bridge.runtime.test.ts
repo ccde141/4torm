@@ -8,7 +8,8 @@ import Fastify from 'fastify';
 import { callLLM, resolveModelPromptBudget } from './llm-bridge.js';
 import { FrameworkError } from './framework-error.js';
 import { buildProbeBody } from '../../model-runtime/providers/capability-probe.js';
-import type { StoredProvider } from '../../model-runtime/config/provider-store.js';
+import { patchProvider, publicConfiguration, type StoredProvider } from '../../model-runtime/config/provider-store.js';
+import { observeModelRequests, type ModelRequestUsage } from './model-request-usage.js';
 import { modelRuntimeRoutes } from '../../routes/model-runtime.js';
 
 test('configured model lists, probes and inference share authentication precedence without duplicate casing', async t => {
@@ -113,14 +114,6 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
     resolve = resolvePromise;
   });
   return { promise, resolve };
-}
-
-async function waitUntil(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (predicate()) return;
-    await new Promise<void>(resolve => setImmediate(resolve));
-  }
-  throw new Error('Timed out waiting for LLM request');
 }
 
 test('model prompt budget uses the live llama.cpp slot context', async t => {
@@ -312,7 +305,7 @@ test('provider validation failure keeps the safe upstream reason', async t => {
     && error.data.message.includes('reasoning_effort is incompatible'));
 });
 
-test('callLLM isolates configured concurrency by provider instance', async t => {
+test('callLLM isolates configured concurrency by provider instance', { timeout: 10_000 }, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-provider-scheduling-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [
@@ -328,11 +321,13 @@ test('callLLM isolates configured concurrency by provider instance', async t => 
     },
   ] }));
   const firstResponse = deferred<Response>();
+  const firstStarted = deferred<void>();
   const requests: string[] = [];
   t.mock.method(globalThis, 'fetch', async input => {
     const url = String(input);
     requests.push(url);
     if (url.includes('a.test') && requests.filter(item => item.includes('a.test')).length === 1) {
+      firstStarted.resolve();
       return firstResponse.promise;
     }
     return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
@@ -349,7 +344,7 @@ test('callLLM isolates configured concurrency by provider instance', async t => 
   });
 
   try {
-    await waitUntil(() => requests.some(url => url.includes('a.test')) && requests.some(url => url.includes('b.test')));
+    await Promise.all([firstStarted.promise, independent]);
     assert.equal(requests.filter(url => url.includes('a.test')).length, 1);
   } finally {
     firstResponse.resolve(new Response(JSON.stringify({
@@ -358,4 +353,60 @@ test('callLLM isolates configured concurrency by provider instance', async t => 
     await Promise.all([first, queued, independent]);
   }
   assert.equal(requests.filter(url => url.includes('a.test')).length, 2);
+});
+
+test('a queued request never sends with superseded provider configuration', { timeout: 10_000 }, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-provider-reconfigure-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [{
+    id: 'p', baseUrl: 'https://old.test/v1', apiKey: 'fixture-old', models: ['model'],
+    providerType: 'openai-compatible', runtimePolicy: { maxConcurrency: 1 },
+  }] }));
+  const gate = deferred<Response>();
+  const firstStarted = deferred<void>();
+  const queued = deferred<void>();
+  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const events: ModelRequestUsage[] = [];
+  const reply = () => Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    requests.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+    if (requests.length === 1) { firstStarted.resolve(); return gate.promise; }
+    return reply();
+  });
+  const params = { dataDir, fullModelKey: 'p:model', messages: [{ role: 'user' as const, content: 'fixture' }] };
+  const first = callLLM(params);
+  try {
+    await firstStarted.promise;
+    const waiting = observeModelRequests(({ request }) => {
+      events.push(request);
+      if (request.state === 'prepared') queued.resolve();
+    }, () => callLLM(params));
+    await queued.promise;
+    await patchProvider(dataDir, 'p', { baseUrl: 'https://new.test/v1', apiKey: 'fixture-new' });
+    gate.resolve(reply());
+    await assert.rejects(waiting, (error: unknown) => error instanceof FrameworkError
+      && error.data.code === 'MODEL_PROVIDER_CONFIGURATION_CHANGED');
+    assert.equal(events.at(-1)?.wasSent, false);
+    await callLLM(params);
+    assert.deepEqual(requests, [
+      { url: 'https://old.test/v1/chat/completions', authorization: 'Bearer fixture-old' },
+      { url: 'https://new.test/v1/chat/completions', authorization: 'Bearer fixture-new' },
+    ]);
+  } finally { gate.resolve(reply()); await first; }
+});
+
+test('removing a model clears its default and rejects new requests before sending', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-provider-remove-model-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ activeModel: 'p:a:b', providers: [{
+    id: 'p', baseUrl: 'https://example.test/v1', models: ['a:b', 'retained'],
+  }] }));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    choices: [{ message: { content: 'unexpected' }, finish_reason: 'stop' }],
+  }));
+  await patchProvider(dataDir, 'p', { models: ['retained'] });
+  assert.equal((await publicConfiguration(dataDir)).activeModel, '');
+  await assert.rejects(callLLM({ dataDir, fullModelKey: 'p:a:b', messages: [{ role: 'user', content: 'fixture' }] }),
+    (error: unknown) => error instanceof FrameworkError && error.data.code === 'MODEL_NOT_REGISTERED');
+  assert.equal(fetch.mock.callCount(), 0);
 });

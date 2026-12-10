@@ -103,17 +103,23 @@ function MeetingFields({ config, onChange, nodes, currentNodeId }: SimpleFieldPr
   const { t } = useLocale();
   const { agents, error } = useTradewindAgents();
   const chairAgentId = (config.chairAgentId as string) ?? '';
+  const chair = agents.find(agent => agent.id === chairAgentId);
   const participantNodeIds = (config.participantNodeIds as string[]) ?? [];
   const agentNodes = nodes.filter(node => node.type === 'agent' && node.id !== currentNodeId);
   const toggleParticipant = (id: string) => onChange('participantNodeIds', participantNodeIds.includes(id)
     ? participantNodeIds.filter(nodeId => nodeId !== id) : [...participantNodeIds, id]);
   return <>
     <div className="tw-config__field">
-      <label className="tw-config__label">{t('tradewind.config.chair')}</label>
-      <select className="tw-config__select" value={chairAgentId} onChange={e => onChange('chairAgentId', e.target.value)}>
+      <label className="tw-config__label" htmlFor={`meeting-chair-${currentNodeId}`}>{t('tradewind.config.chair')}</label>
+      <select id={`meeting-chair-${currentNodeId}`} className="tw-config__select" value={chairAgentId} required onChange={e => onChange('chairAgentId', e.target.value)}>
         <option value="">{t('tradewind.config.selectChair')}</option>
-        {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        {chairAgentId && !chair && <option value={chairAgentId} disabled>{t('tradewind.config.chairUnavailable')}</option>}
+        {agents.map(agent => <option key={agent.id} value={agent.id} disabled={!agent.model.trim()}>
+          {agent.name}{!agent.model.trim() ? ` · ${t('tradewind.config.chairMissingModel')}` : ''}
+        </option>)}
       </select>
+      <span className="tw-config__hint">{t('tradewind.config.chairHint')}</span>
+      {chair && <span className="tw-config__hint">{chair.model || t('tradewind.config.chairMissingModel')}</span>}
       {error && <span className="tw-config__hint">{error}</span>}
     </div>
     <div className="tw-config__field">

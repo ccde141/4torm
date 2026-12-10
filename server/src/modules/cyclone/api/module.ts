@@ -7,6 +7,8 @@ import { CycloneOperationCatalog } from '../application/operation-catalog.js';
 import type { CycloneRuntimeSource } from '../domain/operation-snapshot.js';
 import type { CycloneCommands } from '../application/execution-commands.js';
 import { cycloneControlHandlers, cycloneControlManifests } from './control-methods.js';
+import { cycloneAgentContextHandlers, cycloneAgentContextManifests } from './agent-context-methods.js';
+import { cycloneAgentAskHandlers, cycloneAgentAskManifests } from './agent-ask-methods.js';
 import { snapshotOperationHandler } from '../../../engine/collaboration/operation-handler.js';
 import type { CycloneWorkshopService } from '../application/workshop-service.js';
 import { cycloneWorkshopHandlers, cycloneWorkshopManifests } from './workshop-methods.js';
@@ -54,6 +56,8 @@ import { cycloneSupervisorHandlers, cycloneSupervisorManifests,
 import { cycloneContactHandlers, cycloneContactManifests } from './contact-methods.js';
 import type { CycloneAgentSupervisorService } from '../application/agent-supervisor-service.js';
 import { cycloneAgentSupervisorHandlers, cycloneAgentSupervisorManifests } from './agent-supervisor-methods.js';
+import type { CycloneSeatTaskboardService } from '../application/seat-taskboard-service.js';
+import { cycloneSeatTaskboardHandlers, cycloneSeatTaskboardManifests } from './seat-taskboard-methods.js';
 
 export function createCycloneModule(dependencies: {
   dataDir?: string;
@@ -83,9 +87,15 @@ export function createCycloneModule(dependencies: {
   seatMemory?: CycloneSeatMemoryService;
   agentObservation?: CycloneAgentObservationService;
   agentSupervisor?: CycloneAgentSupervisorService;
+  seatTaskboard?: CycloneSeatTaskboardService;
 }): FeatureModule {
   const catalog = new CycloneOperationCatalog(dependencies.source);
+  const organization = dependencies.agentOrganization;
   return {
+    ...(organization ? { artifact: {
+      readAction: 'read_collaboration_structure',
+      read: (resourceId: string, revision: string) => organization.handoffSnapshot(resourceId, revision),
+    } } : {}),
     manifest: {
       id: 'cyclone', version: 1, title: '气旋',
       agentCapability: CYCLONE_AGENT_CAPABILITY,
@@ -94,6 +104,7 @@ export function createCycloneModule(dependencies: {
       methods: [
         ...(dependencies.supervisor ? cycloneSupervisorManifests() : []),
         ...(dependencies.agentSupervisor ? cycloneAgentSupervisorManifests() : []),
+        ...(dependencies.seatTaskboard ? cycloneSeatTaskboardManifests() : []),
         ...(dependencies.dataDir ? cycloneContactManifests() : []),
         ...cycloneReadManifests(dependencies.activity, dependencies.roomActivity, dependencies.privateActivity),
         ...(dependencies.agentRead ? cycloneAgentReadManifests() : []),
@@ -105,7 +116,9 @@ export function createCycloneModule(dependencies: {
         ...(dependencies.console ? cycloneConsoleManifests() : []),
         ...(dependencies.seatMemory ? cycloneSeatMemoryManifests() : []),
         ...(dependencies.agentObservation ? cycloneAgentObservationManifests() : []),
-        ...cycloneControlManifests(), ...cycloneWorkshopManifests(), ...cycloneSeatManifests(),
+        ...cycloneControlManifests(), ...cycloneAgentContextManifests(Boolean(dependencies.supervisor)),
+        ...cycloneAgentAskManifests(Boolean(dependencies.agentExecution), Boolean(dependencies.supervisor)),
+        ...cycloneWorkshopManifests(), ...cycloneSeatManifests(),
         ...cycloneRoomManifests(),
         ...cycloneChairManifests(),
         ...cycloneCollaborationManifests(Boolean(dependencies.collaborationRounds)),
@@ -126,6 +139,7 @@ export function createCycloneModule(dependencies: {
     handlers: {
       ...(dependencies.supervisor ? cycloneSupervisorHandlers(dependencies.supervisor, dependencies.dataDir) : {}),
       ...(dependencies.agentSupervisor ? cycloneAgentSupervisorHandlers(dependencies.agentSupervisor) : {}),
+      ...(dependencies.seatTaskboard ? cycloneSeatTaskboardHandlers(dependencies.seatTaskboard) : {}),
       ...(dependencies.dataDir ? cycloneContactHandlers(dependencies.dataDir) : {}),
       ...cycloneReadHandlers(dependencies),
       ...(dependencies.agentRead ? cycloneAgentReadHandlers(dependencies.agentRead) : {}),
@@ -138,6 +152,8 @@ export function createCycloneModule(dependencies: {
       ...(dependencies.seatMemory ? cycloneSeatMemoryHandlers(dependencies.seatMemory) : {}),
       ...(dependencies.agentObservation ? cycloneAgentObservationHandlers(dependencies.agentObservation) : {}),
       ...cycloneControlHandlers(dependencies.commands),
+      ...cycloneAgentContextHandlers(dependencies.seats, dependencies.rooms, dependencies.supervisor),
+      ...cycloneAgentAskHandlers(dependencies.agentExecution, dependencies.supervisor),
       ...cycloneWorkshopHandlers(dependencies.workshops),
       ...cycloneSeatHandlers(dependencies.seats),
       ...cycloneRoomHandlers(dependencies.rooms),

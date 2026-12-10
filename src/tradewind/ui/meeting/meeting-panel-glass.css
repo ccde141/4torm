@@ -1,0 +1,237 @@
+.tw-meeting-overlay--glass {
+  --tw-meeting-gutter: clamp(12px, 2.4vw, 30px);
+  --tw-meeting-rule: color-mix(in srgb, var(--color-text-primary) 17%, transparent);
+  --tw-meeting-rail: color-mix(in srgb, var(--color-text-primary) 72%, var(--color-accent));
+  --tw-meeting-human-edge: rgb(246 248 252 / .9);
+  --tw-meeting-technical-fill: rgb(16 24 32 / .78);
+  --tw-meeting-technical-rule: rgb(198 215 229 / .18);
+  background: transparent;
+  backdrop-filter: none;
+  animation: mo-fade-in var(--duration-fast) var(--ease-smooth) backwards;
+}
+
+/* Composite the scrim and the panel together, behind the public and private messages. */
+.tw-meeting-backdrop {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: rgb(10 17 25 / .28);
+  backdrop-filter: blur(calc(4px * var(--glass-blur-scale)));
+}
+
+.tw-meeting-backdrop::before,
+.tw-meeting-overlay--glass .tw-meeting-panel {
+  width: min(1000px, calc(100% - 2 * var(--tw-meeting-gutter)));
+  height: min(820px, calc(100dvh - 2 * var(--tw-meeting-gutter)));
+}
+
+.tw-meeting-backdrop::before {
+  content: '';
+  border-radius: var(--border-radius-lg);
+  background: linear-gradient(145deg, rgb(225 237 250 / .075), transparent 64%), rgb(19 26 34 / .52);
+  backdrop-filter: var(--floating-filter);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border-color: var(--tw-meeting-rule);
+  background: transparent;
+  box-shadow: inset 0 1px 0 rgb(224 239 255 / .12), 0 18px 60px rgb(0 0 0 / .28);
+  text-shadow: var(--glass-small-text-shadow);
+  animation: none;
+}
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__header, .tw-meeting-panel__conversation-head,
+  .tw-meeting-panel__rail, .tw-meeting-panel__participants) {
+  flex: none;
+  border-color: var(--tw-meeting-rule);
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__status, .tw-meeting-panel__input-area) { flex: none; }
+
+.tw-meeting-overlay--glass .tw-meeting-panel__header {
+  min-height: 62px;
+  gap: var(--space-3);
+}
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__title, .tw-meeting-panel__eyebrow) {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__title {
+  font-size: var(--text-lg);
+  color: var(--color-text-primary);
+  text-shadow: var(--glass-panel-text-shadow);
+}
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__eyebrow, .tw-meeting-panel__rail-label, .tw-meeting-panel__rail-foot,
+  .tw-meeting-panel__nav-copy small, .tw-meeting-panel__conversation-head small) {
+  font-size: var(--text-xs);
+  color: var(--glass-text-secondary);
+  letter-spacing: normal;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__header-state {
+  margin: 0;
+  border-color: var(--tw-meeting-rule);
+  color: var(--glass-text-secondary);
+  white-space: nowrap;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__header-state--active { color: var(--color-accent); }
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__close, .tw-meeting-panel__nav-item, .tw-meeting-panel__nav-icon,
+  .tw-meeting-panel__participant, .tw-meeting-panel__participant-add, .tw-meeting-panel__composer, .tw-meeting-msg) {
+  border: 1px solid var(--tw-meeting-rule);
+  background: var(--glass-panel-surface);
+  box-shadow: var(--glass-panel-edge);
+  color: var(--color-text-primary);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__close {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--border-radius-md);
+  font: 20px/1 var(--font-sans);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__close:hover { transform: none; background: rgb(255 255 255 / .11); }
+.tw-meeting-overlay--glass .tw-meeting-panel__nav-item:hover { background: rgb(255 255 255 / .075); }
+.tw-meeting-overlay--glass .tw-meeting-panel__nav-item--active {
+  border-color: color-mix(in srgb, var(--tw-meeting-rule) 60%, var(--color-accent));
+  background: linear-gradient(100deg, var(--color-accent-subtle), transparent 76%), var(--glass-panel-surface);
+  box-shadow: inset 2px 0 0 var(--color-accent), var(--glass-panel-edge);
+}
+
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__workspace, .tw-meeting-panel__messages, .tw-meeting-panel__input) { min-width: 0; }
+.tw-meeting-overlay--glass .tw-meeting-panel__messages {
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(177 194 211 / .52) transparent;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__participant-add { max-width: 45%; }
+.tw-meeting-overlay--glass .tw-meeting-panel__participant-add option { background: var(--color-bg-primary); }
+.tw-meeting-overlay--glass .tw-meeting-panel__composer { padding: var(--space-2); }
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__nav-item, .tw-meeting-panel__composer) {
+  backdrop-filter: var(--glass-inset-filter); -webkit-backdrop-filter: var(--glass-inset-filter);
+}
+.tw-meeting-overlay--glass :is(.tw-meeting-panel__close, .tw-meeting-panel__participant-add) {
+  backdrop-filter: var(--glass-control-filter); -webkit-backdrop-filter: var(--glass-control-filter);
+}
+.tw-meeting-overlay--glass .tw-meeting-panel__composer:focus-within {
+  border-color: var(--glass-border-hover);
+  box-shadow: var(--glass-panel-edge), 0 0 0 2px var(--color-accent-subtle);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-panel__input::placeholder { color: var(--glass-text-secondary); }
+
+.tw-meeting-overlay--glass .tw-meeting-msg {
+  position: relative;
+  min-width: 0;
+  max-width: 94%;
+  border-radius: var(--border-radius-lg);
+  text-shadow: var(--glass-panel-text-shadow);
+  overflow-wrap: anywhere;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg:not(.tw-meeting-msg--user) {
+  margin-inline-start: var(--space-4);
+  max-width: calc(100% - var(--space-4));
+  border-start-start-radius: var(--border-radius-sm);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg:not(.tw-meeting-msg--user)::before,
+.tw-meeting-overlay--glass .tw-meeting-msg::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg:not(.tw-meeting-msg--user)::before {
+  inset-block: 14px 3px;
+  inset-inline-start: -12px;
+  width: 7px;
+  border-inline-start: 1px solid var(--tw-meeting-rail);
+  border-block-end: 1px solid var(--tw-meeting-rail);
+  border-end-start-radius: 5px;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg:not(.tw-meeting-msg--user)::after {
+  inset-block-start: 10px;
+  inset-inline-start: -14px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tw-meeting-rail);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg--user {
+  max-width: min(85%, 45rem);
+  border-start-end-radius: var(--border-radius-sm);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg--user::after {
+  inset: -1px;
+  border: 1px solid var(--tw-meeting-human-edge);
+  border-inline-end-width: 2px;
+  border-radius: inherit;
+  mask-image: linear-gradient(to left, #000 3px, rgb(0 0 0 / .72) 10px, transparent 24px);
+}
+
+.tw-meeting-overlay--glass .tw-meeting-msg__speaker { color: var(--glass-text-secondary); }
+.tw-meeting-overlay--glass .tw-meeting-msg__content { white-space: normal; }
+.tw-meeting-overlay--glass :is(.tw-meeting-think, .tw-meeting-tool) { background: var(--glass-panel-surface); }
+.tw-meeting-overlay--glass :is(.tw-meeting-think__body, .tw-meeting-tool__detail) { background: rgb(12 19 27 / .22); }
+.tw-meeting-overlay--glass :is(.tw-meeting-think__trigger, .tw-meeting-tool__header):hover { background: rgb(255 255 255 / .055); }
+.tw-meeting-overlay--glass .tw-meeting-tool__name { color: var(--glass-text-secondary); overflow-wrap: anywhere; }
+.tw-meeting-overlay--glass .md-rendered pre:has(> .md-code-block) { display: contents; }
+.tw-meeting-overlay--glass :is(.tw-meeting-tool__section pre, .tw-meeting-tool__diff, .md-code-block) {
+  min-width: 0;
+  border: 1px solid var(--tw-meeting-technical-rule);
+  border-radius: var(--border-radius-sm);
+  background: var(--tw-meeting-technical-fill);
+  text-shadow: none;
+}
+
+.tw-meeting-overlay--glass .tw-meeting-tool__diff { overflow: auto; max-height: 320px; }
+.tw-meeting-overlay--glass .md-code-block__header { background: transparent; border-block-end-color: var(--tw-meeting-technical-rule); }
+.tw-meeting-overlay--glass .md-code-block > .md-code-block__body { margin: 0; background: transparent; }
+
+.tw-meeting-overlay--glass :is(button, select):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+@media (max-width: 720px) {
+  .tw-meeting-overlay--glass .tw-meeting-panel__body { flex-direction: column; }
+  .tw-meeting-overlay--glass .tw-meeting-panel__rail {
+    width: auto;
+    flex-direction: row;
+    padding: var(--space-2) var(--space-3);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--tw-meeting-rule);
+  }
+  .tw-meeting-overlay--glass .tw-meeting-panel__nav-item { flex: 1; min-width: 0; min-height: 40px; justify-content: flex-start; }
+  .tw-meeting-overlay--glass .tw-meeting-panel__nav-copy { display: flex; }
+  .tw-meeting-overlay--glass :is(.tw-meeting-panel__nav-copy small, .tw-meeting-panel__rail-spacer) { display: none; }
+  .tw-meeting-overlay--glass .tw-meeting-panel__nav-icon { width: 22px; height: 22px; }
+  .tw-meeting-overlay--glass .tw-meeting-panel__header { padding-inline: var(--space-3); }
+  .tw-meeting-overlay--glass .tw-meeting-panel__title { font-size: var(--text-base); }
+  .tw-meeting-overlay--glass .tw-meeting-panel__input-area { padding: var(--space-2) var(--space-3) var(--space-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw-meeting-overlay--glass, .tw-meeting-overlay--glass :is(.tw-meeting-msg, .tw-meeting-panel__participant) { animation: none; }
+}

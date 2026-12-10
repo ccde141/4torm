@@ -5,8 +5,8 @@ import { frameworkError } from '../shared/framework-error.js';
 import { cycloneRoot } from '../../services/data-paths.js';
 import type { WorkshopData, WorkshopSummary } from './types.js';
 
-const indexQueues = new Map<string, Promise<void>>();
-const workshopQueues = new Map<string, Promise<void>>();
+const indexQueues = new Map<string, Promise<unknown>>();
+const workshopQueues = new Map<string, Promise<unknown>>();
 const loadedSnapshots = new WeakMap<WorkshopData, WorkshopData>();
 
 export function workshopDir(dataDir: string, id: string): string {
@@ -110,6 +110,17 @@ export async function mutateWorkshop(
   return result;
 }
 
+/** Serialize a workshop-owned write against deletion without rewriting workshop metadata. */
+export function withExistingWorkshop<T>(dataDir: string, id: string, action: () => Promise<T>): Promise<T> {
+  return enqueue(workshopQueues, workshopMetaFile(dataDir, id), async () => {
+    if (!await loadWorkshop(dataDir, id)) throw frameworkError({
+      code: 'CYCLONE_WORKSHOP_NOT_FOUND', kind: 'not_found', message: '工作室不存在',
+      source: 'cyclone.store', retryable: false,
+    });
+    return action();
+  });
+}
+
 export async function listWorkshops(dataDir: string): Promise<WorkshopSummary[]> {
   const summaries: WorkshopSummary[] = [];
   for (const id of await readIndex(dataDir)) {
@@ -192,15 +203,15 @@ async function assertNoLegacyQuarantine(file: string): Promise<void> {
   }
 }
 
-async function enqueue(
-  queues: Map<string, Promise<void>>,
+async function enqueue<T>(
+  queues: Map<string, Promise<unknown>>,
   key: string,
-  operation: () => Promise<void>,
-): Promise<void> {
+  operation: () => Promise<T>,
+): Promise<T> {
   const previous = queues.get(key) ?? Promise.resolve();
   const current = previous.catch(() => {}).then(operation);
   queues.set(key, current);
-  try { await current; } finally { if (queues.get(key) === current) queues.delete(key); }
+  try { return await current; } finally { if (queues.get(key) === current) queues.delete(key); }
 }
 
 function isStringArray(value: unknown): value is string[] {

@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { createCycloneFeature } from '../api/factory.js';
 import { loadAgent } from '../../../engine/shared/agent-loader.js';
+import { execMemoryTool } from '../../../engine/shared/agent-memory.js';
 import { loadSeat } from '../../../engine/cyclone/seat-store.js';
+import { saveSeatMemory } from '../../../engine/cyclone/seat-memory.js';
 import { loadRoom } from '../../../engine/cyclone/room-store.js';
-import { loadSupervisor } from '../../../engine/cyclone/supervisor-store.js';
+import { loadSupervisor, mutateSupervisor } from '../../../engine/cyclone/supervisor-store.js';
 import { buildSeatRequestContext } from '../../../engine/cyclone/current-input.js';
 import { buildSupervisorRequestContext } from '../../../engine/cyclone/supervisor-runner.js';
 import { buildChairPrompt } from '../../../engine/cyclone/seat-prompt.js';
@@ -29,12 +31,24 @@ test('Cyclone manual targets reuse their seat, chair and supervisor request iden
   const seat = await feature.workshops.addSeat({ workshopId: workshop.id, agentId: 'worker', title: 'Evidence' });
   const room = await feature.rooms.create({ workshopId: workshop.id, title: 'Review' });
   await feature.supervisor.configure(workshop.id, { agentId: 'worker', rolePrompt: 'Track project delivery.' });
+  await execMemoryTool(dataDir, 'worker', 'cyclone', 'memory_manage', {
+    action: 'create', category: 'feedback', summary: 'Agent sample preference', detail: 'Fixture preference body.',
+  });
+  await saveSeatMemory(dataDir, workshop.id, seat.id, 0, { title: 'Seat sample memory', content: 'Fixture seat body.' });
+  await mutateSupervisor(dataDir, workshop.id, current => {
+    current.memory = [{ id: 'project-memory', title: 'Supervisor sample memory', content: 'Fixture supervisor body.',
+      updatedAt: new Date().toISOString() }];
+    current.memoryRevision = 1;
+  });
   const agent = (await loadAgent(dataDir, 'worker'))!;
   const savedSeat = (await loadSeat(dataDir, workshop.id, seat.id))!;
   const expectedSeat = await buildSeatRequestContext(dataDir, workshop.id, savedSeat, agent);
   const actualSeat = await buildCycloneCompactionContext(dataDir, agent, { workshopId: workshop.id, kind: 'seat', id: seat.id });
   assert.deepEqual(actualSeat.messages, expectedSeat.messages.slice(0, 1));
   assert.deepEqual(actualSeat.tools, expectedSeat.tools);
+  assert.ok(actualSeat.tools?.some(tool => tool.name === 'seat_memory_read'));
+  assert.ok(actualSeat.tools?.some(tool => tool.name === 'memory_manage'));
+  assert.doesNotMatch(actualSeat.messages[0].content, /Agent sample preference|Seat sample memory|Fixture seat body/);
   assert.equal(actualSeat.historyToolTransport, 'native');
   const savedRoom = (await loadRoom(dataDir, workshop.id, room.id))!;
   const expectedChair = await buildChairPrompt(dataDir, workshop.id, savedRoom, workshop, agent);
@@ -44,8 +58,11 @@ test('Cyclone manual targets reuse their seat, chair and supervisor request iden
     assert.equal(actual.tools, undefined, 'public compaction does not borrow participant tools');
   }
   const supervisor = await loadSupervisor(dataDir, workshop.id);
-  const expectedSupervisor = await buildSupervisorRequestContext(dataDir, workshop.id, supervisor, agent, true, '');
+  const expectedSupervisor = await buildSupervisorRequestContext(dataDir, workshop.id, supervisor, agent, true);
   const actualSupervisor = await buildCycloneCompactionContext(dataDir, agent, { workshopId: workshop.id, kind: 'supervisor' });
   assert.deepEqual(actualSupervisor.messages, expectedSupervisor.messages.slice(0, 1));
   assert.deepEqual(actualSupervisor.tools, expectedSupervisor.tools);
+  assert.ok(actualSupervisor.tools?.some(tool => tool.name === 'supervisor_memory'));
+  assert.ok(actualSupervisor.tools?.some(tool => tool.name === 'recall_search'));
+  assert.doesNotMatch(actualSupervisor.messages[0].content, /Agent sample preference|Supervisor sample memory|Fixture supervisor body/);
 });

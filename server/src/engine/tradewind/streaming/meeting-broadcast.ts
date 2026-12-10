@@ -23,6 +23,7 @@ export type MeetingBroadcastEvent =
   | { type: 'reasoning'; label: string; chunk: string }
   | { type: 'usage'; usage: TokenUsage | null; tokenUsage: TokenUsageProgress; label?: string }
   | { type: 'tool-call'; label: string; tool: string; args: Record<string, unknown> }
+  | ({ type: 'tool-progress'; label: string } & import('../../shared/tool-progress.js').ToolPreparationProgress)
   | { type: 'tool-result'; label: string; tool: string; result: string; meta?: unknown }
   | { type: 'heartbeat'; label: string; phase?: string; elapsed?: number }
   | { type: 'contact-start'; label: string; target: string }

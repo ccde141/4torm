@@ -1,6 +1,7 @@
 import type { ModuleMethodHandler, ModuleMethodManifest } from '../../../engine/collaboration/contracts.js';
 import { frameworkError } from '../../../engine/shared/framework-error.js';
 import type { TradewindReadPort, TradewindReadIdentity } from '../application/read-port.js';
+import { humanGateReviewer } from '../application/execution-commands.js';
 
 const names = ['readNodeStatuses', 'readNodeStatus', 'readNodeSnapshot', 'readMeetingStatus'];
 
@@ -14,19 +15,20 @@ export function tradewindReadManifests(): ModuleMethodManifest[] {
     output: { mode: 'inline' },
   })), { id: 'readAgentNodeConversation', kind: 'query', permission: 'observe',
     audiences: ['agent', 'internal'],
-    agentTool: { name: 'read_workflow_node', description: '按工作流、执行和节点 ID 读取有限条节点对话及当前回复快照；不包含系统提示词或内部思考。' },
+    agentTool: { name: 'read_workflow_node', description: '读取节点对话及当前回复快照。对等待中的人类关卡返回待审信封正文，沿 humanGate.nextCursor 作为 envelopeCursor 续读，末页返回本次审查的 reviewRevision。' },
     inputSchema: { type: 'object', additionalProperties: false,
       required: ['workflowId', 'executionId', 'nodeId'], properties: {
         workflowId: { type: 'string', minLength: 1 },
         executionId: { type: 'string', minLength: 1 },
         nodeId: { type: 'string', minLength: 1 },
         limit: { type: 'integer', minimum: 1, maximum: 20 },
+        envelopeCursor: { type: 'string', maxLength: 96 },
       } },
     output: { mode: 'inline', budget: { items: { default: 8, max: 20 },
       textChars: { default: 6_000, max: 12_000 }, textLines: { default: 100, max: 200 } } },
   }, { id: 'readAgentMeetingConversation', kind: 'query', permission: 'observe',
     audiences: ['agent', 'internal'],
-    agentTool: { name: 'read_workflow_meeting', description: '按执行身份限量读取信风会议的公共讨论或会长私聊；归档仅有指定轮次的公共讨论。' },
+    agentTool: { name: 'read_workflow_meeting', description: '限量读取信风会议公共讨论或获准的会长私聊。正在运行的会议返回轮次、活动 runId、完整发言顺序和可加入节点；调序提交完整 participantOrder，中止提交当前 runId。会长始终以 chairAgentId 标识，只有唯一绑定节点时才有 chairNodeId。归档仅含公聊。' },
     inputSchema: { type: 'object', additionalProperties: false,
       required: ['workflowId', 'executionId', 'nodeId'], properties: {
         workflowId: { type: 'string', minLength: 1 },
@@ -49,7 +51,8 @@ export function tradewindReadHandlers(port: TradewindReadPort): Record<string, M
     readMeetingStatus: node((nodeId, identity) => port.meetingStatus(nodeId, identity)),
     readAgentNodeConversation: {
       parse: parseConversation,
-      invoke: (_context, input) => port.agentNodeConversation(input as ReturnType<typeof parseConversation>),
+      invoke: (context, input) => port.agentNodeConversation(input as ReturnType<typeof parseConversation>,
+        humanGateReviewer(context)),
     },
     readAgentMeetingConversation: {
       parse: parseMeetingConversation,
@@ -75,7 +78,7 @@ function parseMeetingConversation(value: unknown) {
 
 function parseConversation(value: unknown) {
   const item = record(value);
-  if (Object.keys(item).some(key => !['workflowId', 'executionId', 'nodeId', 'limit'].includes(key))) {
+  if (Object.keys(item).some(key => !['workflowId', 'executionId', 'nodeId', 'limit', 'envelopeCursor'].includes(key))) {
     throw invalid();
   }
   const workflowId = identifier(item.workflowId);
@@ -83,7 +86,11 @@ function parseConversation(value: unknown) {
   const nodeId = identifier(item.nodeId);
   const limit = item.limit === undefined ? 8 : item.limit;
   if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 20) throw invalid();
-  return { workflowId, executionId, nodeId, limit: Number(limit) };
+  const { envelopeCursor } = item;
+  if (envelopeCursor !== undefined && (typeof envelopeCursor !== 'string' || !/^\d{1,15}\.[a-f0-9]{64}$/.test(envelopeCursor))) {
+    throw invalid();
+  }
+  return { workflowId, executionId, nodeId, limit: Number(limit), ...(envelopeCursor && { envelopeCursor }) };
 }
 
 function identifier(value: unknown): string {

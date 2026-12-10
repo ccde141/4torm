@@ -1,4 +1,22 @@
 import { invokeFeature } from '../../../api/collaboration';
+export { abortConvectionRound as stopConvectionRound } from './convection-runtime';
+
+export interface ConvectionPlanInput {
+  mode: 'single' | 'round' | 'multi';
+  speakerIds?: string[];
+  rounds?: number;
+}
+
+export interface ConvectionPlanSnapshot {
+  mode: ConvectionPlanInput['mode'];
+  runId: string;
+  state: 'running' | 'pause_pending' | 'paused';
+  roundIndex: number;
+  totalRounds: number;
+  currentStepIndex: number;
+  steps: Array<{ agentId: string; roundIndex: number;
+    state: 'waiting' | 'speaking' | 'completed' | 'failed' | 'skipped' }>;
+}
 
 export interface ConvectionSessionReceipt {
   id: string;
@@ -27,22 +45,34 @@ export function renameConvectionSession(sessionId: string, title: string): Promi
   return invokeFeature('convection', 'renameSession', { sessionId, title });
 }
 
-export function joinConvectionSession(sessionId: string, agentId: string): Promise<unknown> {
+export function updateConvectionTopic(sessionId: string, topic: string): Promise<unknown> {
+  return invokeFeature('convection', 'updateTopic', { sessionId, topic });
+}
+
+export function pauseConvectionRound(sessionId: string, runId: string): Promise<unknown> {
+  return invokeFeature('convection', 'pauseRound', { sessionId, runId });
+}
+
+export function resumeConvectionRound(sessionId: string, runId: string): Promise<{ runId: string }> {
+  return invokeFeature('convection', 'resumeRound', { sessionId, runId });
+}
+
+export function joinConvectionSession(sessionId: string, agentId: string): Promise<{ participantAgentIds: string[] }> {
   return invokeFeature('convection', 'joinSession', { sessionId, agentId });
 }
 
-export function leaveConvectionSession(sessionId: string, agentId: string): Promise<unknown> {
+export function leaveConvectionSession(sessionId: string, agentId: string): Promise<{ participantAgentIds: string[] }> {
   return invokeFeature('convection', 'leaveSession', { sessionId, agentId });
 }
 
 export function reorderConvectionSession(
   sessionId: string,
   participantAgentIds: string[],
-): Promise<unknown> {
+): Promise<{ participantAgentIds: string[] }> {
   return invokeFeature('convection', 'reorderSession', { sessionId, participantAgentIds });
 }
 
-export function setConvectionChair(sessionId: string, agentId: string): Promise<unknown> {
+export function setConvectionChair(sessionId: string, agentId: string): Promise<{ chairAgentId: string }> {
   return invokeFeature('convection', 'setChair', { sessionId, agentId });
 }
 
@@ -52,14 +82,14 @@ export function deleteConvectionSession(sessionId: string): Promise<unknown> {
 
 export function editConvectionMessage(
   sessionId: string,
-  index: number,
+  messageId: string,
   content: string,
 ): Promise<unknown> {
-  return invokeFeature('convection', 'editMessage', { sessionId, index, content });
+  return invokeFeature('convection', 'editMessage', { sessionId, messageId, content });
 }
 
-export function deleteConvectionMessage(sessionId: string, index: number): Promise<unknown> {
-  return invokeFeature('convection', 'deleteMessage', { sessionId, index });
+export function deleteConvectionMessage(sessionId: string, messageId: string): Promise<unknown> {
+  return invokeFeature('convection', 'deleteMessage', { sessionId, messageId });
 }
 
 export function resetConvectionContext(

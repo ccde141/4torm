@@ -19,7 +19,7 @@ export function isBackgroundExecutionTool(tool: string): tool is BackgroundExecu
 
 const BACKGROUND_USAGE_GUIDANCE = [
   '当前入口支持后台执行：若运行超过约 3 秒，工具会返回 executionId，Agent 可立即继续处理其他工作。',
-  '收到 executionId 后不要重复启动同一任务；使用 inspect_execution 查看状态、wait_execution 有限等待、terminate_execution 终止。',
+  '转入后台后，进程仍按启动时的运行时限计时。沿用 executionId，用 inspect_execution 查看状态、wait_execution 有限等待、terminate_execution 终止。',
 ].join(' ');
 
 /** 只在真正开放后台生命周期的功能区中改写本轮工具说明。 */
@@ -45,12 +45,12 @@ export function buildBackgroundExecutionToolDefs(): ToolDef[] {
     },
     {
       name: 'wait_execution',
-      description: '有限等待一个后台执行；最长等待30秒，超时后返回当前状态，不会无限阻塞。',
+      description: '等待后台执行结束，最长等待 30 秒。等待到期时返回当前状态，进程继续按自身时限运行。',
       parameters: {
         type: 'object',
         properties: {
           executionId: { type: 'string', description: '后台执行编号' },
-          timeoutMs: { type: 'string', description: '可选，等待毫秒数，范围0-30000，默认10000' },
+          timeoutMs: { type: 'string', description: '可选，仅限定本次查询的等待时间，单位毫秒，范围 0–30000，默认 10000。' },
         },
         required: ['executionId'],
       },
@@ -74,6 +74,7 @@ interface BackgroundExecutionToolInput {
   args: Record<string, string>;
   scope: ObservationScope;
   ownerId: string;
+  signal?: AbortSignal;
 }
 
 export interface BackgroundExecutionToolOutcome { result: string; ok: boolean }
@@ -85,6 +86,7 @@ export async function executeBackgroundExecutionTool(input: BackgroundExecutionT
 export async function executeBackgroundExecutionToolOutcome(
   input: BackgroundExecutionToolInput,
 ): Promise<BackgroundExecutionToolOutcome> {
+  input.signal?.throwIfAborted();
   const executionId = input.args.executionId?.trim();
   if (!executionId) return { result: '操作失败：缺少 executionId。', ok: false };
 
@@ -104,8 +106,10 @@ export async function executeBackgroundExecutionToolOutcome(
         input.scope,
         input.ownerId,
         timeoutMs,
+        input.signal,
       )), ok: true };
     } catch {
+      input.signal?.throwIfAborted();
       return { result: '操作失败：未找到属于当前会话的执行。', ok: false };
     }
   }

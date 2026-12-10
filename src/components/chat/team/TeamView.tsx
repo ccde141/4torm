@@ -1,88 +1,149 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useLocale } from '../../../i18n/LocaleContext';
+import { MemberInspector } from './MemberInspector';
+import { TeamDispatchRecord } from './TeamDispatchRecord';
+import { TeamMemberGraph } from './TeamMemberGraph';
+import { TeamMemberHistory } from './TeamMemberHistory';
 import { en, zh } from './messages';
-import { memberStatus } from './types';
-import { MemberInspector, ReportHistory } from './MemberInspector';
-import { useTeam } from './useTeam';
+import { assignmentKey, assignmentTitle, assignmentTone, memberAssignment, projectAssignments, type AssignmentRow } from './team-assignments';
+import type { TeamDispatchSelection, TeamMember, TeamReport } from './types';
+import type { useTeam } from './useTeam';
 import './team.css';
-import { TeamConnections } from './TeamConnections';
-import { TeamSummary } from './TeamSummary';
-import { summarizeTeam } from './summary';
-import { TeamHistoryPage } from './TeamHistoryPage';
-import type { TeamMember, TeamReport } from './types';
 
-export interface TeamViewProps { agentId: string; sessionId: string; mainName: string; mainBusy: boolean }
-export default function TeamView(props: TeamViewProps) {
-  const { locale } = useLocale();
-  const words = locale === 'en-US' ? en : zh;
-  const [open, setOpen] = useState(false);
-  const [initialMember, setInitialMember] = useState<string>();
-  const team = useTeam(props.agentId, props.sessionId, props.mainBusy);
-  return <>
-    <TeamSummary {...team} busy={props.mainBusy} mainName={props.mainName} w={words} onOpen={id => { setInitialMember(id); setOpen(true); }} />
-    {open && <TeamDialog key={`${props.agentId}:${props.sessionId}`} {...props} team={team} initialMember={initialMember} onClose={() => setOpen(false)} />}
-  </>;
+export interface TeamViewProps {
+  agentId: string;
+  mainName: string;
+  sessionId: string;
+  team: ReturnType<typeof useTeam>;
+  dispatches: ReadonlyMap<string, TeamDispatchSelection>;
+  focus?: TeamDispatchSelection;
+  active: boolean;
 }
 
-function TeamDialog({ agentId, sessionId, mainName, mainBusy, onClose, team, initialMember }: TeamViewProps & { onClose: () => void; team: ReturnType<typeof useTeam>; initialMember?: string }) {
+type MemberSelection = { kind: 'active'; id: string }
+  | { kind: 'dismissed'; member: TeamMember; reports: TeamReport[]; revision: number };
+
+export default function TeamView({ agentId, mainName, sessionId, team, dispatches, focus, active }: TeamViewProps) {
   const { locale } = useLocale();
   const w = locale === 'en-US' ? en : zh;
-  const dialog = useRef<HTMLDialogElement>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  const { data, error, reload } = team;
-  const [selectedId, select] = useState<string | undefined>(initialMember);
-  const [view, setView] = useState<'active' | 'dismissed'>('active');
-  const [historical, setHistorical] = useState<{ member: TeamMember; reports: TeamReport[]; revision: number }>();
-  const counts = summarizeTeam(data);
-  const selected = view === 'dismissed' ? historical?.member : data?.members.find(member => member.id === selectedId);
-  const members = data?.members.filter(member => member.lifecycle === 'active') ?? [];
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="session-team" onCancel={onClose} aria-label={w.title}>
-    <header><div><strong>{w.title}</strong><small>{error ? w.unavailable : !data ? w.loading : `${counts.running} ${w.running} · ${counts.pending} ${w.pending} · ${w.main} ${mainBusy ? w.running : w.idle}`}</small></div>
-      <button onClick={reload}>{w.refresh}</button><button onClick={onClose}>{w.close} ×</button></header>
-    {error && <p role="alert" className="session-team-error">{error}</p>}
-    {data?.truncated && <p role="status" className="session-team-error">{w.partial}</p>}
-    <nav className="session-team-pages" aria-label={w.title}>
-      <button aria-pressed={view === 'active'} onClick={() => setView('active')}>{w.activeMembers} · {data?.activeCount ?? members.length}</button>
-      <button aria-pressed={view === 'dismissed'} onClick={() => setView('dismissed')}>{w.dismissedMembers} · {data?.dismissedCount ?? data?.members.filter(member => member.lifecycle === 'dismissed').length ?? 0}</button>
-    </nav>
-    <div className="session-team-body">
-      {view === 'dismissed' ? <TeamHistoryPage agentId={agentId} sessionId={sessionId} w={w}
-        onSelect={(member, reports, revision) => setHistorical({ member, reports, revision })} /> :
-      <section className="session-team-map" aria-label={w.title}>
-        <div className="session-team-canvas" ref={canvas}>
-        <TeamConnections canvas={canvas} revision={`${data?.revision}:${selectedId}:${mainBusy}`} />
-        <button onClick={() => select(undefined)} className={`session-team-node session-team-main ${mainBusy ? 'is-running' : ''}`}>
-          <small>{w.main}</small><strong>{mainName}</strong><span>● {mainBusy ? w.running : w.idle}</span>
-        </button>
-        {!data && !error && <p>{w.loading}</p>}
-        {data && members.length === 0 && <div className="session-team-empty"><strong>{w.empty}</strong><p>{w.hint}</p></div>}
-        {!!members.length && <div className="session-team-branches">
-          {members.map(member => <div className="session-team-branch" key={member.id}>
-            <button className={`session-team-node is-${memberStatus(member, data?.reports)} ${selectedId === member.id ? 'is-selected' : ''}`}
-              data-member={member.id} data-running={member.run?.status === 'running'}
-              aria-pressed={selectedId === member.id} onClick={() => select(member.id)}>
-              <small>{w.assistant} · {member.lifecycle === 'dismissed' ? w.dismissed : member.run?.status === 'running' ? w.running : w.idle}</small>
-              <strong>{member.name}</strong>
-              <span className="session-team-last-result">{w.task}<b>{w[memberStatus(member, data?.reports)]}</b></span>
-            </button>
-          </div>)}
-        </div>}
-        </div>
-      </section>}
-      <aside className="session-team-inspector">
-        <div key={selected?.id ?? 'overview'} className="session-team-selection-content">
-        {selected ? <MemberInspector key={selected.id} agentId={agentId} sessionId={sessionId}
-          revision={view === 'dismissed' ? historical!.revision : data!.revision}
-          initialTab={view === 'dismissed' ? 'transcript' : 'activity'}
-          member={selected} reports={view === 'dismissed' ? historical!.reports : data!.reports.filter(item => item.memberId === selected.id)} w={w} />
-          : <><h3>{w.overview}</h3><p>{mainName} · {mainBusy ? w.running : w.idle}</p>
-            <div className="session-team-counts"><strong>{data?.members.filter(member => member.lifecycle === 'active').length ?? 0}<small>{w.title}</small></strong>
-              <strong>{data?.members.filter(member => member.run?.status === 'running').length ?? 0}<small>{w.running}</small></strong>
-              <strong>{data?.reports.filter(report => !report.acknowledged).length ?? 0}<small>{w.pending}</small></strong></div>
-            <p>{w.select}</p><h4>{w.activity}</h4><ReportHistory reports={data?.reports ?? []} w={w} /></>}
-        </div>
-      </aside>
-    </div><footer>{w.note}</footer>
-  </dialog>;
+  const [previousFocus, setPreviousFocus] = useState(focus);
+  const [selected, select] = useState(focus);
+  const [memberSelection, selectMember] = useState<MemberSelection>();
+  const detail = useRef<HTMLElement>(null);
+  const focusChanged = focus !== previousFocus;
+  if (focusChanged) {
+    setPreviousFocus(focus);
+    if (focus) {
+      select(focus);
+      selectMember(undefined);
+    }
+  }
+  const rows = projectAssignments(dispatches, team.data, selected);
+  const ongoing = rows.filter(row => !row.ended)
+    .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running'));
+  const ended = rows.filter(row => row.ended);
+  const defaultRow = ongoing[0] ?? ended[0];
+  if (active && !focusChanged && !selected && defaultRow && (team.data || team.error)) {
+    select(defaultRow.selection);
+  }
+  const selectedRow = selected ? rows.find(row => row.key === assignmentKey(selected.dispatch))
+    : defaultRow;
+  const historical = memberSelection?.kind === 'dismissed' ? memberSelection : undefined;
+  const member = historical?.member ?? team.data?.members.find(candidate =>
+    memberSelection?.kind === 'active' && candidate.id === memberSelection.id);
+  const detailKey = memberSelection
+    ? JSON.stringify([memberSelection.kind, historical?.member.id ?? member?.id])
+    : selectedRow?.key;
+  const bringDetailIntoView = () => {
+    if (matchMedia('(max-width: 700px)').matches) {
+      requestAnimationFrame(() => detail.current?.scrollIntoView({ block: 'nearest' }));
+    }
+  };
+  const choose = (item: TeamDispatchSelection) => {
+    select(item);
+    selectMember(undefined);
+    bringDetailIntoView();
+  };
+  const inspect = (selection: MemberSelection) => {
+    selectMember(selection);
+    bringDetailIntoView();
+  };
+  const memberRuns = member ? rows.filter(row => row.selection.dispatch.memberId === member.id) : [];
+  const currentRun = member?.run?.id;
+  if (currentRun) memberRuns.sort((a, b) =>
+    Number(b.selection.dispatch.runId === currentRun) - Number(a.selection.dispatch.runId === currentRun));
+  const recent = memberRuns[0]?.selection ?? (member && memberAssignment(member));
+  const selectedKey = memberSelection ? undefined : selectedRow?.key;
+  let record = team.data && <p>{w.noAssignments}</p>;
+  if (member) {
+    record = <MemberInspector key={`${memberSelection?.kind}:${member.id}`} agentId={agentId} sessionId={sessionId}
+      revision={historical?.revision ?? team.data?.revision ?? 0} active={active} member={member}
+      reports={historical?.reports ?? team.data?.reports.filter(report => report.memberId === member.id) ?? []}
+      assignments={memberRuns} w={w} onOpenDispatch={recent ? () => choose(recent) : undefined}
+      onOpenAssignment={assignment => choose(assignment.selection)} />;
+  } else if (memberSelection) {
+    record = <p>{w.unavailable}</p>;
+  } else if (selectedRow) {
+    record = <TeamDispatchRecord key={selectedRow.key} agentId={agentId} sessionId={sessionId}
+      row={selectedRow} snapshot={team.data} refresh={team.refresh} w={w} active={active} />;
+  }
+  return <div className="monsoon-collab-workspace__split session-team-assignments">
+    <aside className="monsoon-collab-workspace__list session-team-rail">
+      <nav className="session-team-rail__assignments" aria-label={w.assignmentList}>
+        {team.error && <p role="alert">{w.unavailable} · {team.error}</p>}
+        {!team.data && !team.error && <p role="status">{w.loading}</p>}
+        {team.data?.truncated && <p role="status">{w.partial}</p>}
+        <AssignmentGroup title={w.inProgress} rows={ongoing} selected={selectedKey} w={w} onSelect={choose} />
+        <AssignmentGroup title={w.ended} rows={ended} selected={selectedKey} w={w} onSelect={choose} />
+      </nav>
+      <TeamMemberRoster agentId={agentId} mainName={mainName} sessionId={sessionId} team={team} selection={memberSelection}
+        w={w} active={active} onSelect={inspect} />
+    </aside>
+    <article key={detailKey} ref={detail} className="monsoon-collab-workspace__detail">
+      {record}
+    </article>
+  </div>;
+}
+
+function AssignmentGroup({ title, rows, selected, w, onSelect }: {
+  title: string; rows: AssignmentRow[]; selected?: string; w: typeof en; onSelect(item: TeamDispatchSelection): void;
+}) {
+  if (!rows.length) return null;
+  return <section className="monsoon-collab-workspace__group">
+    <h3>{title} <span>{rows.length}</span></h3>
+    <ul>{rows.map(row => <li key={row.key}><button type="button"
+      className="monsoon-collab-workspace__item session-team-assignment work-tile work-control"
+      aria-pressed={row.key === selected} data-work-tone={assignmentTone(row.state)} onClick={() => onSelect(row.selection)}>
+      <strong className="session-team-assignment__member">{row.memberName}</strong>
+      <span className="session-team-assignment__state">
+        <span className="session-team-signal" aria-hidden="true" />
+        {w[row.state]}
+      </span>
+      {row.task && <span className="session-team-assignment__subject">{assignmentTitle(row.task)}</span>}
+    </button></li>)}</ul>
+  </section>;
+}
+
+function TeamMemberRoster({ agentId, mainName, sessionId, team, w, selection, active, onSelect }: {
+  agentId: string; mainName: string; sessionId: string; team: ReturnType<typeof useTeam>; w: typeof en; selection?: MemberSelection;
+  active: boolean; onSelect(selection: MemberSelection): void;
+}) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const members = team.data?.members.filter(member => member.lifecycle === 'active') ?? [];
+  const count = team.data?.activeCount ?? (team.data ? members.length : undefined);
+  return <section className="session-team-roster" aria-label={w.assignmentGraph}>
+    <header><h3>{w.assignmentGraph}</h3>{count !== undefined && <small>{count}</small>}</header>
+    <div className="session-team-roster__body">
+      <TeamMemberGraph mainName={mainName} members={members} reports={team.data?.reports} w={w}
+        selectedId={selection?.kind === 'active' ? selection.id : undefined}
+        onSelect={id => onSelect({ kind: 'active', id })} />
+      {team.data && !members.length && <p>{w.empty}</p>}
+      <details className="session-team-roster__history" onToggle={event => setHistoryOpen(event.currentTarget.open)}>
+        <summary>{w.dismissedMembers}</summary>
+        {active && historyOpen && <TeamMemberHistory agentId={agentId} sessionId={sessionId} w={w}
+          selectedId={selection?.kind === 'dismissed' ? selection.member.id : undefined}
+          onSelect={(member, reports, revision) => onSelect({ kind: 'dismissed', member, reports, revision })} />}
+      </details>
+    </div>
+  </section>;
 }

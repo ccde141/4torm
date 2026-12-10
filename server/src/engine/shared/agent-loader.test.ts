@@ -27,6 +27,22 @@ test('显式工具模式允许保存空工具清单', async () => {
   assert.deepEqual(agent?.tools, []);
 });
 
+test('Agent 基调读取三档值，旧配置缺省时取均衡日常', async t => {
+  for (const [config, expected] of [
+    [{}, 'balanced'],
+    [{ promptProfile: 'rigorous' }, 'rigorous'],
+    [{ promptProfile: 'balanced' }, 'balanced'],
+    [{ promptProfile: 'creative' }, 'creative'],
+    [{ promptProfile: ['rigorous'] }, 'balanced'],
+  ] as const) {
+    const dataDir = await createAgentData(config);
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+    assert.equal((await loadAgent(dataDir, 'agent-a'))?.promptProfile, expected);
+    const registry = JSON.parse(await fs.readFile(path.join(dataDir, 'agents', 'registry.json'), 'utf8'));
+    assert.deepEqual(registry['agent-a'].config, config);
+  }
+});
+
 test('旧权限值加载为项目级，新无限制值保持不变', async () => {
   const legacyDir = await createAgentData({ sandboxLevel: 'strict' });
   const legacyAgent = await loadAgent(legacyDir, 'agent-a');

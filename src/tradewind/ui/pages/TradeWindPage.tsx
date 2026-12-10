@@ -1,3 +1,5 @@
+import { useState, type RefObject } from 'react';
+import { usePanelDissolve } from '../../../components/layout/usePanelDissolve';
 import { Toolbar } from '../panels/Toolbar';
 import { ProfilePanel } from '../panels/ProfilePanel';
 import { WorkflowSidebar } from '../workspace/WorkflowSidebar';
@@ -10,22 +12,41 @@ import { RecordsPanel } from '../workspace/records/RecordsPanel';
 import { useTradeWindWorkspace, type TradeWindWorkspace } from '../workspace/useTradeWindWorkspace';
 import { useLocale } from '../../../i18n/LocaleContext';
 import { ValidationReport } from '../workspace/ValidationReport';
+import { TradewindOverview } from '../overview/TradewindOverview';
+import { ComposerDraftContext, createComposerDraftStore, useDiscardFinishedComposerDrafts } from '../workspace/composer-drafts';
+import '../../../styles/components/tradewind.css';
 import '../workspace/workspace.css';
 import '../workspace/workspace-layout.css';
+import '../workspace/workflow-content-motion.css';
+import '../chat/node-conversation.css';
+import '../meeting/meeting-panel-glass.css';
+import '../chat/tradewind-message-motion.css';
 
-export default function TradeWindPage() {
-  const model = useTradeWindWorkspace();
+const dissolve = {
+  name: 'tradewind-panel',
+  captions: 'h2, h3, [data-workspace-caption], .tw-node__label',
+  navigation: '.tw-workspace-tabs button, .tw-workflow-sidebar__modes button, .tw-workflow-card__main, '
+    + '.tw-workflow-sidebar__overview, .tw-workflow-sidebar__new, .tw-workspace-empty button, .tw-run-dock button, .tw-overview__route',
+};
+
+export default function TradeWindPage({ active = true }: { active?: boolean }) {
+  const { panelRef, switchPanel } = usePanelDissolve<HTMLDivElement>(dissolve);
+  const model = useTradeWindWorkspace(switchPanel, active);
   const { store, execution, sync, nav, commands, runView } = model;
-  return <div className="tw-page tw-workspace-page">
-    <WorkflowRunDock runs={model.runs} selectedId={store.workflowId} onSelect={model.openRun} />
+  const [composerDrafts] = useState(createComposerDraftStore);
+  useDiscardFinishedComposerDrafts(composerDrafts, execution.probes);
+  return <ComposerDraftContext.Provider value={composerDrafts}><div className="tw-page tw-workspace-page">
+    {!nav.overview && <WorkflowRunDock runs={model.runs} selectedId={store.workflowId} onSelect={model.openRun} />}
     <div className="tw-workspace-layout">
-      {model.sidebarVisible && <WorkflowSidebar items={model.items}
-        selectedId={store.workflowId} selectedType={nav.selectedType} supportedTypes={['strict', 'handoff']}
-        loading={model.catalog.loading || nav.switching} error={model.catalog.error}
+      <WorkflowSidebar visible={model.sidebarVisible} items={model.items}
+        overview={nav.overview} onOverview={() => void nav.selectOverview()}
+        selectedId={nav.visible ? store.workflowId : ''} selectedType={nav.selectedType} supportedTypes={['strict', 'handoff']}
+        loading={model.catalog.loading} error={model.catalog.error}
         onSelect={id => void nav.selectWorkflow(id)} onTypeChange={type => void nav.selectType(type)}
-        onCreate={type => void commands.create(type)} onDelete={commands.remove} onRefresh={() => void model.catalog.refresh()} />}
+        onCreate={type => void commands.create(type)} onDelete={commands.remove} onRefresh={() => void model.catalog.refresh()} />
       <main className="tw-workspace-main">
-        {nav.visible ? <WorkspaceContent model={model} /> : <EmptyMode model={model} />}
+        {nav.overview ? (active && <TradewindOverview model={model} panelRef={panelRef} />)
+          : nav.visible ? <WorkspaceContent model={model} panelRef={panelRef} /> : <EmptyMode model={model} panelRef={panelRef} />}
       </main>
     </div>
     {nav.visible && <WorkflowPanels key={`${store.workflowId}:${nav.tab === 'design' ? execution.executionId : runView.executionId}`} workflowId={store.workflowId}
@@ -33,30 +54,34 @@ export default function TradeWindPage() {
       sealed={nav.tab === 'design' ? !execution.running : !model.selectedRunLive} />}
     <WorkspaceErrors model={model} />
     {(execution.error || sync.saveError) && <span className="sr-only" role="status">{execution.error || sync.saveError}</span>}
-  </div>;
+  </div></ComposerDraftContext.Provider>;
 }
 
-function WorkspaceContent({ model }: { model: TradeWindWorkspace }) {
+function WorkspaceContent({ model, panelRef }: { model: TradeWindWorkspace; panelRef: RefObject<HTMLDivElement | null> }) {
   const { store, execution, sync, commands, nav, runView } = model;
   return <>
     <Toolbar key={store.workflowId} workflowId={store.workflowId} workflowName={store.workflowName} orchestration={store.orchestration}
       activeWorkflowId={execution.workflowId} running={execution.running} phase={execution.phase} saveTime={sync.saveTime}
       saving={store.revisionState.saving} openingWorkspace={sync.openingWorkspace}
-      onRun={mode => { runView.latest(); void commands.run(mode); }} onOpenProfiles={() => model.setProfileVisible(true)}
-      onStop={() => void execution.stop()} onSave={() => void sync.handleSave()} onOpenWorkspace={() => void sync.handleOpenWorkspace()}
-      onSetWorkflowName={store.setWorkflowName} onLoadList={() => model.setSidebarVisible(!model.sidebarVisible)} />
+      onRun={mode => { runView.latest(); void commands.run(mode); }} onToggleProfiles={() => model.setProfileVisible(visible => !visible)}
+      onStop={() => void execution.stop()} stopDisabled={!execution.executionId}
+      onSave={() => void sync.handleSave()} onOpenWorkspace={() => void sync.handleOpenWorkspace()}
+      onSetWorkflowName={store.setWorkflowName} sidebarVisible={model.sidebarVisible} profileVisible={model.profileVisible}
+      onLoadList={() => model.setSidebarVisible(!model.sidebarVisible)} />
     <WorkspaceTabs value={nav.tab} onChange={tab => nav.selectTab(tab)} />
     <ValidationReport result={commands.validation} onLocate={(nodeId, edgeId) => {
       nav.selectTab('design');
       store.selectNode(nodeId ?? store.edges.find(edge => edge.id === edgeId)?.target ?? null);
     }} />
-    <div className="tw-workspace-content">
+    <div key={`content:${store.workflowId}`} ref={panelRef} className={nav.tab === 'records'
+      ? 'tw-workspace-content glass-chat-panel tw-records-surface' : 'tw-workspace-content'}>
       <div hidden={nav.tab !== 'design'} className="tw-workspace-design"><WorkflowEditor key={store.workflowId} model={model} /></div>
       {nav.tab === 'run' && <WorkflowRuntimeView key={`runtime:${store.workflowId}`} run={runView.run}
         loading={runView.loading} error={runView.error} live={model.selectedRunLive}
         viewports={model.viewports.current} phase={runView.executionId === execution.executionId ? execution.phase : undefined}
         handoff={runView.executionId === execution.executionId ? execution.handoff : undefined}
-        nodes={runView.executionId === execution.executionId ? execution.nodes : {}}
+        strictEnvelopes={runView.executionId === execution.executionId ? execution.strictEnvelopes : undefined}
+        nodes={runView.executionId === execution.executionId ? execution.nodes : {}} initialNodeId={model.runNodeId}
         onRecords={() => nav.selectTab('records')} onLatest={() => runView.latest()} />}
       {nav.tab === 'records' && <RecordsPanel key={`records:${store.workflowId}`} workflowId={store.workflowId} refreshKey={execution.phase}
         initialExecutionId={runView.executionId}
@@ -69,10 +94,10 @@ function WorkspaceContent({ model }: { model: TradeWindWorkspace }) {
   </>;
 }
 
-function EmptyMode({ model }: { model: TradeWindWorkspace }) {
+function EmptyMode({ model, panelRef }: { model: TradeWindWorkspace; panelRef: RefObject<HTMLDivElement | null> }) {
   const { locale } = useLocale();
   const hasWorkflows = model.items.some(item => item.workflowType === model.nav.selectedType);
-  return <div className="tw-workspace-empty"><p>{hasWorkflows
+  return <div className="tw-workspace-empty" ref={panelRef}><p>{hasWorkflows
     ? (locale === 'zh-CN' ? '选择一个工作流，或新建工作流' : 'Select a workflow or create a new one')
     : (locale === 'zh-CN' ? '这个模式还没有工作流' : 'No workflows in this mode')}</p>
     {hasWorkflows && !model.sidebarVisible && <button type="button" onClick={() => model.setSidebarVisible(true)}>

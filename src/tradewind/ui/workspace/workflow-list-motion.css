@@ -1,0 +1,5 @@
+@media (prefers-reduced-motion: no-preference) {
+  .tw-workflow-sidebar .tw-workflow-card {
+    animation: work-panel-in var(--motion-fold-duration) var(--ease-emphasized) backwards;
+  }
+}

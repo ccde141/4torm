@@ -32,6 +32,7 @@ import {
   tradewindRunDir,
   tradewindWorkflowDir,
   tradewindWorkflowsDir,
+  tradewindWorkspaceDir,
 } from './data-paths.js';
 
 test('data paths keep current control-plane layout', () => {
@@ -73,6 +74,7 @@ test('data paths keep current control-plane layout', () => {
   assert.equal(cycloneRuntimeDir(dataDir), path.join(dataDir, 'cyclone', 'runtime'));
   assert.equal(tradewindWorkflowsDir(dataDir), path.join(dataDir, 'tradewind', 'workflows'));
   assert.equal(tradewindWorkflowDir(dataDir, 'wf-1'), path.join(dataDir, 'tradewind', 'workflows', 'wf-1'));
+  assert.equal(tradewindWorkspaceDir(dataDir, 'wf-1'), path.resolve(dataDir, 'tradewind', 'workflows', 'wf-1', 'workspace'));
   assert.equal(tradewindRunsDir(dataDir), path.join(dataDir, 'tradewind', 'runs'));
   assert.equal(tradewindRunDir(dataDir, 'wf-1', 'run-1'), path.join(dataDir, 'tradewind', 'runs', 'wf-1', 'run-1'));
 });

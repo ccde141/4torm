@@ -14,7 +14,7 @@ for (const native of [true, false]) test(`internal correspondence waits for all 
   let pending = false; let included = false; let requests = 0;
   const executed: string[] = []; const events: ConversationEvent[] = [];
   const checkpoint: ContextMessage[][] = [];
-  const inboxText = '[工作队内部消息 id=one，来源=主 Agent]\nUse a batch script';
+  const inboxText = '[Agent 团队内部消息 id=one，来源=主 Agent]\nUse a batch script';
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     const body = JSON.parse(String(init.body)); requests++;
     if (native && requests === 1) {
@@ -34,7 +34,7 @@ for (const native of [true, false]) test(`internal correspondence waits for all 
   });
   const runner = new SessionRunner({ dataDir, agentId: 'a', model: 'fixture:model', native, temperature: 0,
     toolNames: [], toolMode: 'selected', skillIds: [], workspace: '.', sandboxLevel: 'project',
-    allowAsk: false, allowDelegate: false,
+    allowAsk: false,
     extension: { definitions: ['first', 'second'].map(name => ({ name, description: name,
       parameters: { type: 'object', properties: {} } })),
     call: async name => { executed.push(name); if (name === 'second') assert.equal(included, false);
@@ -66,7 +66,7 @@ test('internal communication tools retain model results without publishing tool 
   });
   const events: ConversationEvent[] = [];
   const runner = new SessionRunner({ dataDir, agentId: 'a', model: 'fixture:model', native: true, temperature: 0,
-    toolNames: [], toolMode: 'selected', skillIds: [], workspace: '.', sandboxLevel: 'project', allowDelegate: false,
+    toolNames: [], toolMode: 'selected', skillIds: [], workspace: '.', sandboxLevel: 'project',
     extension: { definitions: [{ name: 'team_report', description: '', parameters: { type: 'object', properties: {} } }],
       silentTools: ['team_report'], call: async () => 'queued' } });
   await runner.chat('Rules', [{ role: 'user', content: 'Work' }], event => events.push(event));

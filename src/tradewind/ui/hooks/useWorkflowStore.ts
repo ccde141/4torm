@@ -29,6 +29,8 @@ export interface WorkflowStoreState {
   revisionState: WorkflowRevisionState;
 }
 
+type PresentWorkflow = (commit: () => boolean, type: WorkflowStoreState['orchestration']) => Promise<void>;
+
 export interface WorkflowStoreActions {
   onNodesChange: OnNodesChange;
   onEdgesChange: OnEdgesChange;
@@ -46,10 +48,9 @@ export interface WorkflowStoreActions {
   clearSelection: () => void;
   save: (name?: string) => Promise<boolean>;
   saveAsCopy: () => Promise<{ id: string; saved: boolean; adopted: boolean } | null>;
-  load: (workflowId: string) => Promise<boolean>;
+  load: (workflowId: string, present?: PresentWorkflow) => Promise<boolean>;
   cancelLoad: () => void;
   prepareSwitch: () => Promise<void>;
-  initializeGraph: (graph: WorkflowGraph, id: string, name: string, revision?: string) => void;
   reconcileRemote: (change?: WorkflowChangeEvent) => Promise<void>;
   setWorkflowName: (name: string) => void;
 }
@@ -71,7 +72,6 @@ export function useWorkflowStore(): WorkflowStoreState & WorkflowStoreActions {
   if (!revisionRef.current) revisionRef.current = new WorkflowRevisionTracker(setRevisionState);
   const draftRef = useRef<(name?: string) => Omit<SaveWorkflowInput, 'expectedRevision'> | null>(() => null);
   const loadGateRef = useRef(new WorkflowLoadGate());
-  const initializedRef = useRef(false);
   const markDirty = useCallback(() => revisionRef.current?.edit(), []);
 
   const onNodesChange: OnNodesChange = useCallback(
@@ -207,7 +207,6 @@ export function useWorkflowStore(): WorkflowStoreState & WorkflowStoreActions {
   };
 
   const loadGraph = useCallback((graph: WorkflowGraph, wfId: string, name?: string, revision: string | null = null) => {
-    initializedRef.current = true;
     loadGateRef.current.invalidate();
     revisionRef.current?.load(wfId, revision);
     setWorkflowId(wfId);
@@ -237,10 +236,6 @@ export function useWorkflowStore(): WorkflowStoreState & WorkflowStoreActions {
     if (tracker.state.dirty) throw new Error('草稿仍有未保存修改，请先保存。 / Save the latest draft before switching.');
   }, [save, t]);
   const cancelLoad = useCallback(() => loadGateRef.current.invalidate(), []);
-  const initializeGraph = useCallback((graph: WorkflowGraph, id: string, name: string, revision?: string) => {
-    const state = revisionRef.current!.state;
-    if (!initializedRef.current && state.workflowId === 'untitled' && !state.dirty) loadGraph(graph, id, name, revision);
-  }, [loadGraph]);
 
   const saveAsCopy = useCallback(async (): Promise<{ id: string; saved: boolean; adopted: boolean } | null> => {
     const graph = getGraph();
@@ -255,10 +250,11 @@ export function useWorkflowStore(): WorkflowStoreState & WorkflowStoreActions {
     return { id, ...result };
   }, [getGraph, workflowId, workflowName, loadGraph, t]);
 
-  const load = useCallback(async (id: string) => {
+  const load = useCallback(async (id: string, present?: PresentWorkflow) => {
     return loadGateRef.current.run(
       () => loadWorkflow(id, t('tradewind.workflowList.loadFailed')),
       data => loadGraph(data.graph, data.workflowId, data.name, data.revision),
+      present && ((commit, data) => present(commit, data.graph.orchestration ?? 'strict')),
     );
   }, [loadGraph, t]);
 
@@ -280,7 +276,7 @@ export function useWorkflowStore(): WorkflowStoreState & WorkflowStoreActions {
     onNodesChange, onEdgesChange, onConnect,
     selectNode, addNode, removeSelected, deleteNode, deleteEdge, cloneNode, updateNodeData,
     syncReworkEdge,
-    getGraph, loadGraph, clearSelection, save, saveAsCopy, load, cancelLoad, prepareSwitch, initializeGraph,
+    getGraph, loadGraph, clearSelection, save, saveAsCopy, load, cancelLoad, prepareSwitch,
     reconcileRemote, setWorkflowName: renameWorkflow,
   };
 }

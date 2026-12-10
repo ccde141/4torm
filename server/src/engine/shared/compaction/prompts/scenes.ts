@@ -2,7 +2,7 @@ import type { CompactionArea } from '../contracts.js';
 
 /** Scene guidance belongs to compaction; islands provide identities and facts, not copied templates. */
 export const COMPACTION_SCENES: Record<CompactionArea, string> = {
-  monsoon: '季风会话：保留人类当前目标、主 Agent 的工作进度、工作队派发、待收回报及必要的接续线索。',
+  monsoon: '季风会话：保留人类当前目标、主 Agent 的工作进度、Agent 团队派发、待收回报及必要的接续线索。',
   tide: '潮汐任务：保留任务目标、本次与历史执行的区别、计划配置、运行结果及未完成事项，不把计划触发当作已执行。',
   cycloneConversation: '气旋私聊：保留当前工作室、工位或主管的身份与职责，记录本项目的工作进度、协作派发及等待的回报。',
   cycloneMeeting: '气旋群聊：按议题整理成员观点、共识、分歧和待办，保留讨论轮次、发言身份及工位之间的协作关系。',

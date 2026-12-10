@@ -1,56 +1,107 @@
-import { useState } from 'react';
+import { CloseIcon } from '../CloseIcon';
 import { useLocale } from '../../../i18n/LocaleContext';
 import type { WorkflowNode } from '../../types';
 import type { WorkflowNodeStatus } from '../hooks/useWorkflowNodeStatus';
 import BoundedText from '../../../engine/text-display/BoundedText';
-import type { HandoffState } from '../../types/handoff';
-import { nodeHandoffFact } from './node-handoff-fact';
-import { runtimeNodeAction, type RuntimeNodeIdentity } from './runtime-node-presentation';
+import type { EnvelopeBatchPreview, HandoffState, StrictNodeEnvelopes } from '../../types/handoff';
+import { runtimeNodeSummary } from './runtime-node-presentation';
+import { EnvelopeContents, RuntimeEnvelopeHistory } from './RuntimeEnvelopeHistory';
+import type { WorkflowRun } from './records/records-client';
+import { FinalDeliveries } from './records/FinalDeliveries';
 
-export function RuntimeNodeDetails({ node, status, live, onClose, handoff, workflowId, executionId }: RuntimeNodeIdentity & {
+export function RuntimeNodeDetails({ node, status, live, onClose, handoff, run, strictEnvelopes }: {
   node: WorkflowNode; status?: WorkflowNodeStatus; live: boolean; onClose: () => void;
-  handoff?: HandoffState;
+  handoff?: HandoffState; run: WorkflowRun; strictEnvelopes?: StrictNodeEnvelopes;
 }) {
   const { locale } = useLocale();
   const zh = locale === 'zh-CN';
-  const [tab, setTab] = useState<'activity' | 'settings'>('activity');
   const queue = handoff?.nodes.find(item => item.nodeId === node.id);
-  const transfer = nodeHandoffFact(handoff?.lastHandoffs ?? [], node.id, queue?.activationId);
-  const action = runtimeNodeAction(node, { workflowId, executionId }, live, status);
-  const open = () => { if (action) window.dispatchEvent(new CustomEvent(action.eventName, { detail: action.detail })); };
-  return <aside className="tw-runtime-details" aria-label={zh ? '节点详情' : 'Node details'}>
-    <header><h3>{node.label}</h3><button type="button" onClick={onClose} aria-label={zh ? '关闭节点详情' : 'Close node details'}>×</button></header>
-    <nav>{(['activity', 'settings'] as const).map(value => <button key={value} type="button"
-      aria-pressed={value === tab} onClick={() => setTab(value)}>
-      {value === 'activity' ? (zh ? '活动' : 'Activity') : (zh ? '设置' : 'Settings')}</button>)}</nav>
-    <div className="tw-runtime-details__body">{tab === 'settings' ? <>
-      <p>{zh ? '本次运行使用的节点配置' : 'Node configuration used in this run'}</p>
-      <pre><BoundedText text={JSON.stringify(node.config, null, 2)} /></pre>
-    </> : <>
-      <dl><dt>{zh ? '状态' : 'Status'}</dt><dd>{status?.busy ? (zh ? '执行中' : 'Working')
-        : status?.humanGate?.waiting ? (zh ? '等待审阅' : 'Awaiting review')
-          : status?.envelopePending ? (zh ? '等待交接' : 'Holding envelope')
-            : status?.terminalOutcome === 'completed' ? (zh ? '已完成' : 'Completed')
-              : status?.terminalOutcome === 'stopped' ? (zh ? '已停止' : 'Stopped')
-                : status?.terminalOutcome === 'error' ? (zh ? '执行失败' : 'Failed')
-                  : live ? (zh ? '等待任务' : 'Waiting for work') : (zh ? '已归档' : 'Archived')}</dd>
-        <dt>{zh ? '节点 ID' : 'Node ID'}</dt><dd>{node.id}</dd>
-        {queue?.envelopeId && <><dt>{zh ? '当前信封' : 'Envelope'}</dt><dd title={queue.envelopeId}>{queue.envelopeId}</dd></>}
-        {queue?.activationId && <><dt>{zh ? '激活 ID' : 'Activation'}</dt><dd>{queue.activationId}</dd></>}
-        {transfer && <><dt>{zh ? '发件节点' : 'From'}</dt><dd>{transfer.source}</dd>
-          <dt>{zh ? '发送时间' : 'Sent'}</dt><dd>{new Date(transfer.sentAt).toLocaleString(locale)}</dd>
-          <dt>{zh ? '接收时间' : 'Received'}</dt><dd>{new Date(transfer.receivedAt).toLocaleString(locale)}</dd></>}
-        {queue?.startedAt && <><dt>{zh ? '开始处理' : 'Started'}</dt><dd>{new Date(queue.startedAt).toLocaleString(locale)}</dd></>}
-        {status?.humanGate && !queue && <><dt>{zh ? '进入审阅' : 'Review started'}</dt><dd>{new Date(status.humanGate.arrivedAt).toLocaleString(locale)}</dd></>}
-      </dl>
-      {queue && <><p>{zh ? '等待队列' : 'Queue'} · {queue.queuedEnvelopeIds.length}</p>
-        {queue.queuedEnvelopeIds.map(id => <code key={id} className="tw-runtime-queued-id">{id}</code>)}</>}
-      {status?.humanGate && <pre><BoundedText text={status.humanGate.envelopeContent} /></pre>}
-    </>}
-      {action && ['agent', 'meeting'].includes(node.type) && <button type="button" className="tw-runtime-details__open" onClick={open}>
-        {zh ? '进入会话' : 'Open conversation'} ↗</button>}
-      {action && node.type === 'human-gate' && <button type="button" className="tw-runtime-details__open" onClick={open}>
-        {zh ? '打开审阅' : 'Open review'} ↗</button>}
+  const current = live ? queue?.currentEnvelope : undefined;
+  const gateContent = live ? status?.humanGate?.envelopeContent : undefined;
+  const body = gateContent !== undefined ? { content: gateContent } : current;
+  const strictCurrent = live && gateContent === undefined ? strictEnvelopes?.current : undefined;
+  const strictPrevious = live ? strictEnvelopes?.previous : undefined;
+  const draft = live ? status?.outgoingDraft : undefined;
+  const summary = runtimeNodeSummary(node, status, live, Boolean(queue?.envelopeId || strictCurrent || status?.envelopePending), zh);
+  const hasDeliveries = node.type === 'output' && run.archives?.some(item => item.kind === 'output' && item.state === 'available');
+  const transfers = handoff?.lastHandoffs.filter(item => (item.target === node.id || item.source === node.id)
+    && item.activationId !== queue?.activationId) ?? [];
+  const source = current?.source ? run.graph.nodes.find(item => item.id === current.source)?.label : undefined;
+  const showPast = node.type !== 'note' && (!live || strictPrevious ||
+    (run.graph.orchestration === 'handoff' && (!body || transfers.length > 0)));
+  const state = hasDeliveries && run.status === 'completed'
+    ? { label: zh ? '已交付' : 'Delivered', tone: 'complete' } : summary;
+  return <aside className="tw-runtime-details tw-inspector glass-chat-panel" aria-label={zh ? '节点详情' : 'Node details'}>
+    <header className="tw-inspector__header">
+      <h3>{node.label}</h3>
+      <button type="button" className="tw-close-control tw-runtime-close" onClick={onClose} aria-label={zh ? '关闭节点详情' : 'Close node details'}><CloseIcon /></button>
+    </header>
+    <div className="tw-inspector__body">
+      <section className="tw-inspector__state">
+        <h4>{zh ? '节点状态' : 'Node status'}</h4>
+        <div className="tw-runtime-bubble">
+          <span className={`tw-runtime-state tw-runtime-state--${state.tone}`}>{state.label}</span>
+          {live && queue?.startedAt && <time dateTime={queue.startedAt}>
+            {zh ? '开始于 ' : 'Since '}{new Date(queue.startedAt).toLocaleTimeString(locale)}</time>}
+          {live && Boolean(queue?.queuedEnvelopeIds.length) && <small>
+            {zh ? `${queue!.queuedEnvelopeIds.length} 封等候处理` : `${queue!.queuedEnvelopeIds.length} envelopes queued`}</small>}
+        </div>
+        <details className="tw-inspector__technical">
+          <summary>{zh ? '运行配置与标识' : 'Configuration and IDs'}</summary>
+          <div>{zh ? '节点 ID' : 'Node ID'} <code>{node.id}</code></div>
+          {live && queue?.envelopeId && <div>{zh ? '信封 ID' : 'Envelope ID'} <code>{queue.envelopeId}</code></div>}
+          {live && queue?.activationId && <div>{zh ? '处理轮次' : 'Activation'} <code>{queue.activationId}</code></div>}
+          <pre><BoundedText text={JSON.stringify(node.config, null, 2)} /></pre>
+        </details>
+      </section>
+      <section className="tw-inspector__content">
+        {hasDeliveries && <FinalDeliveries run={run} english={!zh} refreshKey={run.status} />}
+        {body && <>
+          <h4>{zh ? '当前信封' : 'Current envelope'}{source && source !== node.label && <small>{zh ? `来自 ${source}` : `From ${source}`}</small>}</h4>
+          <EnvelopeContents value={body} id={`${run.executionId}:${queue?.activationId ?? node.id}`} zh={zh} />
+        </>}
+        {strictCurrent && <>
+          <h4>{zh ? '当前信封' : 'Current envelopes'}</h4>
+          <Intake batch={strictCurrent} run={run} zh={zh} />
+        </>}
+        {draft && <>
+          <h4>{zh ? '待交接草稿' : 'Outgoing draft'}</h4>
+          {draft.entries.length === 0 && <p className="tw-runtime-muted">{zh ? '还没有添加条目。' : 'No entries added yet.'}</p>}
+          {draft.entries.map(entry => <div className="tw-runtime-bubble" key={entry.id}>
+            <EnvelopeContents value={{ content: entry.text, truncated: entry.truncated }}
+              id={`${run.executionId}:draft:${status?.runId ?? node.id}:${entry.id}`} zh={zh} />
+          </div>)}
+          {draft.totalEntries > draft.entries.length && <p className="tw-runtime-muted">{zh
+            ? `另有 ${draft.totalEntries - draft.entries.length} 条草稿。`
+            : `${draft.totalEntries - draft.entries.length} more draft entries.`}</p>}
+        </>}
+        {showPast && <>
+          <h4>{zh ? '过往信封' : 'Past envelopes'}</h4>
+          {strictPrevious ? <Intake batch={strictPrevious} run={run} zh={zh} />
+            : <RuntimeEnvelopeHistory run={run} nodeId={node.id} live={live} transfers={transfers} zh={zh} />}
+        </>}
+        {node.type === 'note' && node.memo && <div className="tw-runtime-bubble">
+          <EnvelopeContents value={{ content: node.memo }} id={node.id} zh={zh} />
+        </div>}
+        {!hasDeliveries && !body && !strictCurrent && !draft && !showPast && node.type !== 'note' && <p className="tw-runtime-muted">
+          {node.type === 'output' ? (zh ? '出口还没有保存交付内容。' : 'No saved delivery at this output yet.')
+            : (zh ? '此节点当前没有可查看的信封正文。' : 'This node has no envelope content to display.')}</p>}
+      </section>
     </div>
   </aside>;
+}
+
+function Intake({ batch, run, zh }: { batch: EnvelopeBatchPreview; run: WorkflowRun; zh: boolean }) {
+  return <div className="tw-envelope-history">
+    {batch.items.map((item, index) => {
+      const key = `${run.executionId}:${item.source}:${item.timestamp}:${index}`;
+      const label = run.graph.nodes.find(node => node.id === item.source)?.label ?? item.source;
+      return <div className="tw-runtime-bubble" key={key}>
+        <span className="tw-runtime-muted">{label}</span>
+        <EnvelopeContents value={item} id={key} zh={zh} />
+      </div>;
+    })}
+    {batch.total > batch.items.length && <p className="tw-runtime-muted">{zh
+      ? `另有 ${batch.total - batch.items.length} 封。` : `${batch.total - batch.items.length} more envelopes.`}</p>}
+  </div>;
 }

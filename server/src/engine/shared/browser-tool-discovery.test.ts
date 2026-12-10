@@ -40,6 +40,8 @@ test('bundled browser exposes its action tool in selected and all tool modes', a
     assert.equal(bindings.filter(binding => binding.definition.name === 'browser').length, 1);
     assert.ok(bindings.some(binding => binding.definition.name === 'use_skill'));
     assert.match(browser.definition.parameters?.properties?.action.description ?? '', /open=.*click=.*type=/);
+    assert.ok(browser.definition.parameters?.properties?.action.enum?.includes('screenshot'));
+    assert.match(browser.definition.parameters?.properties?.text.description ?? '', /1200.*500/);
     assert.deepEqual(browser.definition.parameters?.required, ['action']);
     assert.equal(browser.definition.parameters?.properties?.x.type, 'number');
   }

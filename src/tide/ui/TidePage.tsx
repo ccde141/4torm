@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { deleteTask, deleteTideSession, getTaskDetail, getTideSession,
+import { abortRun, deleteTask, deleteTideSession, getTaskDetail, getTideSession,
   runNow, toggleTask } from '../../api/tide';
+import { useLocale } from '../../i18n/LocaleContext';
 import { waitOperation } from '../../api/collaboration';
 import { createTideNavigationIntent } from './tide-navigation-intent';
 import { waitForTideRun } from './tide-runtime';
@@ -20,6 +21,7 @@ import './tide-session-list.css';
 export default function TidePage({ active = true, preselectTask, onClearPreselect }: {
   active?: boolean; preselectTask?: string | null; onClearPreselect?: () => void;
 }) {
+  const { t } = useLocale();
   const entities = useTideEntities(active);
   const live = useRef(entities);
   live.current = entities;
@@ -200,6 +202,18 @@ export default function TidePage({ active = true, preselectTask, onClearPreselec
       await live.current.refreshSessions();
     } catch (cause) { alert(cause instanceof Error ? cause.message : String(cause)); }
   };
+  const handleAbortRun = async (taskId: string, runId: string) => {
+    const task = live.current.tasks.find(item => item.id === taskId);
+    if (!task) return;
+    const expected: TideSelection = { kind: 'task', agentId: task.agentId, taskId };
+    try {
+      const result = await abortRun(taskId, runId);
+      if (result.reason === 'saving') alert(t('tide.task.stopSaving'));
+    } catch (cause) { alert(cause instanceof Error ? cause.message : String(cause)); }
+    finally {
+      await Promise.all([live.current.refresh(), live.current.refreshTask(expected).catch(() => {})]);
+    }
+  };
   const handleViewSession = (sessionId: string, ownerAgentId?: string) => {
     const agentId = ownerAgentId ?? live.current.selectedAgent?.id;
     if (!agentId) return;
@@ -211,20 +225,20 @@ export default function TidePage({ active = true, preselectTask, onClearPreselec
     const expected: TideSelection = { kind: 'task', agentId, taskId };
     try {
       await deleteTideSession(taskId);
-      await live.current.refreshTask(expected);
-      await live.current.refresh();
-      await live.current.refreshSessions();
     } catch (cause) { alert(cause instanceof Error ? cause.message : String(cause)); }
+    finally {
+      await Promise.allSettled([live.current.refreshTask(expected), live.current.refresh(), live.current.refreshSessions()]);
+    }
   };
 
-  return <div style={{ display: 'flex', height: '100%', overflow: 'hidden', position: 'relative' }}>
+  return <div className="tide-workspace" style={{ display: 'flex', height: '100%', overflow: 'hidden', position: 'relative' }}>
     {navigationError && <p role="alert" className="agent-detail__error"
       style={{ position: 'absolute', top: 8, right: 18, zIndex: 2 }}>{navigationError}</p>}
     <TidePageSidebar entities={entities} manualRuns={manualRuns}
       onAgent={handleAgent} onTask={handleTask} onCreate={handleCreate}
       onToggle={taskId => { void handleToggle(taskId); }}
       onDelete={handleDelete}
-      onRun={taskId => { void handleRunNow(taskId); }} onSession={handleViewSession} />
+      onRun={taskId => { void handleRunNow(taskId); }} onAbortRun={handleAbortRun} onSession={handleViewSession} />
     <TidePageMain entities={entities} onViewSession={handleViewSession}
       onDeleteSession={handleDeleteSession} />
   </div>;

@@ -38,7 +38,7 @@ export async function searchRecall(dataDir: string, agentId: string, sources: Re
   if (request.query.length > 1200 || (request.limit !== undefined
     && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 20))) throw new Error('RECALL_QUERY_INVALID');
   if (request.offset !== undefined && (!Number.isSafeInteger(request.offset) || request.offset < 0)) throw new Error('RECALL_QUERY_INVALID');
-  const all = (await sources.list(agentId)).filter(record => (options.includeArchived || !record.archived) && (!request.kind || record.kind === request.kind)
+  const all = (await sources.list(agentId, request.kind)).filter(record => (options.includeArchived || !record.archived) && (!request.kind || record.kind === request.kind)
     && (!request.category || record.category === request.category)
     && (!request.status || request.status === 'all' || !!record.archived === (request.status === 'archived'))
     && (!request.date || record.date === request.date) && (!request.sequence || record.sequence === request.sequence)

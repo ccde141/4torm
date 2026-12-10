@@ -29,16 +29,23 @@ export function monsoonStreamHandlers(turns: TurnPort): Record<string, ModuleTra
 }
 
 function parseStart(value: unknown): StartInput {
-  const input = object(value, ['sessionId', 'agentId', 'inputRunId', 'messages', 'model']);
+  const input = object(value, ['sessionId', 'agentId', 'inputRunId', 'messages', 'model',
+    'sourceMessageId', 'requireAllImages']);
   const sessionId = text(input.sessionId);
   const agentId = text(input.agentId);
   const inputRunId = validateInputRunId(input.inputRunId);
+  const sourceMessageId = input.sourceMessageId === undefined ? undefined : text(input.sourceMessageId);
+  const requireAllImages = input.requireAllImages;
   if (!inputRunId || !Array.isArray(input.messages)
-    || (input.model !== undefined && typeof input.model !== 'string')) {
+    || (input.model !== undefined && typeof input.model !== 'string')
+    || (sourceMessageId !== undefined && sourceMessageId.length > 200)
+    || (requireAllImages !== undefined && typeof requireAllImages !== 'boolean')) {
     throw new Error('invalid chat input');
   }
   return { sessionId, agentId, inputRunId,
     messages: input.messages as MonsoonChatInput['messages'],
+    ...(sourceMessageId !== undefined ? { sourceMessageId } : {}),
+    ...(requireAllImages !== undefined ? { requireAllImages } : {}),
     ...(input.model !== undefined ? { model: input.model as string } : {}) };
 }
 

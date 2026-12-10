@@ -1,4 +1,5 @@
 import { backendFetch } from '../../lib/backend-client';
+import { getCompletedSessionRunSnapshot, type ChatSession } from '../../store/chat';
 const statuses = new Set([
   'queued', 'running', 'waiting', 'completed', 'aborted', 'failed', 'crashed',
 ]);
@@ -10,24 +11,40 @@ export interface RunProbe {
   errorMessage?: string;
 }
 
-export async function reconcileMonsoonInterruption(
-  sessionId: string,
-  runId: string,
-  fallback: string,
-  request: typeof fetch = backendFetch,
-): Promise<string> {
-  try {
-    const probe = await inspectMonsoonRun(sessionId, runId, request);
-    if (!probe) return fallback;
-    return explain(probe) ?? fallback;
-  } catch { return fallback; }
+class ConfirmedRunEnd extends Error {
+  readonly probe: RunProbe;
+  constructor(probe: RunProbe) { super(explain(probe)); this.probe = probe; }
+}
+
+export function inspectQuietTurn(sessionId: string, runId: string, request: typeof fetch) {
+  return async (signal: AbortSignal): Promise<Error | undefined> => {
+    const probe = await inspectMonsoonRun(sessionId, runId, request, signal);
+    if (probe && ['completed', 'aborted', 'failed', 'crashed'].includes(probe.status)) {
+      return new ConfirmedRunEnd(probe);
+    }
+  };
+}
+
+export async function recoverMonsoonInterruption(session: ChatSession, runId: string, error: unknown,
+  request: typeof fetch = backendFetch): Promise<{ detail: string; snapshot?: ChatSession; stopped?: true }> {
+  const fallback = error instanceof Error ? error.message : String(error);
+  const probe = error instanceof ConfirmedRunEnd ? error.probe
+    : await inspectMonsoonRun(session.id, runId, request).catch(() => null);
+  const detail = (probe && explain(probe)) || fallback;
+  if (probe?.status === 'aborted') return { detail, stopped: true };
+  if (probe?.status !== 'completed') return { detail };
+  const snapshot = await getCompletedSessionRunSnapshot(session.agentId, session.id, runId, request).catch(() => null);
+  return snapshot && (snapshot.revision ?? 0) >= (session.revision ?? 0) ? { detail, snapshot } : { detail };
 }
 
 export async function inspectMonsoonRun(
   sessionId: string, runId: string, request: typeof fetch = backendFetch,
+  signal?: AbortSignal,
 ): Promise<RunProbe | null> {
+  const timeout = AbortSignal.timeout(10_000);
   const response = await request('/api/collaboration/invoke', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     body: JSON.stringify({ feature: 'monsoon', method: 'getRun', input: { sessionId, runId } }),
   });
   if (response.status === 404) return null;

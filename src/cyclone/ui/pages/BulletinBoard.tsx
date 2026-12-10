@@ -12,6 +12,7 @@
 import { backendFetch } from '../../../lib/backend-client';
 import { useState, useEffect, useRef } from 'react';
 import { useLocale } from '../../../i18n/LocaleContext';
+import { useCyclonePanelSwitch } from './useCyclonePanelSwitch';
 import {
   mutateCycloneBulletin,
   renameCycloneWorkshop,
@@ -106,6 +107,7 @@ export default function BulletinBoard({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const { panelRef, switchPanel } = useCyclonePanelSwitch<HTMLDivElement>();
   const [changes, setChanges] = useState<BulletinChange[]>([]);
   const [reverting, setReverting] = useState<number | null>(null);
   const nextDraftKey = useRef(0);
@@ -152,7 +154,7 @@ export default function BulletinBoard({
 
   function toggleHistory() {
     const next = !showHistory;
-    setShowHistory(next);
+    switchPanel(() => setShowHistory(next));
     if (next) fetchHistory();
   }
 
@@ -241,12 +243,13 @@ export default function BulletinBoard({
           <button onClick={doRefresh} style={ghostBtnStyle} title={t('cyclone.bulletin.refreshTitle')}>
             {t('cyclone.bulletin.refresh')}
           </button>
-          <button onClick={toggleHistory} style={{ ...ghostBtnStyle, ...(showHistory ? ghostBtnActiveStyle : null) }} title={t('cyclone.bulletin.historyTitle')}>
+          <button data-cyclone-nav onClick={toggleHistory} style={{ ...ghostBtnStyle, ...(showHistory ? ghostBtnActiveStyle : null) }} title={t('cyclone.bulletin.historyTitle')}>
             {t('cyclone.bulletin.history')}
           </button>
         </div>
       </div>
 
+      <div ref={panelRef} className="cy-workspace-content">
       {showHistory ? (
         <div style={bodyStyle}>
           {changes.length === 0 && <div style={emptyStyle}>{t('cyclone.bulletin.noHistory')}</div>}
@@ -286,6 +289,7 @@ export default function BulletinBoard({
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }

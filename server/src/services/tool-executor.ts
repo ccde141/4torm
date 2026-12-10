@@ -114,8 +114,11 @@ export async function executeToolOutcome(
     onMeta, signal, onOutput, observation] = params;
   if (signal?.aborted) throw createAbortError();
   const capability = executionCapabilities.findTool(tool);
-  if (capability) return { result: await capability.execute({ dataDir, agentId,
-    args: legacyToolArguments(rawArgs), observation, signal }), ok: true };
+  if (capability) {
+    const outcome = await capability.execute({ dataDir, agentId,
+      args: legacyToolArguments(rawArgs), observation, signal });
+    return typeof outcome === 'string' ? { result: outcome, ok: true } : outcome;
+  }
   if (tool.startsWith('mcp:')) return executeMcpToolOutcome(dataDir, tool, rawArgs, agentId, signal);
   const args = legacyToolArguments(rawArgs);
   const resolved = await resolveToolDefinition(dataDir, tool);
@@ -139,14 +142,17 @@ export async function executeToolOutcome(
   const ctx = { ...resolvedContext, signal, onOutput };
 
   if (toolDef.executorType === 'template' && toolDef.executorTemplate) {
-    return { result: await executeTemplateTool(dataDir, toolDef, args, ctx, signal, onOutput), ok: true };
+    return executeTemplateTool(dataDir, toolDef, args, ctx, signal, onOutput);
   }
 
   if (toolDef.executorType === 'builtin' || toolDef.executorType === 'custom') {
     let inlineImages: McpToolOutcome['inlineImages'];
     const result = await executeModuleTool(dataDir, canonicalTool, toolDef, args, ctx, onMeta, signal,
       images => { inlineImages = images; });
-    return persistToolOutcome(dataDir, { result, ok: true, ...(inlineImages ? { inlineImages } : {}) });
+    const outcome = await persistToolOutcome(dataDir, { result, ok: true, ...(inlineImages ? { inlineImages } : {}) });
+    return canonicalTool === 'read_image' && outcome.toolImages?.length !== inlineImages?.length
+      ? { ...outcome, ok: false }
+      : outcome;
   }
 
   throw new Error(`未知执行器类型: ${toolDef.executorType}`);
@@ -199,19 +205,20 @@ async function executeTemplateTool(
   dataDir: string, toolDef: ToolDefWithSource, args: Record<string, string>,
   ctx: Awaited<ReturnType<typeof resolveExecutionContext>>, signal?: AbortSignal,
   onOutput?: (stream: 'stdout' | 'stderr', text: string) => void,
-): Promise<string> {
+): Promise<McpToolOutcome> {
   let cmd = toolDef.executorTemplate!;
   for (const [key, value] of Object.entries(args)) {
     cmd = cmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value);
   }
   const blocked = checkBlockedCommand(cmd);
-  if (blocked) return `(安全拦截) ${blocked}`;
+  if (blocked) return { result: `(安全拦截) ${blocked}`, ok: false };
   const runnerPath = path.join(toolExecutorDir(dataDir), 'run_command.js');
   const runner = await importWithCache(runnerPath);
   if (typeof runner.runCommand !== 'function') {
     throw new Error(`命令执行器未导出 runCommand: ${runnerPath}`);
   }
-  return runner.runCommand(cmd, { cwd: ctx.workspaceDir || ctx.projectDir, timeout: 15000, signal, onOutput });
+  const result = await runner.runCommand(cmd, { cwd: ctx.workspaceDir || ctx.projectDir, timeout: 15000, signal, onOutput });
+  return { result, ok: true };
 }
 
 async function executeModuleTool(
@@ -252,7 +259,8 @@ function readInlineImages(value: unknown): NonNullable<McpToolOutcome['inlineIma
     if (!image || typeof image !== 'object' || typeof image.mimeType !== 'string' || typeof image.data !== 'string') {
       throw new Error('工具图片结果缺少类型或内容');
     }
-    return { mimeType: image.mimeType, data: image.data };
+    return { mimeType: image.mimeType, data: image.data,
+      ...(typeof image.name === 'string' ? { name: image.name } : {}) };
   });
 }
 

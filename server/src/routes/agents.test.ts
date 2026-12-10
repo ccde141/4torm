@@ -109,7 +109,30 @@ test('Agent 实体入口统一读取、更新配置和删除', async t => {
   assert.equal(updated.json().name, 'B');
   assert.equal(updated.json().model, 'new');
   assert.equal(updated.json().label, 'old-label');
+  const grantedTools = ['read_collaboration_structure', 'start_workflow'];
+  const authorization = await app.inject({ method: 'PUT', url: `/api/agents/${id}/config`, payload: {
+    model: 'new', config: { tools: grantedTools, toolMode: 'selected' },
+  } });
+  assert.equal(authorization.statusCode, 200);
+  const staleBasicEdit = await app.inject({ method: 'PUT', url: `/api/agents/${id}/config`, payload: {
+    model: 'new', config: { rolePrompt: 'another prompt', tools: [], toolMode: 'all' }, preserveToolGrants: true,
+  } });
+  assert.equal(staleBasicEdit.statusCode, 200);
+  assert.deepEqual(staleBasicEdit.json().config.tools, grantedTools);
+  assert.equal(staleBasicEdit.json().config.toolMode, 'selected');
+  assert.equal(staleBasicEdit.json().config.rolePrompt, 'another prompt');
+  const styleOnly = await app.inject({ method: 'PUT', url: `/api/agents/${id}/config`, payload: {
+    config: { promptProfile: 'creative' }, preserveToolGrants: true, profileOnly: true,
+  } });
+  assert.equal(styleOnly.statusCode, 200);
+  assert.equal(styleOnly.json().model, 'new');
+  assert.deepEqual(styleOnly.json().config, { ...staleBasicEdit.json().config, promptProfile: 'creative' });
+  assert.equal((await app.inject({ method: 'PUT', url: `/api/agents/${id}/config`, payload: {
+    config: { promptProfile: 'balanced', rolePrompt: 'should not be written' },
+    preserveToolGrants: true, profileOnly: true,
+  } })).statusCode, 400);
   const afterUpdate = (await app.inject('/api/agents')).json()[0];
+  assert.equal(afterUpdate.config.promptProfile, 'creative');
   assert.equal(afterUpdate.workspaceDisplayPath, `./data/agents/${id}/.workspace`);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/agents/${id}` })).statusCode, 200);
   const repeated = await app.inject({ method: 'DELETE', url: `/api/agents/${id}` });
@@ -153,6 +176,39 @@ test('Agent 工作区仅在软件目录外展示绝对路径', async t => {
   const sibling = path.resolve(root, '..', `${path.basename(root)}-other`, 'work');
   assert.equal((await updateWorkspace(sibling)).statusCode, 200);
   assert.equal(await displayed(), sibling);
+});
+
+test('Agent 基调经注册接口持久化，旧调用保留已选基调并拒绝非法值', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-agent-prompt-profile-'));
+  const app = Fastify();
+  app.decorate('dataDir', dataDir);
+  app.decorate('projectRoot', path.dirname(dataDir));
+  await app.register(agentRoutes, { prefix: '/api/agents' });
+  t.after(async () => { await app.close(); await fs.rm(dataDir, { recursive: true, force: true }); });
+
+  const create = (config: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/agents',
+    payload: { name: 'Profile fixture', role: '', description: '', model: 'provider:model', config } });
+  assert.equal((await create({ promptProfile: 'casual' })).statusCode, 400);
+  const legacy = await create({});
+  assert.equal(legacy.statusCode, 201);
+  assert.equal(Object.hasOwn(legacy.json().config, 'promptProfile'), false);
+  const created = await create({ promptProfile: 'creative' });
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.json().config.promptProfile, 'creative');
+  const { id } = created.json();
+  const update = (config: Record<string, unknown>) => app.inject({ method: 'PUT', url: `/api/agents/${id}/config`,
+    payload: { model: 'provider:model', config } });
+  for (const invalid of [null, ['creative'], 'CREATIVE', '']) {
+    assert.equal((await update({ promptProfile: invalid })).statusCode, 400);
+  }
+  assert.equal((await update({ rolePrompt: '保持角色' })).json().config.promptProfile, 'creative');
+  assert.equal((await update({ promptProfile: 'rigorous' })).json().config.promptProfile, 'rigorous');
+  assert.equal((await update({ promptProfile: 'balanced' })).json().config.promptProfile, 'balanced');
+  const registry = JSON.parse(await fs.readFile(path.join(dataDir, 'agents', 'registry.json'), 'utf8'));
+  assert.equal(Object.hasOwn(registry[legacy.json().id].config, 'promptProfile'), false);
+  assert.equal(registry[id].config.promptProfile, 'balanced');
+  const listed = (await app.inject('/api/agents')).json() as Array<{ id: string; config: { promptProfile?: string } }>;
+  assert.equal(listed.find(agent => agent.id === id)?.config.promptProfile, 'balanced');
 });
 
 test('生产服务注册 Agent 实体路由', async () => {

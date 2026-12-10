@@ -30,23 +30,30 @@ test('remote Electron rejects URLs that could expose credentials or bypass TLS',
   }
 });
 
-test('the real preload exposes local file/surface capabilities only in local mode', () => {
+test('the real preload exposes local file/surface capabilities only in local mode and sends zoom-adjusted bounds', async () => {
   const source = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8');
   for (const remote of [false, true]) {
     let exposed;
     let unload;
     const ipcRenderer = new EventEmitter();
-    ipcRenderer.invoke = () => Promise.resolve();
+    ipcRenderer.invoke = async (channel, input) => {
+      assert.equal(channel, 'execution-surface:show');
+      return input.bounds;
+    };
     vm.runInNewContext(source, {
       process: { pid: 17, argv: remote ? ['--4torm-remote-client'] : [] },
       window: { addEventListener: (event, listener) => { assert.equal(event, 'unload'); unload = listener; } },
       require: name => name === './renderer-memory.cjs' ? require(name)
         : ({ contextBridge: { exposeInMainWorld: (_name, api) => { exposed = api; } }, ipcRenderer,
-          webUtils: { getPathForFile: () => '/client-only/file.txt' } }),
+          webFrame: { getZoomFactor: () => 1.25 }, webUtils: { getPathForFile: () => '/client-only/file.txt' } }),
     });
     assert.equal(exposed.backendMode, remote ? 'remote' : 'local');
     assert.equal(exposed.getPathForFile({}), remote ? '' : '/client-only/file.txt');
     assert.equal(Boolean(exposed.executionSurface), !remote);
+    if (!remote) {
+      const bounds = await exposed.executionSurface.show('browser', { x: 8, y: 20, width: 80, height: 60 }, 'lease');
+      assert.deepEqual({ ...bounds }, { x: 10, y: 25, width: 100, height: 75 });
+    }
     assert.equal(Object.keys(exposed).some(key => /memory|diagnostic/i.test(key)), false);
     assert.equal(ipcRenderer.listenerCount('renderer-memory:request'), 1);
     unload();

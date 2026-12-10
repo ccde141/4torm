@@ -5,13 +5,22 @@ import type {
   CycloneWorkshopService,
   WorkshopBulletinOperation,
 } from '../application/workshop-service.js';
+import { commandId, commandLabel, completedAgentCommand, withAgentCommand } from './agent-command-manifest.js';
 
 const audiences: ModuleMethodManifest['audiences'] = ['human', 'internal'];
 
 export function cycloneWorkshopManifests(): ModuleMethodManifest[] {
   return [
-    method('createWorkshop', 'design'), method('renameWorkshop', 'design'),
-    method('deleteWorkshop', 'administer'), method('setWorkshopChair', 'design'),
+    method('createWorkshop', 'design'),
+    withAgentCommand(method('renameWorkshop', 'design'), 'rename_collaboration_workshop',
+      '修改已绑定气旋工作室的名称。', ['workshopId', 'title'],
+      { workshopId: commandId, title: commandLabel }),
+    withAgentCommand(method('deleteWorkshop', 'administer'), 'delete_collaboration_workshop',
+      '删除指定工作室及其内容。先核对工作室 ID，工作室存在运行或待处理派发时拒绝。',
+      ['workshopId'], { workshopId: commandId }),
+    withAgentCommand(method('setWorkshopChair', 'design'), 'set_collaboration_workshop_chair',
+      '设置工作室会议助理。填写现有 Agent ID，空字符串解除绑定。',
+      ['workshopId', 'chairAgentId'], { workshopId: commandId, chairAgentId: { anyOf: [commandId, { const: '' }] } }),
     method('addWorkshopSeat', 'design'), method('generateSeatDuty', 'execute'),
     method('mutateWorkshopBulletin', 'design'), method('revertWorkshopBulletin', 'administer'),
     method('saveWorkshopOrganization', 'design'), method('openWorkshopWorkspace', 'administer'),
@@ -23,13 +32,15 @@ export function cycloneWorkshopHandlers(
 ): Record<string, ModuleMethodHandler> {
   return {
     createWorkshop: handler(parseCreate, input => workshops.create(input)),
-    renameWorkshop: handler(parseRename, async input => {
-      await workshops.rename(input.workshopId, input.title); return { ok: true };
+    renameWorkshop: handler(parseRename, async (input, _source, audience) => {
+      await workshops.rename(input.workshopId, input.title);
+      return completedAgentCommand(audience, { ok: true });
     }),
-    deleteWorkshop: handler(parseWorkshop, async input => {
-      await workshops.remove(input.workshopId); return { ok: true };
+    deleteWorkshop: handler(parseWorkshop, async (input, _source, audience) => {
+      await workshops.remove(input.workshopId);
+      return completedAgentCommand(audience, { ok: true });
     }),
-    setWorkshopChair: handler(parseChair, async input => ({
+    setWorkshopChair: handler(parseChair, async (input, _source, audience) => completedAgentCommand(audience, {
       chairAgentId: await workshops.chair(input.workshopId, input.chairAgentId),
     })),
     addWorkshopSeat: handler(parseSeat, input => workshops.addSeat(input)),
@@ -56,10 +67,11 @@ function method(id: string, permission: ModuleMethodManifest['permission']): Mod
     inputSchema: { type: 'object', additionalProperties: false }, output: { mode: 'inline' } };
 }
 
-function handler<T>(parse: (value: unknown) => T, invoke: (value: T, source: SeatHistorySource) => Promise<unknown>): ModuleMethodHandler {
+function handler<T>(parse: (value: unknown) => T,
+  invoke: (value: T, source: SeatHistorySource, audience: string) => Promise<unknown>): ModuleMethodHandler {
   return { parse, invoke: async (context, input) => invoke(input as T,
     context.actor.type === 'agent' && context.audience === 'internal' && context.requestId.startsWith('supervisor:')
-      ? 'supervisor' : context.actor.type === 'human' ? 'human' : 'unknown') };
+      ? 'supervisor' : context.actor.type === 'human' ? 'human' : 'unknown', context.audience) };
 }
 
 function parseCreate(value: unknown): { title?: string; chairAgentId?: string } {

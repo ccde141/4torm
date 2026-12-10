@@ -1,13 +1,14 @@
 .tool-image-viewer {
   position: fixed; inset: 0; margin: auto; padding: 0;
   width: min(1080px, calc(100vw - 40px)); height: fit-content; max-width: none; max-height: calc(100dvh - 40px);
-  color: var(--color-text-primary); background: var(--glass-bg);
+  color: var(--color-text-primary);
+  --panel-backing-surface: var(--glass-bg);
+  --panel-backing-filter: var(--floating-filter);
   border: 1px solid var(--glass-border-hover); border-radius: var(--border-radius-lg);
   box-shadow: 0 24px 80px rgba(0,0,0,.35), 0 1px 0 rgba(255,255,255,.07) inset;
-  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
   overflow: hidden; outline: none;
 }
-.tool-image-viewer[open] { animation: mo-fade-in-up var(--motion-modal-duration) var(--motion-enter-ease) both; }
+.tool-image-viewer[open] { animation: mo-fade-in-up var(--motion-modal-duration) var(--motion-enter-ease) backwards; }
 .tool-image-viewer::backdrop { background: rgba(4,9,18,.32); backdrop-filter: blur(3px);
   animation: mo-fade-in var(--motion-exit-duration) var(--motion-enter-ease) both; }
 .tool-image-viewer[data-phase="closing"] { animation: mo-fade-out-down var(--motion-exit-duration) var(--motion-exit-ease) both; }
@@ -28,6 +29,10 @@
   border: 1px solid var(--glass-border); border-radius: var(--radius-md); cursor: pointer;
   transition: color var(--duration-fast), background var(--duration-fast), border-color var(--duration-fast); }
 .tool-image-viewer__action svg, .tool-image-viewer__retry svg { width: 17px; height: 17px; }
+.tool-image-viewer__action, .tool-image-viewer__retry {
+  -webkit-backdrop-filter: var(--glass-control-filter);
+  backdrop-filter: var(--glass-control-filter);
+}
 .tool-image-viewer__action:hover { color: var(--color-text-primary); background: var(--glass-bg-hover); border-color: var(--glass-border-hover); }
 .tool-image-viewer__action:focus-visible, .tool-image-viewer__retry:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
 .tool-image-viewer__action:disabled, .tool-image-viewer__action[aria-disabled="true"] { cursor: default; opacity: .65; }

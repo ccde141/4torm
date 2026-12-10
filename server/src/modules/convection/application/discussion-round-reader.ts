@@ -18,6 +18,9 @@ export interface DiscussionRound {
 }
 
 interface StoredMessage {
+  execution?: unknown;
+  compactionId?: string;
+  publicContent?: string;
   runId?: string;
   speaker?: string;
   role?: string;
@@ -31,22 +34,22 @@ interface Source {
 }
 
 export async function readDiscussionRounds(
-  dataDir: string, session: ConvectionSessionData, scope: DiscussionScope,
+  dataDir: string, session: ConvectionSessionData, scope: DiscussionScope, publishedOnly = false,
 ): Promise<DiscussionRound[]> {
   const sources = await archivedSources(dataDir, session.id, scope);
   sources.push({ id: 'current', archived: false,
     messages: scope === 'public' ? session.publicMessages : session.chairMessages });
-  const result = sources.flatMap(source => groupSource(source, scope));
+  const result = sources.flatMap(source => groupSource(source, scope, publishedOnly));
   const unique = new Map<string, DiscussionRound>();
   for (const round of result) unique.set(round.roundId, round);
   return [...unique.values()];
 }
 
-function groupSource(source: Source, scope: DiscussionScope): DiscussionRound[] {
+function groupSource(source: Source, scope: DiscussionScope, publishedOnly: boolean): DiscussionRound[] {
   const result: DiscussionRound[] = [];
   let current: DiscussionRound | undefined;
   for (const [index, message] of source.messages.entries()) {
-    if (isSummary(message)) continue;
+    if (isSummary(message) || (publishedOnly && message.execution)) continue;
     const first = scope === 'public' ? message.speaker === '人类' : message.role === 'user';
     if (first || !current || (message.runId !== undefined && message.runId !== current.roundId)) {
       current = { roundId: message.runId ?? `legacy-${scope}-${source.id}-${index}`,
@@ -54,14 +57,14 @@ function groupSource(source: Source, scope: DiscussionScope): DiscussionRound[] 
       result.push(current);
     }
     current.messages.push({ speaker: message.speaker ?? message.role ?? '未知',
-      content: message.content,
+      content: publishedOnly ? message.publicContent ?? message.content : message.content,
       ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}) });
   }
   return result;
 }
 
 function isSummary(message: StoredMessage): boolean {
-  return message.speaker === '系统' && (message.content.startsWith('[对话历史摘要]')
+  return message.speaker === '系统' && (Boolean(message.compactionId) || message.content.startsWith('[对话历史摘要]')
     || message.content.startsWith('[会话归档摘要]'));
 }
 

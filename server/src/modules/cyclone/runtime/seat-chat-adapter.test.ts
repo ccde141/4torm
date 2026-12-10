@@ -14,6 +14,7 @@ import { resolveToolTransportContract } from '../../../model-runtime/config/tool
 import { addSeat, loadSeat } from '../../../engine/cyclone/seat-store.js';
 import { createWorkshop } from '../../../engine/cyclone/workshop-store.js';
 import { chatSeatWithinExecution, resumeSeatWithinExecution } from '../../../engine/cyclone/seat-runner.js';
+import { createCycloneFeature } from '../api/factory.js';
 
 async function seatFixture(textMode: boolean) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-seat-terminal-'));
@@ -172,6 +173,51 @@ for (const status of ['failed', 'anomaly', 'waiting', 'aborted'] as const) {
 }
 
 for (const textMode of [false, true]) {
+  test(`工位 ${textMode ? 'text' : 'native'} 挂起并两次回复后，最初委托句柄可读到真实终态`, async t => {
+    const { dataDir, workshop, source } = await seatFixture(textMode);
+    const feature = createCycloneFeature({ dataDir });
+    t.after(async () => {
+      feature.dispose();
+      await feature.shutdown();
+      await fs.rm(dataDir, { recursive: true, force: true });
+    });
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      const question = { question: `请确认条件 ${++calls}`, options: ['同意', '调整'] };
+      const delta = calls >= 3 ? { content: '两项条件均已确认并完成验收。' }
+        : textMode ? { content: JSON.stringify({ type: 'tool_call', name: 'ask', arguments: question }) }
+          : { tool_calls: [{ index: 0, id: `call_ask_${calls}`, type: 'function',
+            function: { name: 'ask', arguments: JSON.stringify(question) } }] };
+      const payload = { choices: [{ delta, finish_reason: calls >= 3 || textMode ? 'stop' : 'tool_calls' }] };
+      return new Response(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const input = { workshopId: workshop.id, seatId: source.id };
+    const first = await feature.seatChats.prepare({ ...input, mode: 'chat', text: '完成验收' });
+    const { operationId, runId } = first.execution;
+    const operations = feature.module.operations!;
+    const inspect = () => operations.inspect({ operationId, runId });
+    await first.run();
+    assert.equal((await inspect())?.status, 'waiting');
+
+    let changes = 0;
+    const release = operations.subscribe!({ operationId, runId }, () => { changes++; });
+    const second = await feature.seatChats.prepare({ ...input, mode: 'resume', text: '同意第一项' });
+    assert.equal((await inspect())?.status, 'running');
+    await second.run();
+    assert.equal((await inspect())?.status, 'waiting');
+    const third = await feature.seatChats.prepare({ ...input, mode: 'resume', text: '同意第二项' });
+    await third.run();
+    release();
+
+    const completed = await inspect();
+    assert.equal(completed?.status, 'completed');
+    assert.equal(completed?.runId, runId);
+    assert.match(completed?.resultSummary ?? '', new RegExp(third.execution.runId));
+    assert.equal(changes, 4);
+    assert.match((await loadSeat(dataDir, workshop.id, source.id))?.messages.at(-1)?.content ?? '', /完成验收/);
+  });
+
   test(`seat ${textMode ? 'text' : 'native'} request failure after a tool commits progress and records failed exactly once`, async t => {
     const { dataDir, workshop, source } = await seatFixture(textMode);
     t.after(() => fs.rm(dataDir, { recursive: true, force: true }));

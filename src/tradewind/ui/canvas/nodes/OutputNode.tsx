@@ -1,7 +1,8 @@
 /**
  * Output 节点 — 工作流终点（绿色圆角小方块）
  */
-import { Handle, Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { NodeFace, NodeHeading, NodePort } from './NodePresentation';
 import type { ExecutionPhase } from '../../hooks/execution-phase';
 import { useLocale } from '../../../../i18n/LocaleContext';
 
@@ -23,14 +24,15 @@ export function OutputNode({ data, selected }: NodeProps) {
   return (
     <div className={cls}>
       <NodeResizer isVisible={!!selected} minWidth={120} minHeight={60} />
-      <Handle type="target" position={Position.Left} className="tw-handle" />
-      <div className="tw-node__icon">◼</div>
-      <div className="tw-node__label">{(data as any)?.label ?? t('tradewind.canvas.node.output')}</div>
-      <div className={`tw-node__state-line tw-node__state-line--${reached ? 'complete' : missed ? 'missed' : 'idle'}`}>
-        <span className="tw-node__state-dot" />
-        <span>{status}</span>
-      </div>
-      {memo && <div className="tw-node__memo">{memo}</div>}
+      <NodePort type="target" position={Position.Left} className="tw-handle" />
+      <NodeFace>
+        <NodeHeading type="output" label={(data as any)?.label ?? t('tradewind.canvas.node.output')} />
+        <div className={`tw-node__state-line tw-node__state-line--${reached ? 'complete' : missed ? 'missed' : 'idle'}`}>
+          <span className="tw-node__state-dot" />
+          <span>{status}</span>
+        </div>
+        {memo && <div className="tw-node__memo">{memo}</div>}
+      </NodeFace>
     </div>
   );
 }

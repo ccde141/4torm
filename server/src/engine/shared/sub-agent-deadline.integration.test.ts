@@ -47,7 +47,7 @@ async function fixture(t: test.TestContext, native: boolean, hold: boolean, repe
   }));
   const events: SubAgentEvent[] = [];
   return { dataDir, events, calls: () => calls, disconnected, params: {
-    dataDir, agentId: 'worker', task: 'complete fixture task', context: '', systemPrompt: '',
+    dataDir, workspaceDir: path.join(dataDir, 'workflow-workspace'), agentId: 'worker', task: 'complete fixture task', context: '', systemPrompt: '',
     signal: new AbortController().signal, maxRounds: 2, emit: (event: SubAgentEvent) => events.push(event),
   } };
 }

@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Position, type NodeProps } from '@xyflow/react';
+import { NodeFace, NodeHeading, NodePort, NodeConversationAction } from '../canvas/nodes/NodePresentation';
 import { useLocale } from '../../../i18n/LocaleContext';
 import type { WorkflowNode } from '../../types';
-import type { HandoffState } from '../../types/handoff';
 import type { ExecutionPhase } from '../hooks/execution-phase';
 import type { WorkflowNodeStatus } from '../hooks/useWorkflowNodeStatus';
-import { completionFeedbackRemaining, runtimeNodeAction, runtimeNodeClasses,
+import { completionFeedbackRemaining, runtimeNodeAction, runtimeNodeAttention, runtimeNodeClasses,
   type RuntimeNodeIdentity } from './runtime-node-presentation';
 
 interface RuntimeNodeData extends RuntimeNodeIdentity {
   node: WorkflowNode;
   status?: WorkflowNodeStatus;
-  queue?: HandoffState['nodes'][number];
   live: boolean;
   phase?: ExecutionPhase;
   participantCount?: number;
@@ -19,38 +18,34 @@ interface RuntimeNodeData extends RuntimeNodeIdentity {
 
 /** Runtime nodes use the run snapshot and scoped status, never the editable graph's globals. */
 export function RuntimeWorkflowNode({ data, selected }: NodeProps) {
-  const { node, status, queue, live, phase, participantCount, ...identity } = data as unknown as RuntimeNodeData;
+  const { node, status, live, phase, participantCount, ...identity } = data as unknown as RuntimeNodeData;
   const { t, locale } = useLocale();
   const zh = locale === 'zh-CN';
   const showCompletion = useCompletionFeedback(status);
   const action = runtimeNodeAction(node, identity, live, status);
-  const text = status?.busy ? (zh ? '正在执行' : 'Working')
-    : status?.humanGate?.waiting ? t('tradewind.canvas.gate.waitingReview')
-      : status?.envelopePending ? (zh ? '持有信封' : 'Holding envelope')
-        : status?.terminalOutcome === 'completed' ? (zh ? '已完成' : 'Completed')
-          : status?.terminalOutcome === 'stopped' ? (zh ? '已停止' : 'Stopped')
-            : status?.terminalOutcome === 'error' ? (zh ? '执行失败' : 'Failed') : '';
+  const attention = runtimeNodeAttention(node.type, status, live, zh);
   const open = (event: React.MouseEvent) => {
     event.stopPropagation();
     if (action) window.dispatchEvent(new CustomEvent(action.eventName, { detail: action.detail }));
   };
-  const agentId = node.config.agentId;
-  const icons: Record<string, string> = { entry: '▶', agent: '⚡', meeting: '◎', note: '✎', 'human-gate': '◇', output: '■' };
   return <div className={runtimeNodeClasses(node.type, !!selected, status, showCompletion, phase)}>
-    {node.type !== 'entry' && node.type !== 'note' && <Handle type="target" position={Position.Left} className="tw-handle" />}
-    <div className="tw-node__icon">{icons[node.type] ?? '•'}</div>
-    <div className="tw-node__label">{node.label}</div>
-    {node.type === 'agent' && typeof agentId === 'string' && <div className="tw-node__sub" title={agentId}>{agentId.slice(0, 12)}</div>}
-    {node.type === 'meeting' && Boolean(participantCount) && <div className="tw-node__sub">{t('tradewind.canvas.meeting.participants', { count: participantCount! })}</div>}
-    {node.memo && <div className="tw-node__memo">{node.memo}</div>}
-    {node.type === 'output' ? <OutputState phase={phase} /> : text && <div className="tw-node__sub">{text}</div>}
-    {Boolean(queue?.queuedEnvelopeIds.length) && <div className="tw-node__sub">{zh ? '排队' : 'Queued'} {queue!.queuedEnvelopeIds.length}</div>}
-    {action && <button type="button" className={`nodrag nopan ${node.type === 'human-gate' ? 'tw-node__gate-action' : 'tw-node__chat-btn tw-node__chat-btn--active'}`}
-      onClick={open} title={node.type === 'human-gate' ? t('tradewind.canvas.gate.reviewHint') : t('tradewind.canvas.agent.openChat')}>
-      {node.type === 'human-gate' ? t('tradewind.canvas.gate.review')
-        : node.type === 'meeting' ? t('tradewind.canvas.meeting.open') : t('tradewind.canvas.agent.chat')}
-    </button>}
-    {node.type !== 'output' && <Handle type="source" position={Position.Right} className="tw-handle" />}
+    {node.type !== 'entry' && node.type !== 'note' && <NodePort type="target" position={Position.Left} className="tw-handle" />}
+    <NodeFace>
+      <NodeHeading type={node.type} label={node.label} />
+      {node.type === 'meeting' && Boolean(participantCount) && <div className="tw-node__sub">{t('tradewind.canvas.meeting.participants', { count: participantCount! })}</div>}
+      {node.type === 'note' && typeof node.config.content === 'string' && <div className="tw-node__sub">{node.config.content}</div>}
+      {node.memo && <div className="tw-node__memo">{node.memo}</div>}
+      {node.type === 'output' ? <OutputState phase={phase} /> : attention &&
+        <div className={`tw-runtime-state tw-runtime-state--${attention.tone}`}>{attention.label}</div>}
+      {(node.type === 'agent' || node.type === 'meeting') &&
+        <NodeConversationAction available={Boolean(action)} onClick={open}
+          workflowId={identity.workflowId} executionId={identity.executionId} nodeId={node.id} />}
+      {node.type === 'human-gate' && action && <button type="button" className="nodrag nopan tw-node__gate-action"
+        onClick={open} title={t('tradewind.canvas.gate.reviewHint')}>
+        <span>{t('tradewind.canvas.gate.review')}</span><span className="tw-node__action-arrow" aria-hidden="true">↗</span>
+      </button>}
+    </NodeFace>
+    {node.type !== 'output' && <NodePort type="source" position={Position.Right} className="tw-handle" />}
   </div>;
 }
 

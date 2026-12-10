@@ -151,6 +151,10 @@ export function tradewindWorkflowDir(dataDir: string, workflowId: string): strin
   return path.join(tradewindWorkflowsDir(dataDir), workflowId);
 }
 
+export function tradewindWorkspaceDir(dataDir: string, workflowId: string): string {
+  return path.resolve(tradewindWorkflowDir(dataDir, workflowId), 'workspace');
+}
+
 export function tradewindRunsDir(dataDir: string): string {
   return path.join(dataDir, 'tradewind', 'runs');
 }

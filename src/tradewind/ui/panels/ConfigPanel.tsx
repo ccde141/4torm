@@ -5,6 +5,7 @@
  * 动画：右侧滑入 + 毛玻璃背景。
  */
 
+import { CloseIcon } from '../CloseIcon';
 import { useState, useEffect } from 'react';
 import type { Node } from '@xyflow/react';
 import { ConfigFields } from './ConfigFields';
@@ -29,12 +30,14 @@ export function ConfigPanel({ node, nodes, edges, onClose, onUpdate, onSyncRewor
   const label = (data.label ?? node.id) as string;
 
   return (
-    <div className="tw-config mo-slide-in-right">
-      <div className="tw-config__header">
-        <span className="tw-config__type">{getTypeLabel(nodeType, t)}</span>
-        <span className="tw-config__title">{label}</span>
-        <button className="tw-config__close" onClick={onClose} aria-label={t('tradewind.config.close')}>×</button>
-      </div>
+    <aside className="tw-config glass-panel-backing mo-slide-in-right" aria-label={label}>
+      <header className="tw-config__header">
+        <div className="tw-config__identity">
+          <span className="tw-config__type">{getTypeLabel(nodeType, t)}</span>
+          <h3 className="tw-config__title" title={label}>{label}</h3>
+        </div>
+        <button type="button" className="tw-close-control tw-config__close" onClick={onClose} aria-label={t('tradewind.config.close')}><CloseIcon /></button>
+      </header>
       <div className="tw-config__body">
         <LabelField nodeId={node.id} label={label} onUpdate={onUpdate} config={config} />
         <MemoField nodeId={node.id} memo={(data.memo as string) ?? ''} onUpdate={onUpdate} config={config} label={label} />
@@ -50,7 +53,7 @@ export function ConfigPanel({ node, nodes, edges, onClose, onUpdate, onSyncRewor
           onSyncReworkEdge={onSyncReworkEdge}
         />
       </div>
-    </div>
+    </aside>
   );
 }
 

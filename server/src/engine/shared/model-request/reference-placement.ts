@@ -6,7 +6,8 @@ export function placeFrameworkReferences(messages: ContextMessage[]): ContextMes
   const ordered: ContextMessage[] = [];
   let human: ContextMessage | undefined;
   for (const message of messages) {
-    if (isHumanContextMessage(message)) human = message;
+    if (message.role === 'user' && isHumanContextMessage(message)) human = message;
+    else if (message.role === 'assistant' || message.role === 'tool') human = undefined;
     if (message.origin === 'framework' && message.placement === 'before-human') {
       if (!message.content) continue;
       const index = human ? ordered.indexOf(human) : -1;

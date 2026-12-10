@@ -23,6 +23,7 @@ import { humanContext } from '../../../routes/collaboration-context.js';
 import { registerMonsoonSessions } from './sessions.js';
 import { registerMonsoonCompaction } from './compaction.js';
 import type { MonsoonTurnExecution } from '../application/turn-service.js';
+import { registerMonsoonCollaborationActivity } from './collaboration-activity-stream.js';
 
 // ── SSE 工具函数 ─────────────────────────────────────────────────
 
@@ -60,6 +61,7 @@ export async function monsoonRoutes(
   registerConversationInput(app, options.router);
   registerConversationTeam(app, options.router);
   registerMonsoonSessions(app, options.router);
+  registerMonsoonCollaborationActivity(app, options.router);
   registerMonsoonCompaction(app, options.router);
   await conversationAttachmentRoutes(app, { router: options.router });
 

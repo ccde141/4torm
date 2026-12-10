@@ -1,10 +1,11 @@
 import path from 'node:path';
 import type { ToolDef } from '../shared/tool-defs-loader.js';
 import type { ToolCallOutcome } from '../shared/react/native-loop.js';
-import { loadSupervisor } from './supervisor-store.js';
+import { loadSupervisor, type SupervisorGoalOrigin } from './supervisor-store.js';
 
 export interface SupervisorToolPort {
   definitions: ToolDef[];
+  definitionsFor(origin: SupervisorGoalOrigin | undefined): ToolDef[];
   call(workshopId: string, name: string, args: Record<string, string>, signal?: AbortSignal): Promise<ToolCallOutcome>;
   report(workshopId: string, seatId: string, message: string): Promise<ToolCallOutcome>;
 }

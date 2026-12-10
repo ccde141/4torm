@@ -26,22 +26,27 @@ test('工具注册只在季风可交互会话中可见', () => {
   assert.equal(interactive.includes('list_agents'), false);
 });
 
-test('无人值守入口可以移除 ask 与 delegate', () => {
+test('无人值守入口可以移除 ask，且不包含旧 delegate', () => {
   const tools = buildVirtualToolDefs(false, {
     allowAsk: false,
-    allowDelegate: false,
   }).map(tool => tool.name);
 
   assert.equal(tools.includes('ask'), false);
   assert.equal(tools.includes('delegate'), false);
 });
 
+test('角色共创隐藏工程虚拟工具，保留会话能力和按需指南', () => {
+  const tools = buildVirtualToolDefs(true, { allowFrameworkStatus: true, promptProfile: 'creative' });
+  assert.deepEqual(tools.map(tool => tool.name), ['ask', 'task_board', 'framework_status', 'framework_guide']);
+  assert.match(JSON.stringify(tools.find(tool => tool.name === 'framework_guide')?.parameters), /delegation/);
+});
+
 test('协作总览只向可交互主入口提供', () => {
   const main = buildVirtualToolDefs(true, {
-    allowDelegate: false, allowFrameworkStatus: true,
+    allowFrameworkStatus: true,
   }).map(tool => tool.name);
   const worker = buildVirtualToolDefs(true, {
-    allowDelegate: false, allowFrameworkStatus: false,
+    allowFrameworkStatus: false,
   }).map(tool => tool.name);
   assert.equal(main.includes('framework_status'), true);
   assert.equal(main.includes('framework_guide'), true);

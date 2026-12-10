@@ -1,8 +1,7 @@
 .tide-form-shell { width: 100%; max-width: 1040px; margin: 8px auto 24px; container-type: inline-size; }
-.tide-form { padding: clamp(18px, 3vw, 32px); color: var(--color-text-primary); text-shadow: var(--text-halo);
-  background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 22px;
-  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
-  box-shadow: var(--glass-shadow); animation: tide-form-enter 240ms var(--ease-out-expo) both; }
+.tide-form { position: relative; padding: clamp(18px, 3vw, 32px); color: var(--color-text-primary); text-shadow: var(--text-halo);
+  --panel-backing-surface: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 22px;
+  box-shadow: var(--glass-shadow); animation: work-panel-in var(--work-enter-time) var(--work-ease) backwards; }
 .tide-form__header { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
 .tide-form__symbol { display: grid; place-items: center; width: 48px; height: 48px; flex-shrink: 0;
   color: var(--color-accent); border: 1px solid var(--glass-border-hover); border-radius: 14px; background: var(--glass-bg-soft); }
@@ -15,14 +14,16 @@
 .tide-form__close:hover { background: var(--glass-bg-hover); border-color: var(--glass-border-hover); }
 .tide-form__body { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 20px; }
 .tide-form__field { display: grid; gap: 9px; min-width: 0; }
-.tide-form__field > label, .tide-form__retention > label { font-size: var(--text-sm); font-weight: 500; color: var(--color-text-secondary); }
+.tide-form__field > label, .tide-form__field-label, .tide-form__retention > label { font-size: var(--text-sm); font-weight: 500; color: var(--color-text-secondary); }
 .tide-form__columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: stretch; }
-.tide-form__section { padding: 22px; min-width: 0; background: var(--glass-bg-soft);
+.tide-form__section { position: relative; padding: 22px; min-width: 0;
+  --panel-backing-surface: var(--glass-bg-soft); --panel-backing-filter: var(--glass-inset-filter);
   border: 1px solid var(--glass-border); border-radius: 16px; }
 .tide-form__section h3, .tide-form__section-label { display: flex; align-items: center; gap: 9px;
   margin: 0 0 18px; font-size: var(--text-base); font-weight: 600; }
 .tide-form__section h3 svg, .tide-form__section-label svg { color: var(--color-text-secondary); flex-shrink: 0; }
 .tide-form__field input, .tide-form__retention input, .tide-form__count input, .tide-form select, .tide-form textarea {
+  backdrop-filter: var(--glass-control-filter); -webkit-backdrop-filter: var(--glass-control-filter);
   width: 100%; min-width: 0; box-sizing: border-box; min-height: 42px; padding: 10px 12px;
   border: 1px solid var(--glass-border-hover); border-radius: 10px; background: var(--glass-bg-soft);
   color: var(--color-text-primary); font: inherit; font-size: var(--text-sm);
@@ -39,7 +40,8 @@
 .tide-form__instructions textarea { flex: 1; min-height: 188px; line-height: 1.8; resize: vertical; }
 .tide-form__repeat-section { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--glass-border); }
 .tide-form__repeat { display: flex; align-items: center; gap: 10px; }
-.tide-form__repeat > select { flex: 1; }
+.tide-form__repeat-picker { flex: 1; }
+.tide-form__repeat-picker .ui-glass-picker__trigger { min-height: 42px; }
 .tide-form__count { display: flex; align-items: center; gap: 8px; color: var(--color-text-secondary); font-size: var(--text-sm); }
 .tide-form__count input { max-width: 92px; }
 .tide-form__choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -96,7 +98,6 @@
   .tide-form__symbol { display: none; }
   .tide-form__repeat { align-items: stretch; flex-direction: column; }
 }
-@keyframes tide-form-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) {
   .tide-form { animation: none; }
   .tide-form *, .tide-form *::after { transition: none !important; }

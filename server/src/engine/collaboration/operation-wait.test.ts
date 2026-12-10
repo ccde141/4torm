@@ -78,6 +78,46 @@ test('调用方中止中心等待后释放订阅并抛出中止原因', async ()
   assert.equal(unsubscribed, 1);
 });
 
+for (const phase of ['first read', 'refresh'] as const) {
+  for (const interruption of ['abort', 'timeout'] as const) {
+    test(`${interruption} bounds the operation observer during ${phase}`, { timeout: 2_000 }, async () => {
+      const entered = Promise.withResolvers<AbortSignal>();
+      const caller = new AbortController();
+      let reads = 0;
+      let unsubscribed = 0;
+      const router = new CollaborationRouter([operationModule({
+        inspect: async signal => {
+          if (++reads === 1 && phase === 'refresh') return 'running';
+          entered.resolve(signal!);
+          return new Promise<never>(() => {});
+        },
+        subscribe: (_identity, listener) => {
+          if (phase === 'refresh') listener();
+          return () => { unsubscribed += 1; };
+        },
+      })]);
+      const waiting = router.waitOperation('tide', { operationId: 'task-a', runId: 'run-a' },
+        { ...context, signal: caller.signal }, interruption === 'abort' ? 1_000 : 30);
+      const observer = await entered.promise;
+      if (interruption === 'abort') {
+        const reason = new Error('caller stopped while reading');
+        caller.abort(reason);
+        await assert.rejects(waiting, error => error === reason);
+        assert.equal(observer.reason, reason);
+      } else if (phase === 'first read') {
+        await assert.rejects(waiting, error =>
+          (error as { data?: { code?: string } }).data?.code === 'FEATURE_OPERATION_WAIT_TIMEOUT');
+      } else {
+        const result = await waiting;
+        assert.equal(result.fact.status, 'running');
+        assert.equal(result.timedOut, true);
+      }
+      assert.equal(observer.aborted, true);
+      assert.equal(unsubscribed, 1);
+    });
+  }
+}
+
 test('模块清单与运行等待通知口必须双向一致', () => {
   const missing = operationModule({ inspect: () => 'running', subscribe: () => () => {} });
   delete missing.operations!.subscribe;
@@ -91,7 +131,7 @@ test('模块清单与运行等待通知口必须双向一致', () => {
 });
 
 function operationModule(options: {
-  inspect: () => 'running' | 'completed';
+  inspect: (signal?: AbortSignal) => 'running' | 'completed' | Promise<'running' | 'completed'>;
   subscribe: NonNullable<FeatureModule['operations']>['subscribe'];
 }): FeatureModule {
   return {
@@ -102,8 +142,8 @@ function operationModule(options: {
     }] },
     handlers: { start: { parse: value => value, invoke: async () => ({}) } },
     operations: {
-      inspect: async identity => ({
-        ...identity, title: '任务 A', status: options.inspect(),
+      inspect: async (identity, signal) => ({
+        ...identity, title: '任务 A', status: await options.inspect(signal),
       }),
       subscribe: options.subscribe,
     },

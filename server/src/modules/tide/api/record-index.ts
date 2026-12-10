@@ -13,7 +13,7 @@ export async function listTideOperationRecords(
   const activeStates = (await states.listAll()).filter(state => taskById.has(state.taskId));
   return Promise.all(activeStates.map(async state => {
     const task = taskById.get(state.taskId)!;
-    const detail = await runs.get(state.taskId, state.runId);
+    const detail = state.pendingOutcome ?? await runs.get(state.taskId, state.runId);
     const confirmed = state.status === 'completed' && detail?.status === 'success';
     return {
       operationId: state.taskId, runId: state.runId,

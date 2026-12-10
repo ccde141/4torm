@@ -47,13 +47,29 @@ export class AgentRepository {
     config: AgentConfigRecord,
     model: string,
     patch: Partial<AgentRecord>,
+    preserveToolGrants = false,
   ): Promise<AgentRecord> {
     return this.lock(async () => {
       const registry = await this.readRegistry();
       const current = required(registry, id);
-      const complete = { ...config, workspace: config.workspace || current.config.workspace };
+      const grants = preserveToolGrants ? { tools: current.config.tools, toolMode: current.config.toolMode } : {};
+      const promptProfile = config.promptProfile ?? current.config.promptProfile;
+      const complete = { ...config, ...grants, workspace: config.workspace || current.config.workspace,
+        ...(promptProfile ? { promptProfile } : {}) };
       await this.writeWorkspace(id, complete, model, false);
       const agent = { ...current, ...patch, id, model, config: complete,
+        updatedAt: new Date().toISOString() };
+      registry[id] = agent;
+      await this.writeRegistry(registry);
+      return agent;
+    });
+  }
+
+  updatePromptProfile(id: string, promptProfile: NonNullable<AgentConfigRecord['promptProfile']>): Promise<AgentRecord> {
+    return this.lock(async () => {
+      const registry = await this.readRegistry();
+      const current = required(registry, id);
+      const agent = { ...current, config: { ...current.config, promptProfile },
         updatedAt: new Date().toISOString() };
       registry[id] = agent;
       await this.writeRegistry(registry);

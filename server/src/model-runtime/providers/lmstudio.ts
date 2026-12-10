@@ -128,7 +128,9 @@ function omitEmptyAssistantMessages(body: Record<string, unknown>): void {
     const item = message as Record<string, unknown>;
     if (item.role !== 'assistant') return true;
     if (Array.isArray(item.tool_calls) && item.tool_calls.length > 0) return true;
-    return typeof item.content === 'string' && item.content.trim().length > 0;
+    return [item.content, item.reasoning_content, item.reasoning]
+      .some(part => typeof part === 'string' && part.trim().length > 0)
+      || (Array.isArray(item.reasoning_details) && item.reasoning_details.length > 0);
   });
 }
 
@@ -138,7 +140,7 @@ export const lmStudioAdapter: ProviderAdapter = {
   capabilities: {
     temperature: 'omit',
     maxTokensField: 'omit',
-    reasoningHistory: 'omit',
+    reasoningHistory: 'reasoning_content',
   },
   discoverRuntimeCapabilities: discoverRuntime,
   normalizeRequest: omitEmptyAssistantMessages,

@@ -39,7 +39,9 @@ export default function TideTaskDetail({ task, agentName, runs, runState, runnin
   const [error, setError] = useState('');
   const [deletingSession, setDeletingSession] = useState(false);
   const deletionPending = useRef(false);
-  const canDeleteSession = !task.enabled && !running && !!task.targetSessionId && task.pushMode === 'accumulate';
+  const canEdit = !task.enabled && !running && !task.sessionCleanupPending;
+  const canDeleteSession = !task.enabled && !running && task.pushMode === 'accumulate'
+    && Boolean(task.targetSessionId || task.sessionCleanupPending);
   const tokenUsage = useTideUsage(`${task.agentId}:${task.id}`, runState?.usage?.latest
     ?? runs.find(run => run.usage?.latest)?.usage?.latest,
   running || runState?.status === 'queued' || runState?.status === 'running'
@@ -54,7 +56,7 @@ export default function TideTaskDetail({ task, agentName, runs, runState, runnin
     deletionPending.current = true;
     setDeletingSession(true);
     try {
-      if (await confirm({ title: t('tide.detail.deleteSessionTitle', { name: task.name }),
+      if (task.sessionCleanupPending || await confirm({ title: t('tide.detail.deleteSessionTitle', { name: task.name }),
         message: t('tide.detail.deleteSessionMessage'), confirmText: t('common.delete'), danger: true })) {
         await onDeleteSession(task.id, task.agentId);
       }
@@ -62,7 +64,7 @@ export default function TideTaskDetail({ task, agentName, runs, runState, runnin
   };
 
   const handleSave = async () => {
-    if (saving || task.enabled || running) return;
+    if (saving || !canEdit) return;
     setError('');
     if (!form.name.trim() || !form.prompt.trim()) { setError(t('tide.create.validation.required')); return; }
     const scheduleError = validateTideScheduleForm(form);
@@ -82,24 +84,25 @@ export default function TideTaskDetail({ task, agentName, runs, runState, runnin
   return <div className="tide-detail">
     <CompactionStatus activity={compactionActivity(runState?.compaction)} />
     {runState?.compactionNotice && <CompactionNotice message={runState.compactionNotice} />}
-    {editing && !task.enabled && !running ? <>
+    {editing && canEdit ? <>
       <h2 className="tide-detail__edit-title">{task.name}</h2>
       <TideTaskEditor value={form} onChange={patch => { setForm(value => ({ ...value, ...patch })); setError(''); }}
         onSave={() => { void handleSave(); }} onCancel={() => { setForm(createForm(task)); setError(''); setEditing(false); }}
         saving={saving} error={error} selfLoop={task.selfLoop} retainedContext={task.pushMode === 'accumulate'} />
     </> : <>
       <TideTaskOverview task={task} agentName={agentName} usage={tokenUsage} running={running} runState={runState}>
-        {!task.enabled && !running && <button type="button" className="tide-detail__button" disabled={deletingSession}
+        {canEdit && <button type="button" className="tide-detail__button" disabled={deletingSession}
           onClick={() => { setForm(createForm(task)); setError(''); setEditing(true); }}>
           <TideIcon name="settings" />{t('tide.detail.edit')}</button>}
       </TideTaskOverview>
-      <section className="tide-detail__prompt" aria-label={t('tide.create.promptLabel')}>
+      <section className="tide-detail__prompt glass-panel-backing" aria-label={t('tide.create.promptLabel')}>
         <h3><TideIcon name="message" />{t('tide.create.promptLabel')}</h3>
         <div className="tide-detail__prompt-text"><BoundedText text={task.prompt} /></div>
         {canDeleteSession && <footer>
           <button type="button" className="tide-detail__button tide-detail__button--danger"
             disabled={deletingSession} onClick={() => void removeSession()}>
-            <TideIcon name="archive" />{t('tide.detail.deleteSession')}</button>
+            <TideIcon name="archive" />
+            {t(task.sessionCleanupPending ? 'tide.detail.retrySessionCleanup' : 'tide.detail.deleteSession')}</button>
         </footer>}
       </section>
     </>}

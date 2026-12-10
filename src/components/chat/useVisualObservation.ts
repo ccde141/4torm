@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   isActiveObservationStatus,
+  ObservationReadError,
   readVisualObservation,
   requestVisualObservationRefresh,
   setVisualObservationControl,
@@ -25,6 +26,7 @@ export function useVisualObservation(input: UseVisualObservationInput) {
   const [failure, setFailure] = useState<{ requestKey: string; message: string } | null>(null);
   const requestKey = `${scope}\u0000${ownerId}\u0000${observationId}`;
   const requestKeyRef = useRef(requestKey);
+  const controlEpoch = useRef(0);
   requestKeyRef.current = requestKey;
 
   useEffect(() => {
@@ -41,8 +43,10 @@ export function useVisualObservation(input: UseVisualObservationInput) {
     };
     const load = async (): Promise<void> => {
       try {
+        const epoch = controlEpoch.current;
         const next = await readVisualObservation(observationId, owner, controller.signal);
         if (!isCurrent()) return;
+        if (epoch !== controlEpoch.current) { schedule(load, 0); return; }
         failures = 0;
         setLoaded({ requestKey, item: next, observedAt: Date.now() });
         setFailure(null);
@@ -56,8 +60,11 @@ export function useVisualObservation(input: UseVisualObservationInput) {
       } catch (cause) {
         if (!isCurrent()) return;
         failures += 1;
-        if (failures >= MAX_READ_FAILURES) {
+        const missing = cause instanceof ObservationReadError && cause.status === 404;
+        if (missing || failures >= MAX_READ_FAILURES) {
+          setLoaded(null);
           setFailure({ requestKey, message: (cause as Error).message || 'Unable to read execution surface' });
+          if (!missing) schedule(load, POLL_MS);
           return;
         }
         schedule(load, INITIAL_RETRY_MS);
@@ -81,6 +88,7 @@ export function useVisualObservation(input: UseVisualObservationInput) {
     try {
       await setVisualObservationControl(observationId, owner, next);
       if (requestKeyRef.current !== keyAtStart) return false;
+      controlEpoch.current += 1;
       setLoaded(current => current?.requestKey === keyAtStart && current.item.viewerState
         ? { ...current, item: { ...current.item, viewerState: { ...current.item.viewerState, control: next } } }
         : current);

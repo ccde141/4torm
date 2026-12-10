@@ -58,7 +58,7 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
 }
 
 function id(value: unknown): string {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(value)) throw invalid();
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,159}$/.test(value)) throw invalid();
   return value;
 }
 

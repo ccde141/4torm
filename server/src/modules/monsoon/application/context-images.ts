@@ -5,6 +5,7 @@ import type { MonsoonMessage } from '../domain/session.js';
 
 export type StoredMonsoonContextMessage = Omit<ContextMessage, 'images'> & {
   images?: ConversationImageRef[];
+  messageId?: string;
 };
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -44,7 +45,7 @@ export function persistMonsoonMessageImages(message: MonsoonMessage): MonsoonMes
 /** Synchronous projections are safe for summaries; model requests use the hydrated projection. */
 export function textMonsoonContext(messages: readonly StoredMonsoonContextMessage[]): ContextMessage[] {
   return messages.map(message => {
-    const { images, ...rest } = structuredClone(message);
+    const { images, messageId: _messageId, ...rest } = structuredClone(message);
     const refs = images?.map(image => `[附件引用：${image.name}；ID=${image.id}]`).join('\n');
     return { ...rest, content: refs ? append(message.content, refs) : message.content };
   });
@@ -55,7 +56,7 @@ export async function hydrateMonsoonContext(
   messages: readonly StoredMonsoonContextMessage[],
 ): Promise<ContextMessage[]> {
   return Promise.all(messages.map(async message => {
-    const { images, ...rest } = structuredClone(message);
+    const { images, messageId: _messageId, ...rest } = structuredClone(message);
     if (!images?.length) return rest;
     const resolved = await resolveConversationImages(dataDir, agentId, sessionId, images);
     const missing = resolved.missing.map(image => `[附件不存在：${image.name}]`).join('\n');

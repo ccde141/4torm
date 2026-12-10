@@ -10,7 +10,7 @@ export function WorkspaceTabs({ value, onChange }: WorkspaceTabsProps) {
   const { copy } = useWorkspaceCopy();
   return <nav className="tw-workspace-tabs" aria-label={copy.workspace}>
     {(['design', 'run', 'records'] as const).map(tab => (
-      <button key={tab} type="button" className={value === tab ? 'is-active' : ''}
+      <button key={tab} type="button" className={value === tab ? 'work-control is-active' : 'work-control'}
         aria-pressed={value === tab} onClick={() => onChange(tab)}>
         <WorkspaceTabIcon tab={tab} /><span>{copy[tab]}</span>
       </button>

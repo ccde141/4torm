@@ -94,14 +94,17 @@ export async function updateAgent(id: string, patch: Partial<Agent>): Promise<vo
 export async function updateAgentConfig(
   id: string,
   config: AgentConfig,
-  model: string,
+  model: string | undefined,
   patch: Partial<Agent> = {},
+  preserveToolGrants = false,
 ) {
-  await request(`${BASE}/${encodeURIComponent(id)}/config`, {
+  const fields = model === undefined ? { profileOnly: true } : { model, patch: patchPayload(patch) };
+  const agent = await request<Agent>(`${BASE}/${encodeURIComponent(id)}/config`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ config, model, patch: patchPayload(patch) }),
+    body: JSON.stringify({ config, ...fields, ...(preserveToolGrants ? { preserveToolGrants } : {}) }),
   });
   notifyAgentsChanged();
+  return agent;
 }
 
 export async function deleteAgent(id: string): Promise<void> {

@@ -1,4 +1,4 @@
-import type { ConvectionRoundIdentity, ConvectionRoundStatus } from './convection-runtime';
+import type { ConvectionRoundIdentity, ConvectionRoundStatus, ConvectionTerminalStatus } from './convection-runtime';
 import { compactionActivity } from '../../../components/common/compaction-activity';
 
 interface RoundReconciliation<T> {
@@ -43,7 +43,7 @@ export async function reconcileConvectionRound<T>({
   readRound, loadMessages, settle,
 }: RoundReconciliation<T>): Promise<
   { status: 'running'; runtime: ConvectionRoundIdentity }
-    | { status: 'completed' | 'aborted' | 'failed' | 'crashed' }
+    | { status: ConvectionTerminalStatus }
 > {
   const runtime = await readRound();
   if (!runtime) throw new Error('中心状态缺少对流会话');

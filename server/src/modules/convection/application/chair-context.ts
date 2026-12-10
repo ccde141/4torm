@@ -57,7 +57,7 @@ async function summarizeChair(
   const plan = await compactMessages({ dataDir, area: 'convection', kind: 'meeting',
     model: chair.model, chairModel: chair.model, prompt: chair.compactionPrompt, protectedPrefixCount: 1,
     scopeKey: `convection:${session.id}:chair`, recentHumanTurns: 4,
-    messages: buildConvectionChairMessages(session, chair.name),
+    messages: buildConvectionChairMessages(session, chair),
     reason: 'manual', mode: 'full', signal, onNotice: async notice => {
       session.chairCompactionNotice = notice;
       await save(session);

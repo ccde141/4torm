@@ -22,6 +22,7 @@ export interface McpServerStatus {
 
 const clients = new Map<string, McpClient>();
 const pendingClients = new Map<string, McpClient>();
+const reconnectRequests = new Map<string, symbol>();
 const connectionGenerations = new Map<string, number>();
 let nextGeneration = 0;
 let managerGeneration = 0;
@@ -103,25 +104,29 @@ function disconnectRuntime(name: string): void {
 }
 
 export function disconnectServer(name: string): void {
+  reconnectRequests.delete(name);
   disconnectRuntime(name);
   knownConfigs.delete(name);
 }
 
 export async function reconnectServer(dataDir: string, name: string): Promise<void> {
-  const config = (await readMcpConfigs(dataDir)).find(item => item.name === name);
-  if (!config || !config.enabled) { disconnectServer(name); return; }
-  await connectServer(dataDir, config);
+  // Claim the server before reading its config so an older read cannot tear down a newer connection.
+  const request = Symbol();
+  reconnectRequests.set(name, request);
+  try {
+    const config = (await readMcpConfigs(dataDir)).find(item => item.name === name);
+    if (reconnectRequests.get(name) !== request) return;
+    if (!config?.enabled) { disconnectServer(name); return; }
+    await connectServer(dataDir, config);
+  } finally {
+    if (reconnectRequests.get(name) === request) reconnectRequests.delete(name);
+  }
 }
 
 export async function initMcpManager(dataDir: string): Promise<void> {
   shutdownMcpManager();
   const generation = ++managerGeneration;
-  for (const config of await readMcpConfigs(dataDir)) {
-    if (managerGeneration !== generation) return;
-    if (!config.enabled) continue;
-    try { await connectServer(dataDir, config); }
-    catch (error) { console.error(`[MCP] ${config.name} 连接失败:`, (error as Error).message); }
-  }
+  await reconcile(dataDir);
   if (managerGeneration !== generation) return;
   stopWatching = watchMcpConfigs(dataDir, () => {
     void reconcile(dataDir).catch(error => console.error('[MCP] 配置对账失败:', (error as Error).message));
@@ -131,6 +136,7 @@ export async function initMcpManager(dataDir: string): Promise<void> {
 
 export function shutdownMcpManager(): void {
   managerGeneration++;
+  reconnectRequests.clear();
   stopWatching?.();
   stopWatching = null;
   if (healthTimer) clearInterval(healthTimer);
@@ -150,18 +156,30 @@ async function reconcile(dataDir: string): Promise<void> {
   const desired = new Map(
     (await readMcpConfigs(dataDir)).filter(item => item.enabled).map(item => [item.name, item]),
   );
-  if (generation !== managerGeneration) return;
-  for (const name of new Set([...clients.keys(), ...knownConfigs.keys()])) {
-    if (!desired.has(name)) disconnectServer(name);
-  }
-  for (const [name, config] of desired) {
+  for (const name of new Set([...clients.keys(), ...knownConfigs.keys(), ...desired.keys()])) {
     if (generation !== managerGeneration) return;
-    const known = knownConfigs.get(name);
-    if ((!clients.has(name) && !pendingClients.has(name)) || JSON.stringify(known) !== JSON.stringify(config)) {
-      try { await connectServer(dataDir, config); }
-      catch (error) { console.error(`[MCP] ${name} 连接失败:`, (error as Error).message); }
-    }
+    if (!needsReconciliation(name, desired.get(name))) continue;
+    try { await reconcileServer(dataDir, name, generation); }
+    catch (error) { console.error(`[MCP] ${name} 连接失败:`, (error as Error).message); }
   }
+}
+
+function needsReconciliation(name: string, config: McpServerConfig | undefined): boolean {
+  const known = knownConfigs.get(name);
+  if (!config) return known !== undefined;
+  return JSON.stringify(known) !== JSON.stringify(config)
+    || (!clients.has(name) && !pendingClients.has(name));
+}
+
+async function reconcileServer(dataDir: string, name: string, generation: number): Promise<void> {
+  if (reconnectRequests.has(name)) return;
+  const beforeConnection = connectionGenerations.get(name);
+  // A batch may have spent time connecting other servers. Refresh the target before changing it.
+  const config = (await readMcpConfigs(dataDir)).find(item => item.name === name && item.enabled);
+  if (generation !== managerGeneration || connectionGenerations.get(name) !== beforeConnection
+    || reconnectRequests.has(name) || !needsReconciliation(name, config)) return;
+  if (!config) { disconnectServer(name); return; }
+  await connectServer(dataDir, config);
 }
 
 function startHealthCheck(dataDir: string, generation: number): void {

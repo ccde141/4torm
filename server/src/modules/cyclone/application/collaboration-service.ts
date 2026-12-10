@@ -21,7 +21,7 @@ export interface CreateCollaborationGroupInput {
   supervisorAgentId?: string;
   supervisorRolePrompt?: string;
   members: CollaborationGroupMember[];
-  room: { title: string; topic: string; mode?: RoomMode };
+  room?: { title: string; topic: string; mode?: RoomMode };
 }
 
 export interface CollaborationGroupResult {
@@ -30,7 +30,7 @@ export interface CollaborationGroupResult {
   chairAgentId?: string;
   supervisor?: CycloneSupervisorSummary;
   seats: Array<{ seatId: string; agentId: string; title: string }>;
-  room: { roomId: string; title: string; topic: string; mode: RoomMode };
+  room?: { roomId: string; title: string; topic: string; mode: RoomMode };
 }
 
 export interface CollaborationGroupView {
@@ -73,7 +73,7 @@ export class CycloneCollaborationService {
         const seat = await this.workshops.addSeat({ workshopId: draft.id, ...member }, false);
         seats.push({ seatId: seat.id, agentId: seat.agentId, title: seat.title });
       }
-      const room = await this.rooms.create({
+      const room = input.room && await this.rooms.create({
         workshopId: draft.id, ...input.room,
         participantSeatIds: seats.map(seat => seat.seatId),
       }, false);
@@ -85,9 +85,9 @@ export class CycloneCollaborationService {
       return {
         workshopId: draft.id, title: draft.title, chairAgentId: draft.chairAgentId,
         ...(supervisor ? { supervisor } : {}),
-        seats, room: {
+        seats, ...(room && { room: {
           roomId: room.id, title: room.title, topic: room.topic, mode: room.mode ?? 'build',
-        },
+        } }),
       };
     } catch (error) {
       return this.rollback(draft.id, error);

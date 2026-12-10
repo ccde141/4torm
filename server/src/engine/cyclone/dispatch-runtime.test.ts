@@ -8,6 +8,7 @@ import { executeDispatchRecord } from './dispatch-runtime.js';
 import { withdrawExpiredDispatch } from './dispatch-admission.js';
 import { addSeat, loadSeat } from './seat-store.js';
 import { createWorkshop } from './workshop-store.js';
+import { createRoom } from './room-store.js';
 
 test('真实派发执行只保存一份带派发身份的入站消息，重复领取不再次运行', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-dispatch-input-'));
@@ -40,6 +41,40 @@ test('真实派发执行只保存一份带派发身份的入站消息，重复�
   assert.equal(incoming?.length, 1);
   assert.equal(incoming?.[0].dispatchId, item.id);
   assert.equal(modelCalls, 1);
+});
+
+test('群聊派发进固定工位的实际请求保留房间、参会来源与仅同步意图', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-room-dispatch-input-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dataDir, 'agents'), { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'agents', 'registry.json'), JSON.stringify({
+    agent: { id: 'agent', model: 'test:model', config: { tools: [], toolMode: 'selected', skills: [] } },
+  }));
+  await fs.writeFile(path.join(dataDir, 'providers.json'), JSON.stringify({ providers: [{
+    id: 'test', baseUrl: 'https://example.test/v1', models: ['model'],
+    providerType: 'openai-compatible', transport: 'openai-chat-completions',
+  }] }));
+  const workshop = await createWorkshop(dataDir);
+  const target = await addSeat(dataDir, workshop.id, { agentId: 'agent', title: '核验' });
+  const room = await createRoom(dataDir, workshop.id, { title: '项目复盘' });
+  const item = await createDispatch(dataDir, {
+    workshopId: workshop.id, sourceKind: 'room', sourceRoomId: room.id, sourceSeatId: 'seat-source',
+    sourceSeatTitle: '资料', sourceTurnId: 'turn-input', sourceRoundSeq: 1,
+    dispatchOrder: 0, targetSeatId: target.id, targetSeatTitle: target.title,
+    task: '【仅同步讨论信息，暂不执行】\n已选定资料范围。',
+  });
+  let wireMessages: { role: string; content?: string }[] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, options?: RequestInit) => {
+    wireMessages = JSON.parse(String(options?.body)).messages;
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: '已知悉。' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 40, completion_tokens: 4, total_tokens: 44 } })}\n\ndata: [DONE]\n\n`,
+    { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  assert.equal(await executeDispatchRecord(dataDir, item), 'completed');
+  const expected = '[异步派发：来自群聊「项目复盘」的参会成员「资料」]\n\n' + item.task;
+  assert.equal(wireMessages.find(message => message.role === 'user')?.content, expected);
+  assert.match(wireMessages.find(message => message.role === 'system')?.content ?? '', /无前缀的直接消息.*人类亲口指令/);
+  assert.equal((await loadSeat(dataDir, workshop.id, target.id))?.messages.find(message => message.dispatchId === item.id)?.content, expected);
 });
 
 test('后台派发完成后写入回执与三轮决策期限', async (t) => {

@@ -176,7 +176,7 @@ export default async function (args, ctx) {
 
   const blocked = isBlocked(cmd)
   if (blocked) {
-    // throw → 调用方标 ok=false（不再假装成功的 ✅）；消息照样透传给模型
+    // 抛错让调用方标记 ok=false，拦截原因照常回传给模型
     throw new Error(`(安全拦截) ${blocked}`)
   }
 

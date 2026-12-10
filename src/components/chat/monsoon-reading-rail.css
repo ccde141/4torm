@@ -1,0 +1,35 @@
+.monsoon-transcript,
+.monsoon-collab-workspace {
+  --monsoon-reading-base: var(--glass-reading-surface-color);
+  --monsoon-agent-line-color: var(--monsoon-agent-line, color-mix(in srgb, var(--color-text-primary) 78%, var(--color-accent)));
+  --monsoon-agent-border: color-mix(in srgb, var(--glass-border-hover) 88%, var(--monsoon-agent-line-color));
+  --monsoon-agent-fill: color-mix(in srgb, var(--monsoon-reading-base) 97%, var(--color-text-primary));
+  --monsoon-activity-fill: color-mix(in srgb, var(--monsoon-reading-base) 94%, var(--color-text-primary));
+}
+
+:is(.monsoon-transcript .monsoon-turn__content, .session-team-reading) {
+  --monsoon-rail-inset: 2px;
+  --monsoon-rail-stroke: 7px;
+}
+:is(.monsoon-transcript .monsoon-turn__content, .session-team-reading)::before,
+:is(.monsoon-transcript .monsoon-turn__content, .session-team-reading)::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+}
+:is(.monsoon-transcript .monsoon-turn__content, .session-team-reading)::before {
+  inset-block: var(--monsoon-rail-start, 12px) 2px;
+  inset-inline-start: var(--monsoon-rail-inset);
+  inline-size: var(--monsoon-rail-stroke);
+  border-inline-start: 1px solid var(--monsoon-agent-line-color);
+  border-block-end: 1px solid var(--monsoon-agent-line-color);
+  border-end-start-radius: 6px;
+}
+:is(.monsoon-transcript .monsoon-turn__content, .session-team-reading)::after {
+  inset-block-start: calc(var(--monsoon-rail-start, 12px) - 5px);
+  inset-inline-start: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--monsoon-agent-line-color);
+}

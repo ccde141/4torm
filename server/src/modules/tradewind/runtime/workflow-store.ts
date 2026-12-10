@@ -45,13 +45,22 @@ async function list(dataDir: string): Promise<WorkflowSummary[]> {
     throw storeError('TRADEWIND_WORKFLOWS_READ_FAILED', 'io', '工作流目录无法读取', error);
   }
   const summaries: WorkflowSummary[] = [];
+  let skipped = 0;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const item = await read(dataDir, entry.name);
-    summaries.push({ workflowId: item.workflowId, name: item.name,
-      ...(item.graph.orchestration === undefined ? {} : { orchestration: item.graph.orchestration }),
-      nodeCount: item.graph.nodes.length, updatedAt: item.updatedAt, revision: item.revision });
+    try {
+      const item = await read(dataDir, entry.name);
+      summaries.push({ workflowId: item.workflowId, name: item.name,
+        ...(item.graph.orchestration === undefined ? {} : { orchestration: item.graph.orchestration }),
+        nodeCount: item.graph.nodes.length, updatedAt: item.updatedAt, revision: item.revision });
+    } catch (error) {
+      if (!(error instanceof FrameworkError) || ![
+        'TRADEWIND_WORKFLOW_NOT_FOUND', 'TRADEWIND_WORKFLOW_DATA_INVALID', 'TRADEWIND_WORKFLOW_ID_INVALID',
+      ].includes(error.data.code)) throw error;
+      skipped++;
+    }
   }
+  if (skipped) console.warn('[tradewind] 跳过无法读取的工作流条目', { count: skipped });
   return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 

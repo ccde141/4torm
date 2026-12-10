@@ -18,7 +18,7 @@ test('the original image dialog has localized icon controls and retains a clean 
     ['zh-CN', '图片操作', '关闭图片', '原图'], ['en-US', 'Image actions', 'Close image', 'Original image'],
   ] as const) {
     const html = render(locale);
-    assert.match(html, /<dialog[^>]+class="tool-image-viewer"[^>]+tabindex="-1"/);
+    assert.match(html, /<dialog[^>]+class="[^"]*\btool-image-viewer\b[^"]*"[^>]+tabindex="-1"/);
     assert.ok(html.includes(`aria-label="${actions}"`));
     assert.ok(html.includes(`aria-label="${close}"`));
     assert.ok(html.includes(original));

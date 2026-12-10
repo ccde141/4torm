@@ -12,6 +12,7 @@ import { loadSupervisor, mutateSupervisor, readSupervisorInbox, hasEstablishedSu
 import { clearDispatchAdmissionTimers, drainCycloneDispatches } from '../../../engine/cyclone/dispatch-queue.js';
 import { listWorkshopDispatches } from '../../../engine/cyclone/dispatch-store.js';
 import { withSupervisorReporting } from '../../../engine/cyclone/supervisor-tools.js';
+import { loadSeat } from '../../../engine/cyclone/seat-store.js';
 import { createCycloneFeature } from './factory.js';
 
 interface Request { messages: Array<{ role: string; content?: unknown; tool_calls?: unknown[] }> }
@@ -67,6 +68,55 @@ async function fixture(t: TestContext, native = true) {
   return { dataDir, feature, gateway, router, invoke, create, identity, requests,
     respond(next: typeof respond) { respond = next; }, revoke() { tools = []; } };
 }
+
+for (const native of [true, false]) test('工位和主管代答使用挂起版本，拒绝过期及越权，并记录真实委托来源（'
+  + (native ? 'native' : 'text') + '）', async t => {
+  const f = await fixture(t, native);
+  const created = await f.create('代答项目', true);
+  const { workshopId, seats: [{ seatId }] } = created;
+  const end = (run: { operationId: string; runId: string }) => f.invoke<{ status: string }>('wait_operation', {
+    feature: 'cyclone', operationId: run.operationId, runId: run.runId, timeoutMs: 5_000,
+  });
+  for (const target of ['seat', 'supervisor'] as const) {
+    const text = '核对方案';
+    const targetId = target === 'seat' ? seatId : 'supervisor';
+    f.respond(() => response('', { name: 'ask', args: { question: '采用哪种方案？' } }, native));
+    const waiting = await f.invoke<{ operationId: string; runId: string }>('start_collaboration_' + target + '_chat',
+      { workshopId, text, ...(target === 'seat' ? { seatId } : {}) });
+    assert.equal((await end(waiting)).status, 'waiting');
+    const thread = await f.invoke<{ pendingAsk: { question: string; expectedPendingRevision: string } }>(
+      'read_collaboration_thread', { workshopId, target, targetId });
+    assert.equal(thread.pendingAsk.question, '采用哪种方案？');
+    const method = target === 'seat' ? 'answerCollaborationSeatAsk' : 'answerCollaborationSupervisorAsk';
+    const invoke = (input: unknown, permissions: Set<'administer' | 'intervene'>) => f.router.invoke(
+      { feature: 'cyclone', method, input }, {
+        actor: { type: 'agent', id: 'coordinator:cyclone', actingAs: 'human' }, audience: 'agent',
+        enabledFeatures: new Set(['cyclone']), permissions, requestId: 'ask-delegation-fixture',
+      });
+    const input = { workshopId, answer: '采用方案 A', ...(target === 'seat' ? { seatId } : {}),
+      expectedPendingRevision: thread.pendingAsk.expectedPendingRevision };
+    await assert.rejects(invoke(input, new Set(['intervene'])), /没有执行此操作的权限/);
+    await assert.rejects(invoke({ ...input, expectedPendingRevision: 'f'.repeat(64) }, new Set(['administer'])), /已变化/);
+    await assert.rejects(invoke({ ...input, source: 'human' }, new Set(['administer'])), /输入无效/);
+    f.respond(request => {
+      assert.ok(request.messages.some(message => message.role === (native ? 'tool' : 'user')
+        && typeof message.content === 'string' && /coordinator:cyclone.+ask-delegation-fixture/.test(message.content)
+        && message.content.includes('采用方案 A')));
+      return response('已按确认的方案完成');
+    });
+    const accepted = await invoke(input, new Set(['administer'])) as { status: string; operationId: string; runId: string };
+    assert.equal(accepted.status, 'accepted');
+    assert.equal((await end(accepted)).status, 'completed');
+    assert.equal((await end(waiting)).status, 'completed');
+    const saved = target === 'seat' ? await loadSeat(f.dataDir, workshopId, seatId)
+      : await loadSupervisor(f.dataDir, workshopId);
+    assert.ok(saved);
+    const answer = saved.messages.find(message => message.delegatedAnswer);
+    assert.equal(answer?.origin, 'framework');
+    assert.deepEqual(answer?.delegatedAnswer, { agentId: 'coordinator:cyclone', requestId: 'ask-delegation-fixture' });
+    await assert.rejects(invoke(input, new Set(['administer'])), /已变化/);
+  }
+});
 
 test('框架Agent创建与首次绑定主管均经过岛内服务，已有绑定和伪造来源被拒绝', async t => {
   const f = await fixture(t);
@@ -288,7 +338,7 @@ for (const native of [true, false]) test(`真实网关贯通工位上报、主�
   const workshopId = group.workshopId;
   const seatId = group.seats[0].seatId;
   f.respond(request => {
-    const chief = String(request.messages[0].content).includes('你是当前气旋工作室的主管');
+    const chief = String(request.messages[0].content).includes('气旋 · 工作室主管');
     if (chief) return !toolCalled(request, 'dispatch')
       ? response('', { name: 'dispatch', args: { target: seatId, task: '复核资料并回报' } }, native)
       : response('已检查工位回报与结果。');

@@ -1,0 +1,1 @@
+[data-tw-conversation-motion] :is(.tw-chat-row, .tw-chat-msg--system, .tw-meeting-msg, .tw-tool-card__step) { animation: none; }

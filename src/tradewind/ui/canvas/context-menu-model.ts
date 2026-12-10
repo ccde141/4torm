@@ -1,10 +1,10 @@
 export const CANVAS_NODE_ITEMS = [
-  { type: 'entry', labelKey: 'tradewind.canvas.node.entry', icon: '▶', color: 'var(--color-accent)' },
-  { type: 'agent', labelKey: 'tradewind.canvas.node.agent', icon: '⚡', color: 'var(--color-accent-secondary)' },
-  { type: 'meeting', labelKey: 'tradewind.canvas.node.meeting', icon: '◎', color: '#a855f7' },
-  { type: 'human-gate', labelKey: 'tradewind.canvas.node.gate', icon: '◇', color: '#eab308' },
-  { type: 'note', labelKey: 'tradewind.canvas.node.note', icon: '📝', color: '#fbbf24' },
-  { type: 'output', labelKey: 'tradewind.canvas.node.output', icon: '◼', color: 'var(--color-success)' },
+  { type: 'entry', labelKey: 'tradewind.canvas.node.entry', color: '#83b6e8' },
+  { type: 'agent', labelKey: 'tradewind.canvas.node.agent', color: '#dab881' },
+  { type: 'meeting', labelKey: 'tradewind.canvas.node.meeting', color: '#bdabe0' },
+  { type: 'human-gate', labelKey: 'tradewind.canvas.node.gate', color: '#d5c78d' },
+  { type: 'note', labelKey: 'tradewind.canvas.node.note', color: '#d0bc8e' },
+  { type: 'output', labelKey: 'tradewind.canvas.node.output', color: '#89c4a3' },
 ] as const;
 
 export function nodeItemsForMode(orchestration: 'strict' | 'handoff') {

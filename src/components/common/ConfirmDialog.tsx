@@ -87,10 +87,10 @@ function ConfirmView({ state, onClose }: {
   return (
     <div
       data-confirm-overlay
-      className={`confirm-overlay${closing ? ' confirm-overlay--closing' : ''}`}
+      className={`confirm-overlay glass-panel-backing${closing ? ' confirm-overlay--closing' : ''}`}
       onClick={event => { event.stopPropagation(); onClose(false); }}
     >
-      <div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby={titleId}
+      <div className="confirm-dialog glass-panel-backing" role="alertdialog" aria-modal="true" aria-labelledby={titleId}
         aria-describedby={opts.message ? messageId : undefined} onClick={e => e.stopPropagation()}>
         <h3 id={titleId} className="confirm-title">{opts.title}</h3>
         {opts.message && <p id={messageId} className="confirm-message">{opts.message}</p>}

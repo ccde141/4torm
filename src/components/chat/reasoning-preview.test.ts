@@ -18,7 +18,7 @@ function render(options: Partial<ComponentProps<typeof ReasoningBlock>>, locale:
 }
 
 test('reasoning preview remains visible after completion and offers a height control', () => {
-  const html = render({ preview: true, defaultOpen: false });
+  const html = render({ preview: true });
   assert.match(html, /先核对输入，再核对结果。/);
   assert.match(html, /reasoning-block__preview-body/);
   assert.match(html, /class="reasoning-block__header"[^>]*aria-expanded="true"/);
@@ -27,6 +27,14 @@ test('reasoning preview remains visible after completion and offers a height con
   assert.match(html, /reasoning-block__icon/);
   assert.match(html, /role="region"/);
   assert.doesNotMatch(html, /reasoning-block__spinner/);
+});
+
+test('a caller can keep completed reasoning collapsed while retaining the preview', () => {
+  const html = render({ preview: true, defaultOpen: false });
+  assert.match(html, /class="reasoning-block__header"[^>]*aria-expanded="false"/);
+  assert.match(html, /class="ui-fold__panel" data-open="false" inert=""/);
+  assert.match(html, /reasoning-block__preview-body/);
+  assert.doesNotMatch(html, /reasoning-block__height-control/);
 });
 
 test('streaming preview stays visible without starting in unrestricted height', () => {
@@ -40,9 +48,7 @@ test('streaming preview stays visible without starting in unrestricted height', 
 
 test('preview keeps reasoning phase separators and follows the selected language', () => {
   const html = render({ preview: true, reasoning: 'First phaseSecond phase', breaks: [11] }, 'en-US');
-  assert.match(html, /First phase/);
-  assert.match(html, /Second phase/);
-  assert.match(html, /turn-process-reasoning-divider/);
+  assert.match(html, /<div class="reasoning-block__segment">First phase<\/div><hr class="turn-process-reasoning-divider"\/><div class="reasoning-block__segment">Second phase<\/div>/);
   assert.match(html, /Full height/);
   assert.doesNotMatch(html, /完整高度/);
 });

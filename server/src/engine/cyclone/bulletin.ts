@@ -5,7 +5,7 @@
  *
  * - 落盘：data/cyclone/{id}/bulletin.json = { entries: BulletinEntry[], updatedAt }
  * - 注入：每个工位 system prompt 里列出条目（buildBulletinSection），带变更注意力标记
- * - 假工具 bulletin：与 task_board 同级，服务端 inline 执行，各引擎 toolCaller 按名拦截
+ * - 虚拟工具 bulletin：与 task_board 同级，服务端 inline 执行，各引擎 toolCaller 按名拦截
  * - 变更注意力：每条目带 updatedAt；工位私聊带 seenAt → 标 🆕 提示"自你上次以来的变动"
  *
  * 依赖边界：只 import node 内置 + 气旋路径/持久化，不 import 别的引擎。
@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { frameworkError } from '../shared/framework-error.js';
 import {
   workshopBulletinFile, workshopBulletinHistoryFile, workshopBulletinPendingFile,
 } from './paths';
@@ -112,21 +113,37 @@ export async function applyBulletinOps(
   dataDir: string, workshopId: string, ops: BulletinOp[], defaultAuthor: string, revertOf?: number,
 ): Promise<Bulletin> {
   return serializeCycloneFile(workshopBulletinFile(dataDir, workshopId),
-    () => applyBulletinOpsUnlocked(dataDir, workshopId, ops, defaultAuthor, revertOf));
+    async () => (await applyBulletinOpsUnlocked(dataDir, workshopId, ops, defaultAuthor, { revertOf })).bulletin);
+}
+
+/** Agent batches either confirm every operation or leave the original board intact. */
+export function commitBulletinOps(dataDir: string, workshopId: string, ops: BulletinOp[], author: string) {
+  return serializeCycloneFile(workshopBulletinFile(dataDir, workshopId),
+    () => applyBulletinOpsUnlocked(dataDir, workshopId, ops, author, { strict: true }));
 }
 
 async function applyBulletinOpsUnlocked(
-  dataDir: string, workshopId: string, ops: BulletinOp[], defaultAuthor: string, revertOf?: number,
-): Promise<Bulletin> {
+  dataDir: string, workshopId: string, ops: BulletinOp[], defaultAuthor: string,
+  { strict, revertOf }: { strict?: boolean; revertOf?: number },
+): Promise<{ bulletin: Bulletin; changes: BulletinChange[] }> {
   await recoverPending(dataDir, workshopId);
   const b = await readBulletinRaw(dataDir, workshopId);
   const now = Date.now();
+  const changes: BulletinChange[] = [];
   const recorded: Array<Pick<BulletinChange, 'kind' | 'entryId' | 'before' | 'after'>> = [];
   for (const op of ops) {
     if (op.op === 'add' || op.op === 'restore') {
       const text = String(op.text ?? '').trim().slice(0, MAX_TEXT);
-      if (!text || b.entries.length >= MAX_ENTRIES) continue;
-      if (op.op === 'restore' && b.entries.some(e => e.id === op.id)) continue;   // 已存在，别重复恢复
+      if (!text || b.entries.length >= MAX_ENTRIES) {
+        if (strict) throw b.entries.length >= MAX_ENTRIES
+          ? bulletinFailure('CYCLONE_BULLETIN_FULL', 'conflict', '公告板已满，请先整理再添加条目')
+          : bulletinFailure('CYCLONE_BULLETIN_AGENT_INPUT_INVALID', 'validation', '公告条目需要内容');
+        continue;
+      }
+      if (op.op === 'restore' && b.entries.some(e => e.id === op.id)) {
+        if (strict) throw bulletinFailure('CYCLONE_BULLETIN_ENTRY_CONFLICT', 'conflict', '当前条目已存在');
+        continue;
+      }
       const id = op.op === 'restore' ? op.id : genEntryId();
       const author = op.author || defaultAuthor;
       b.entries.push({ id, text, author, updatedAt: now });
@@ -134,13 +151,20 @@ async function applyBulletinOpsUnlocked(
     } else if (op.op === 'update') {
       const e = b.entries.find(x => x.id === op.id);
       const text = String(op.text ?? '').trim().slice(0, MAX_TEXT);
-      if (!e || !text) continue;
+      if (!e || !text) {
+        if (strict) throw !e ? missingEntry()
+          : bulletinFailure('CYCLONE_BULLETIN_AGENT_INPUT_INVALID', 'validation', '公告条目需要内容');
+        continue;
+      }
       const before = { text: e.text, author: e.author };
       e.text = text; e.author = op.author || defaultAuthor; e.updatedAt = now;
       recorded.push({ kind: 'update', entryId: e.id, before, after: { text: e.text, author: e.author } });
     } else if (op.op === 'remove') {
       const i = b.entries.findIndex(x => x.id === op.id);
-      if (i < 0) continue;
+      if (i < 0) {
+        if (strict) throw missingEntry();
+        continue;
+      }
       const e = b.entries[i];
       const before = { text: e.text, author: e.author };
       b.entries.splice(i, 1);
@@ -153,16 +177,16 @@ async function applyBulletinOpsUnlocked(
     let seq = hist.length ? hist[hist.length - 1].seq : 0;
     for (const r of recorded) {
       seq++;
-      hist.push({
+      changes.push({
         seq, ts: now, actor: defaultAuthor,
         kind: revertOf != null ? 'revert' : r.kind,
         entryId: r.entryId, before: r.before, after: r.after,
         ...(revertOf != null ? { revertOf } : {}),
       });
     }
-    await commitBulletin(dataDir, workshopId, b, hist);
+    await commitBulletin(dataDir, workshopId, b, [...hist, ...changes]);
   }
-  return b;
+  return { bulletin: b, changes };
 }
 
 /**
@@ -173,19 +197,33 @@ export async function revertBulletinChange(
   dataDir: string, workshopId: string, seq: number, actor: string,
 ): Promise<Bulletin> {
   return serializeCycloneFile(workshopBulletinFile(dataDir, workshopId),
-    () => revertBulletinChangeUnlocked(dataDir, workshopId, seq, actor));
+    async () => (await revertBulletinChangeUnlocked(dataDir, workshopId, seq, actor)).bulletin);
+}
+
+export function commitBulletinRevert(dataDir: string, workshopId: string, seq: number, actor: string,
+  expectedLatestSequence = seq) {
+  return serializeCycloneFile(workshopBulletinFile(dataDir, workshopId),
+    () => revertBulletinChangeUnlocked(dataDir, workshopId, seq, actor, expectedLatestSequence));
 }
 
 async function revertBulletinChangeUnlocked(
-  dataDir: string, workshopId: string, seq: number, actor: string,
-): Promise<Bulletin> {
+  dataDir: string, workshopId: string, seq: number, actor: string, expectedLatestSequence?: number,
+): Promise<{ bulletin: Bulletin; changes: BulletinChange[] }> {
   await recoverPending(dataDir, workshopId);
   const hist = await readHistoryRaw(dataDir, workshopId);
   const c = hist.find(x => x.seq === seq);
-  if (!c) return readBulletinRaw(dataDir, workshopId);
-
   const cur = await readBulletinRaw(dataDir, workshopId);
-  const exists = cur.entries.some(e => e.id === c.entryId);
+  const strict = expectedLatestSequence !== undefined;
+  if (!c) {
+    if (strict) throw bulletinFailure('CYCLONE_BULLETIN_CHANGE_NOT_FOUND', 'not_found', '公告变更记录不存在');
+    return { bulletin: cur, changes: [] };
+  }
+  const entry = cur.entries.find(e => e.id === c.entryId);
+  if (strict) {
+    const latest = hist.reduce((latest, item) => item.entryId === c.entryId ? Math.max(latest, item.seq) : latest, seq);
+    if (latest !== expectedLatestSequence) throw bulletinFailure(
+      'CYCLONE_BULLETIN_ENTRY_CONFLICT', 'conflict', '该条目最新变更已变化，请先读取当前公告历史');
+  }
 
   let op: BulletinOp | null = null;
   if (c.before == null && c.after != null) {
@@ -193,12 +231,20 @@ async function revertBulletinChangeUnlocked(
   } else if (c.before != null && c.after == null) {
     op = { op: 'restore', id: c.entryId, text: c.before.text, author: c.before.author }; // 曾删除 → 恢复
   } else if (c.before != null && c.after != null) {
-    op = exists                                                                        // 曾改写 → 改回 before
+    op = entry                                                                         // 曾改写 → 改回 before
       ? { op: 'update', id: c.entryId, text: c.before.text, author: c.before.author }
       : { op: 'restore', id: c.entryId, text: c.before.text, author: c.before.author };
   }
-  if (!op) return cur;
-  return applyBulletinOpsUnlocked(dataDir, workshopId, [op], actor, seq);
+  if (!op) return { bulletin: cur, changes: [] };
+  return applyBulletinOpsUnlocked(dataDir, workshopId, [op], actor, { strict, revertOf: seq });
+}
+
+function missingEntry() {
+  return bulletinFailure('CYCLONE_BULLETIN_ENTRY_NOT_FOUND', 'not_found', '公告条目不存在');
+}
+
+function bulletinFailure(code: string, kind: 'validation' | 'conflict' | 'not_found', message: string) {
+  return frameworkError({ code, kind, message, source: 'cyclone.bulletin', retryable: false });
 }
 
 function pairFiles(dataDir: string, workshopId: string): [string, string, string] {
@@ -231,7 +277,7 @@ function summarize(b: Bulletin): string {
 }
 
 /**
- * 假工具 bulletin 的服务端执行。Agent 仅可 get / add；旧 update/remove 调用明确拒绝。
+ * 虚拟工具 bulletin 的服务端执行。Agent 仅可 get / add；旧 update/remove 调用明确拒绝。
  * 返回 result 进 LLM，meta 走 UI 侧通道。
  */
 export async function execBulletin(
@@ -261,9 +307,12 @@ export async function execBulletin(
 /**
  * system prompt 片段：列出公告条目 + 变更注意力 + bulletin 工具用法。
  * @param opts.seenAt 本工位上次已读到的板子 updatedAt；晚于它的条目标 🆕（省略=不做增量标记）
- * @param opts.readOnly 只读视图（如会长）：不教 bulletin 工具，改为只读提示
+ * @param opts.readOnly 当前没有可用的公告板操作
+ * @param opts.requiresHumanDirection 群聊中仅按人类授意对外同步
  */
-export function buildBulletinSection(b: Bulletin, opts?: { seenAt?: number; readOnly?: boolean }): string {
+export function buildBulletinSection(b: Bulletin, opts?: {
+  seenAt?: number; readOnly?: boolean; requiresHumanDirection?: boolean;
+}): string {
   const seenAt = opts?.seenAt;
   const changedCount = seenAt != null ? b.entries.filter(e => e.updatedAt > seenAt).length : 0;
   const lines = b.entries
@@ -275,12 +324,12 @@ export function buildBulletinSection(b: Bulletin, opts?: { seenAt?: number; read
     : '';
 
   const usage = opts?.readOnly
-    ? `\n\n（这是只读视图：你不能改公告板；如需变更请提示人类或对应工位。）`
-    : `\n\n维护方式：用 bulletin 工具 —— add(text) 新增 / get 读取；改写和删除仅人类可执行。仅在产生需要全体知晓的结论、目标或状态变化时写，别刷屏、别写私事。`;
+    ? '（只读视图。需要变更时向人类提出建议。）'
+    : `${opts?.requiresHumanDirection ? '只在人类授意时同步到公告板。' : ''}用 bulletin 的 get 读取、add 新增需全体知晓的信息。该工具不支持改写或删除。`;
 
   return `## 工作室公告板
 
-这是全体工位共享的公告板（人类与工位都可写，所有工位可见）——代表本工作室当前的共识、目标或通知，是高于单次对话的背景约束。
+这是全体工位共享的背景资料。按当前人类要求、已明确的目标和权限核对相关记录。
 
-${b.entries.length ? lines : '（当前公告板为空）'}${attention}${usage}`;
+${b.entries.length ? lines : '（当前公告板为空）'}${attention}\n\n${usage}`;
 }

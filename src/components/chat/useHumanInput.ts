@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { deliverHumanInput, type InputSubmission } from '../../engine/chat/input-submission';
 import { InputOutbox, type PendingInput } from '../../engine/chat/input-outbox';
 import { continueInputTurn } from '../../engine/chat/input-continuation';
+import { readSessionModel } from './session-model-choice';
 import { launchMonsoonTurn } from '../../engine/chat/turn-launcher';
 import { generateMessageId, getSession, saveSession, type ChatSession } from '../../store/chat';
 import type { Agent, ChatMessage } from '../../types';
@@ -12,12 +13,12 @@ import type { useStreamRunners } from './useStreamRunners';
 interface Options {
   agent: Agent | null;
   sessionId: string | null;
-  model: string;
   runners: ReturnType<typeof useStreamRunners>;
   refresh: (agent: Agent) => void;
   getMessages: () => ChatMessage[];
   onTaskboard: (sessionId: string, board: TaskBoard | null) => void;
   clearText: (text: string) => void;
+  onSend?: (id: string) => void;
 }
 
 function reserveOrder(tails: Map<string, Promise<void>>, sessionId: string) {
@@ -81,7 +82,8 @@ export function useHumanInput(options: Options) {
 
   function start(session: ChatSession, runId: string, agent: Agent) {
     const launched = launchMonsoonTurn({
-      session, messages: session.messages, agent, model: options.model, firstRunId: runId,
+      session, messages: session.messages, agent,
+      model: readSessionModel(session.id, session.model, agent.model), firstRunId: runId,
     }, {
       hasRunner: id => options.runners.runners.current.has(id),
       register: options.runners.register,
@@ -102,7 +104,7 @@ export function useHumanInput(options: Options) {
     if (!launched) throw new Error('会话已有执行，消息已保留 / Conversation is already running');
   }
 
-  async function execute(input: InputSubmission, checkOnly: boolean) {
+  async function execute(input: InputSubmission, checkOnly: boolean, fromComposer: boolean) {
     if (locked.current.has(input.id) || !options.agent || options.agent.id !== input.agentId) return;
     const agent = options.agent;
     const runner = options.runners.runners.current.get(input.sessionId);
@@ -112,7 +114,7 @@ export function useHumanInput(options: Options) {
     setBusy(true);
     try {
       update({ input, state: 'sending' });
-      options.clearText(input.content);
+      if (fromComposer) options.clearText(input.content);
       if (runner) await runner.ready;
       const state = await deliverHumanInput(input, { request: backendFetch,
         notify: state => {
@@ -146,16 +148,26 @@ export function useHumanInput(options: Options) {
     const { sessionId, agent } = options;
     if (!sessionId || !agent || submitting.current.has(sessionId)) return;
     const saved = outbox.read(sessionId).find(entry => entry.input.content === text);
-    if (saved) return execute(saved.input, true);
+    if (saved) return execute(saved.input, true, true);
     const runner = options.runners.runners.current.get(sessionId);
     const target = (runner?.messages ?? options.getMessages()).findLast(message => message.inputRunId);
     if (!target?.inputRunId || runner?.userStopped || text.startsWith('/')) {
       throw new Error('请等待执行就绪；会话指令需在空闲时执行。');
     }
-    await execute({ agentId: agent.id, sessionId, runId: target.inputRunId,
-      id: generateMessageId(), content: text }, false);
+    const id = generateMessageId();
+    options.onSend?.(id);
+    await execute({ agentId: agent.id, sessionId, runId: target.inputRunId, id, content: text }, false, true);
   }
   return { pending: pending.filter(entry => entry.input.sessionId === options.sessionId), busy, recoveryError,
     isWorking: (id: string) => locked.current.has(id), send,
-    check: (entry: PendingInput) => execute(entry.input, true) };
+    discard: (id: string) => {
+      if (!options.sessionId || locked.current.has(id)) return;
+      try {
+        outbox.remove(options.sessionId, id);
+        if (active.current === options.sessionId) setPending(outbox.read(options.sessionId));
+      } catch (error) {
+        setRecoveryError(String(error));
+      }
+    },
+    check: (entry: PendingInput, fromComposer = false) => execute(entry.input, true, fromComposer) };
 }

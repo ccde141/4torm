@@ -6,13 +6,13 @@ For example, to prepare a product launch, you could create a “Writer” seat a
 
 ## Get an Overview from the Workshop Console
 
+Before you open a specific workshop, the Cyclone overview lists all workshops, recent collaboration requests from Monsoon, and the Cyclone coordinator's model settings and records, so you can check the whole picture first.
+
 When you open a workshop, its **Console** brings together seat states, execution records, seat memories, and recent activity. Filter by status or search for a seat name, duty, or bound Agent. Statistics cover work in this workshop and do not combine that Agent's activity elsewhere.
 
 Select a seat card to browse **Overview**, **History**, **Seat statistics**, **Configuration & prompt**, **Seat memory**, **Inherited capabilities**, and **Workshop collaboration**. Filter history by **Work activity** or **Seat changes**, load earlier records, and open the related conversation, configuration, or memory.
 
-![Workshop console with project statistics, seat cards, and recent activity](/images/cyclone/workshop-console.png)
-
-*Example project: three seats handle research, content design, and quality review. Statistics and activity belong to this workshop.*
+![Cyclone workshop console](/images/cyclone/workbench.webp)
 
 ## Start Work at a Seat
 
@@ -26,19 +26,13 @@ Seat memory holds this project's role experience, confirmed facts, and material 
 
 The workshop bulletin board is a place for goals and agreements that all seats should know, such as launch scope or shared delivery criteria. It belongs to the workshop rather than to one seat's private chat.
 
-![History in seat details, with filters for work activity and seat changes](/images/cyclone/seat-detail.png)
-
-*Example records: assignments, contacts, memory updates, and configuration changes are separate entries for the same seat.*
-
 ## Let Seats Collaborate
 
 On the Collaboration Structure canvas, put seats that may work directly together in the same group, or draw connections between seats in different groups. Save the canvas to make those relationships effective. The structure determines **who may contact whom**; it does not start tasks or merge conversations by itself.
 
+<DocVideo src="/media/cyclone-collab.mp4" caption="Connect seats on the Collaboration Structure canvas, save, then open a seat conversation and dispatch work" />
+
 Each seat's **Workshop collaboration** section also lets you enable seat contact, task dispatch, and workshop bulletin tools separately. These settings apply to that seat's collaboration in this workshop; the collaboration structure still determines which seats it can contact.
-
-![Current collaboration structure with seats, groups, and a connection between groups](/images/cyclone/collaboration-structure-current.png)
-
-*Example structure: two seats share the content group. A two-way connection links the content designer to the quality reviewer in another group.*
 
 If the Writer only needs to confirm one requirement with the Reviewer, it can use `contact` and wait for an answer before continuing. If an entire draft needs separate review, it can use `dispatch`, carry on with its own work, and check the assigned task's status and result later. The review happens in the Reviewer's own conversation; the two private chats are not combined into one record.
 
@@ -60,7 +54,7 @@ Create a room and invite the relevant seats when they need to discuss something 
 
 Use **Meeting Settings** in the room's upper-right corner to change its topic, speaking order, or participants. Removing a seat from the meeting only removes it from that room; its seat, private chat, and earlier messages remain.
 
-The `build` mode suits discussions where participants also use tools to work with workshop files. The `plan` mode suits planning first: it restricts direct file writes, deletion, and command execution. Participants can contact other seats according to the collaboration structure in either mode.
+Use `build` when participants also need tools to work with workshop files. The `plan` mode omits tools marked dangerous from each speaker's tool list, including built-in file write, delete, and command tools. Contacts, dispatches, bulletin actions, and memory tools retain their own permissions and may update workshop records. External services retain the capabilities set in their own configuration.
 
 You may also assign a meeting assistant to the workshop and talk to it privately from the panel on the right of a room. It can refer to that room's public discussion and the bulletin board to provide analysis, advice, and summaries. It does not use execution tools or assign work to seats. Its private replies do not enter the public discussion. Each room keeps its own meeting assistant chat.
 
@@ -70,13 +64,11 @@ A workshop supervisor coordinates the whole project and is configured separately
 
 Choose an existing Agent when creating the workshop, or open **Workshop supervisor** in the sidebar and select **Configure** later. One pooled Agent may serve as both supervisor and meeting assistant, with separate conversations and responsibilities. Each workshop has one supervisor conversation; switching workshops opens the corresponding supervisor's records.
 
-![Workshop supervisor Agent binding, role prompt, and continuing conversation](/images/cyclone/workshop-supervisor.png)
-
-*Example configuration and conversation: the supervisor sits outside the seats and brings together deliverables and unresolved questions. All displayed project content is sample data.*
-
 The supervisor can create, update, and retire seats, change collaboration relationships, the bulletin board and room settings, read seat memory and history, and manage project conversations. Retiring a seat preserves snapshots of its conversation, taskboard, memory, and attachments. A busy seat cannot be retired.
 
 Binding a supervisor does not start work. Give it a project goal first. Seats can then use `supervisor_message` to report progress, blockers, or coordination requests, and the supervisor can follow up on receipts from its own assignments. Seats can send information to the supervisor but cannot assign it tasks. Delivery does not mean the supervisor has read or handled a report. A supervisor waiting for your answer or paused by you needs your attention before continuing.
+
+![Cyclone workshop supervisor conversation](/images/cyclone/supervisor.webp)
 
 ## Let an Agent Coordinate the Workshop
 

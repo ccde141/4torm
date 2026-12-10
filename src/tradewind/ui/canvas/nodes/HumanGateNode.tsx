@@ -5,7 +5,9 @@
  * waiting 状态时节点闪烁 + 按钮可点击打开编辑面板。
  */
 import { useEffect, useState } from 'react';
-import { Handle, Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { Position, NodeResizer, type NodeProps } from '@xyflow/react';
+import { NodeFace, NodeHeading, NodePort } from './NodePresentation';
+import { nodeMinimumSize } from '../node-size';
 import { useLocale } from '../../../../i18n/LocaleContext';
 
 export function HumanGateNode({ id, data, selected }: NodeProps) {
@@ -48,21 +50,22 @@ export function HumanGateNode({ id, data, selected }: NodeProps) {
 
   return (
     <div className={cls}>
-      <NodeResizer isVisible={!!selected} minWidth={120} minHeight={60} />
-      <Handle type="target" position={Position.Left} className="tw-handle" />
-      <div className="tw-node__icon">◇</div>
-      <div className="tw-node__label">{label}</div>
-      <div className={`tw-node__state-line ${waiting ? 'tw-node__state-line--waiting' : ''}`}>
-        <span className="tw-node__state-dot" />
-        <span>{waiting ? t('tradewind.canvas.gate.waitingReview') : running ? t('tradewind.canvas.gate.waitingEnvelope') : t('tradewind.canvas.gate.notStarted')}</span>
-      </div>
-      {memo && <div className="tw-node__memo">{memo}</div>}
-      {waiting && (
-        <button className="tw-node__gate-action" onClick={openPanel} title={t('tradewind.canvas.gate.reviewHint')}>
-          {t('tradewind.canvas.gate.review')}
-        </button>
-      )}
-      <Handle type="source" position={Position.Right} className="tw-handle" />
+      <NodeResizer isVisible={!!selected} {...nodeMinimumSize('human-gate')} />
+      <NodePort type="target" position={Position.Left} className="tw-handle" />
+      <NodeFace>
+        <NodeHeading type="human-gate" label={label} />
+        <div className={`tw-node__state-line ${waiting ? 'tw-node__state-line--waiting' : ''}`}>
+          <span className="tw-node__state-dot" />
+          <span>{waiting ? t('tradewind.canvas.gate.waitingReview') : running ? t('tradewind.canvas.gate.waitingEnvelope') : t('tradewind.canvas.gate.notStarted')}</span>
+        </div>
+        {memo && <div className="tw-node__memo">{memo}</div>}
+        {waiting && (
+          <button type="button" className="nodrag nopan tw-node__gate-action" onClick={openPanel} title={t('tradewind.canvas.gate.reviewHint')}>
+            <span>{t('tradewind.canvas.gate.review')}</span><span className="tw-node__action-arrow" aria-hidden="true">↗</span>
+          </button>
+        )}
+      </NodeFace>
+      <NodePort type="source" position={Position.Right} className="tw-handle" />
     </div>
   );
 }

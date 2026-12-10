@@ -14,9 +14,8 @@ export interface DesktopBridge {
   /** File → 绝对磁盘路径（仅 Electron）。失败返回空串。 */
   getPathForFile(file: File): string;
   executionSurface?: {
-    show(executionId: string, bounds: { x: number; y: number; width: number; height: number }, leaseId?: string): Promise<void>;
+    show(executionId: string, bounds: { x: number; y: number; width: number; height: number }, leaseId?: string): Promise<boolean>;
     hide(executionId: string, leaseId?: string): Promise<void>;
-    setInputEnabled(executionId: string, enabled: boolean): Promise<void>;
   };
 }
 

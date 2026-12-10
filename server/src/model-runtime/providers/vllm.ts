@@ -68,5 +68,11 @@ export const vllmAdapter: ProviderAdapter = {
     if (defaults.reasoningEffort !== 'auto' && body.reasoning_effort === undefined) {
       body.reasoning_effort = defaults.reasoningEffort;
     }
+    const custom = object(identity.customRequestParameters);
+    const effort = custom && Object.hasOwn(custom, 'reasoning_effort') ? custom.reasoning_effort : body.reasoning_effort;
+    // vLLM sets the template flag itself when an explicit effort is supplied.
+    if (effort === undefined || effort === null) {
+      body.chat_template_kwargs = { enable_thinking: true, ...object(body.chat_template_kwargs) };
+    }
   },
 };

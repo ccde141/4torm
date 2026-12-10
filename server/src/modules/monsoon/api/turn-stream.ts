@@ -1,6 +1,6 @@
 import { withAgentActivity } from '../../../engine/shared/agent-activity.js';
 import { frameworkSseErrorFromUnknown } from '../../../engine/shared/framework-error-transport.js';
-import type { MonsoonEvent, MonsoonTurn } from '../runtime/turn-contract.js';
+import type { MonsoonEvent, MonsoonEventSink, MonsoonTurn, MonsoonTurnOutcome } from '../runtime/turn-contract.js';
 import { BoundedSseWriter, type SseResponse } from './bounded-sse.js';
 
 export interface MonsoonStreamResponse extends SseResponse {
@@ -8,11 +8,15 @@ export interface MonsoonStreamResponse extends SseResponse {
 }
 
 export interface MonsoonStreamRuntime {
-  isStopping(): boolean;
   trackExecution(work: () => Promise<void>): Promise<void>;
   markRunning(sessionId: string, runner: MonsoonTurn, runId: string): void | Promise<void>;
+  isPrepared(sessionId: string, runner: MonsoonTurn, runId: string): boolean;
+  startExecution(sessionId: string, runner: MonsoonTurn, runId: string): boolean;
+  cancelTransport(sessionId: string, runner: MonsoonTurn, runId: string): void;
+  markDelegationWaiting?(sessionId: string, runner: MonsoonTurn, runId: string, waiting: boolean): void;
   complete(sessionId: string, runner: MonsoonTurn, runId: string,
-    status: 'completed' | 'aborted' | 'waiting'): void | Promise<void>;
+    status: MonsoonTurnOutcome, recordTerminal?: (status: MonsoonTurnOutcome) => Promise<void>):
+    MonsoonTurnOutcome | undefined | Promise<MonsoonTurnOutcome | undefined>;
   fail(sessionId: string, runner: MonsoonTurn, runId: string,
     failure?: { code?: string; message?: string }): void | Promise<void>;
 }
@@ -25,7 +29,7 @@ export interface MonsoonStreamOptions {
   runId: string;
   agentId: string;
   errorSource: string;
-  execute: (emit: (event: MonsoonEvent) => void) => Promise<unknown>;
+  execute: (emit: MonsoonEventSink) => Promise<unknown>;
   record?: (event: MonsoonEvent) => Promise<void>;
   replyAcceptance?: Extract<MonsoonEvent, { type: 'reply-accepted' }>;
   open?: () => void;
@@ -38,33 +42,44 @@ export function runMonsoonTurnStream(options: MonsoonStreamOptions): Promise<voi
 
 async function executeTurnStream(options: MonsoonStreamOptions): Promise<void> {
   const { response, runner, runtime, sessionId, runId, agentId, execute } = options;
-  const onDisconnect = () => { if (!response.writableEnded) runner.abort(); };
+  const cancel = () => runtime.cancelTransport(sessionId, runner, runId);
+  const onDisconnect = () => { if (!response.writableEnded) cancel(); };
   response.once('close', onDisconnect);
   let writer: BoundedSseWriter | undefined;
   let answered = false;
+  let completedEvent: Extract<MonsoonEvent, { type: 'done' }> | undefined;
   let deliveries = Promise.resolve();
   try {
     options.open?.();
-    writer = new BoundedSseWriter(response, 1024 * 1024, () => runner.abort());
-    writer.comment('connected');
+    writer = new BoundedSseWriter(response, 1024 * 1024, cancel);
+    await writer.comment('connected');
     await runtime.markRunning(sessionId, runner, runId);
-    if (options.replyAcceptance) {
+    if (options.replyAcceptance && runtime.isPrepared(sessionId, runner, runId)) {
       if (!options.record) throw new Error('回复确认事件缺少持久化日志');
       await options.record(options.replyAcceptance);
-      writer.send(options.replyAcceptance);
+      await writer.send(options.replyAcceptance);
     }
-    // A prepared runner has no model AbortController yet; never start it after shutdown.
-    if (!runtime.isStopping()) await withAgentActivity(agentId, 'conversation', () => execute(event => {
+    // The handoff to the runner is synchronous after rechecking the exact claim.
+    const started = runtime.startExecution(sessionId, runner, runId);
+    if (started) await withAgentActivity(agentId, 'conversation', () => execute(event => {
+      if (event.type === 'done') { completedEvent = event; return; }
       if (event.type === 'answer') answered = true;
+      if (event.type === 'heartbeat') {
+        runtime.markDelegationWaiting?.(sessionId, runner, runId, event.phase === 'delegation-waiting');
+      }
       deliveries = deliveries.then(async () => {
         await options.record?.(event);
-        writer!.send(event);
+        await writer!.send(event);
       });
-      void deliveries.catch(() => runner.abort());
+      void deliveries.catch(cancel);
+      return deliveries;
     }));
     await deliveries;
-    const status = runner.isSuspended() ? 'waiting' : answered ? 'completed' : 'aborted';
-    await runtime.complete(sessionId, runner, runId, status);
+    const status = started && runner.isSuspended() ? 'waiting' : answered ? 'completed' : 'aborted';
+    const terminal = completedEvent ?? (!started ? { type: 'done' as const } : undefined);
+    const settled = await runtime.complete(sessionId, runner, runId, status, terminal
+      ? async output => { await options.record?.({ ...terminal, status: output }); } : undefined);
+    if (terminal && settled) await writer.send({ ...terminal, status: settled } satisfies MonsoonEvent);
     writer.finish();
   } catch (caught) {
     let error = caught;
@@ -93,7 +108,7 @@ async function finishFailedTurn(
     throw persistenceError;
   }
   if (!writer || !canReport) { response.destroy(); return; }
-  try { writer.send(failure); writer.finish(); }
+  try { await writer.send(failure); writer.finish(); }
   catch (writeError) {
     response.destroy();
     console.error('[monsoon] 无法发送失败事件', writeError);

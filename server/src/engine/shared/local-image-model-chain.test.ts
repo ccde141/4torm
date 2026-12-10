@@ -11,6 +11,7 @@ import { callLLM } from './llm-bridge.js';
 import { runReActLoopNative, type LLMCaller } from './react/native-loop.js';
 import { runReActLoop } from './react/text-loop.js';
 import { recentToolImage, type ToolMediaScope } from './tool-media-access.js';
+import type { ToolArguments } from './tool-arguments.js';
 import type { ContextMessage } from './types.js';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM9sAAAAASUVORK5CYII=';
@@ -44,9 +45,9 @@ async function fixture(t: test.TestContext) {
     },
   };
   const scope: ToolMediaScope = { feature: 'monsoon', target: { agentId: 'worker', sessionId: 'fixture' } };
-  const read = (mediaScope = scope) => execToolUnifiedOutcome({ tool: 'read_image', args: { filePath: 'pixel.png' },
+  const read = (mediaScope = scope, args: ToolArguments = { filePath: 'pixel.png' }) => execToolUnifiedOutcome({ tool: 'read_image', args,
     agentId: 'worker', workspaceDir: workspace, mediaAccess: { dataDir, ...mediaScope } }, deps);
-  return { dataDir, read, scope };
+  return { dataDir, workspace, read, scope };
 }
 
 for (const native of [true, false]) {
@@ -83,6 +84,62 @@ for (const native of [true, false]) {
     assert.ok(messages.some(message => message.toolImages?.length));
     await callLLM({ dataDir: f.dataDir, fullModelKey: 'fixture:model', messages: JSON.parse(JSON.stringify(messages)) });
     assert.equal(toolCalls, 1);
+  });
+}
+
+for (const native of [true, false]) {
+  test(`${native ? 'native' : 'text'} Agent receives an ordered batch of four distinct local images with matching path labels`, async t => {
+    const f = await fixture(t);
+    const definitions = await loadAgentToolDefs(f.dataDir, ['read_image'], [], 'selected');
+    const filePaths = ['标注前/样图.png', '标注后/样图.png', '青图.png', '黄图.png'];
+    const pixels = [
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4/5/hPwAH/QL+ppTFtAAAAABJRU5ErkJggg==',
+    ];
+    for (const [index, relative] of filePaths.entries()) {
+      const file = path.join(f.workspace, relative);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, Buffer.from(pixels[index], 'base64'));
+    }
+    let modelCalls = 0, toolCalls = 0;
+    const args = { filePaths };
+    type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+    let labeled: Array<{ metadata: Part; part: Extract<Part, { type: 'image_url' }> }> = [];
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string | Part[] }> };
+      modelCalls++;
+      if (modelCalls === 1) {
+        const message = native ? { content: '', tool_calls: [{ id: 'inspect-batch', type: 'function',
+          function: { name: 'read_image', arguments: JSON.stringify(args) } }] }
+          : { content: JSON.stringify({ type: 'tool_call', name: 'read_image', arguments: args }) };
+        return Response.json({ choices: [{ message, finish_reason: native ? 'tool_calls' : 'stop' }] });
+      }
+      labeled = body.messages.flatMap(({ content }) => Array.isArray(content)
+        ? content.flatMap((part, index) => part.type === 'image_url' ? [{ metadata: content[index - 1], part }] : []) : []);
+      return Response.json({ choices: [{ message: { content: 'compared four images' }, finish_reason: 'stop' }] });
+    });
+    const messages: ContextMessage[] = [{ role: 'user', content: 'Compare the four files' }];
+    const llm: LLMCaller = { call: (history, _options, _chunk, signal, tools) => callLLM({
+      dataDir: f.dataDir, fullModelKey: 'fixture:unverified', messages: history, signal, tools,
+    }) };
+    const result = await (native ? runReActLoopNative : runReActLoop)({ messages, llm,
+      toolDefs: definitions, allowedTools: ['read_image'], maxTurns: 3,
+      tools: { call: async (_name, input) => { toolCalls++; return f.read(f.scope, input); } } });
+    assert.equal(result.content, 'compared four images');
+    assert.equal(toolCalls, 1);
+    assert.equal(modelCalls, 2);
+    assert.equal(labeled.length, 4);
+    labeled.forEach(({ metadata, part }, index) => {
+      assert.equal(metadata.type, 'text');
+      assert.ok(metadata.text.includes(`"ordinal":${index + 1}`));
+      assert.ok(metadata.text.includes(`"source":${JSON.stringify(filePaths[index])}`));
+      assert.ok(metadata.text.includes(`"name":${JSON.stringify(path.posix.basename(filePaths[index]))}`));
+      assert.equal(part.image_url.url, `data:image/png;base64,${pixels[index]}`);
+    });
+    assert.equal(messages.find(message => message.toolImages)?.toolImages?.length, 4);
+    assert.doesNotMatch(JSON.stringify(messages), /base64|iVBOR|inlineImages/);
   });
 }
 

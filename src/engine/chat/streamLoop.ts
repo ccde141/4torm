@@ -17,11 +17,12 @@ import type { ChatSession } from '../../store/chat';
 import { nameCompletedSession } from '../../store/chat';
 import { TitleCompletion } from '../../store/session-naming';
 import type { TaskBoard } from '../../utils/taskboard';
-import { retainStopped } from './stream-retention';
+import { clearStreamProgress, retainStopped } from './stream-retention';
 import { interruptedStreamContent, StreamTerminal } from './stream-terminal';
 import { readMonsoonEvents, type MonsoonBrowserEvent } from './sse-events';
-import { reconcileMonsoonInterruption } from './run-reconciliation';
+import { inspectQuietTurn, recoverMonsoonInterruption } from './run-reconciliation';
 import { MonsoonMessageProjection } from './monsoon-projection';
+import { applyStreamProjectionEffects, createStreamFlusher } from './stream-publication';
 
 export type StreamCtx = {
   session: ChatSession;
@@ -36,6 +37,7 @@ export type StreamCtx = {
   }>;
   agent: Agent;
   selectedModel: string;
+  requireAllImages?: true;
   request?: typeof fetch;
   setMessages: (msgs: ChatMessage[]) => void;
   saveSessionFn: (s: ChatSession) => Promise<ChatSession>;
@@ -68,25 +70,14 @@ export async function runStreamLoop(ctx: StreamCtx) {
 
   // 创建 assistant 占位消息
   const assistantMsgId = generateMessageIdFn();
-  let streamContent = '';
-  let lastFlushAt = 0;
-  const TOKEN_FLUSH_MS = 80;
-  // 前沿+后沿节流：突发（一次 read 灌入大量 reasoning/token）时，前沿先刷一帧，
-  // 其余被吞的更新用后沿 timer 在窗口末补刷，避免"卡住→阶段切换才全量蹦出"。
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  const doFlush = () => { flushTimer = null; lastFlushAt = Date.now(); setMessages([...allMessages]); };
-  const scheduleFlush = () => {
-    if (flushTimer) return;                       // 已有后沿刷新在排队
-    const wait = TOKEN_FLUSH_MS - (Date.now() - lastFlushAt);
-    if (wait <= 0) doFlush();                      // 过了窗口 → 立刻前沿刷
-    else flushTimer = setTimeout(doFlush, wait);   // 窗口内 → 排后沿刷
-  };
+  const flusher = createStreamFlusher(setMessages);
+  const phaseStartedAt = Date.now();
   const assistantMsg: ChatMessage = {
     id: assistantMsgId, role: 'assistant', content: '',
     inputRunId: assistantMsgId,
     runCommitted: false,
-    timestamp: new Date().toISOString(), agentId: agent.id,
-    streamingPhase: 'llm-waiting', phaseElapsed: 0,
+    timestamp: new Date(phaseStartedAt).toISOString(), agentId: agent.id,
+    streamingPhase: 'llm-waiting', phaseStartedAt, phaseElapsed: 0,
   };
   allMessages = [...allMessages, assistantMsg];
   const projection = new MonsoonMessageProjection(
@@ -94,24 +85,14 @@ export async function runStreamLoop(ctx: StreamCtx) {
   );
   setMessages([...allMessages]);
 
-  // 等待计时器
-  const waitStart = Date.now();
-  let firstTokenReceived = false;
-  const waitInterval = setInterval(() => {
-    if (firstTokenReceived) return;
-    const elapsed = Math.round((Date.now() - waitStart) / 1000);
-    allMessages = allMessages.map(m => m.id === assistantMsgId
-      ? { ...m, streamingPhase: 'llm-waiting', phaseElapsed: elapsed }
-      : m);
-    setMessages([...allMessages]);
-  }, 1000);
-
   try {
     if (ctx.isAbandoned?.()) throw new Error('Session deleted');
     session = await saveSessionFn({ ...session, messages: allMessages, model: selectedModel });
     initialSaved = true;
+    refreshSessions(agent);
     // POST 到后端 SSE 端点
     requestStarted = true;
+    const source = ctx.allMessages.at(-1);
     const res = await request(streamUrl('/api/conversation/chat'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -121,6 +102,8 @@ export async function runStreamLoop(ctx: StreamCtx) {
         agentId: agent.id,
         model: selectedModel,
         messages: chatMessages,
+        ...(source?.role === 'user' && source.images?.length ? { sourceMessageId: source.id } : {}),
+        ...(ctx.requireAllImages ? { requireAllImages: true } : {}),
       }),
       signal: abortController.signal,
     });
@@ -130,51 +113,47 @@ export async function runStreamLoop(ctx: StreamCtx) {
       throw new Error(err);
     }
 
-    clearInterval(waitInterval);
     projection.acceptHumanInput();
     allMessages = projection.messages;
-    doFlush();
-    const processEvent = async (ev: MonsoonBrowserEvent) => {
+    flusher.update(allMessages, 'immediate');
+    const refresh = () => refreshSessions(agent);
+    for await (const ev of readMonsoonEvents(res.body, inspectQuietTurn(session.id, assistantMsgId, request))) {
       ctx.onCompaction?.(ev);
       titleCompletion.observe(ev.type);
-      streamTerminal.observe(ev.type);
-      if (ev.type === 'error') throw new Error(String(ev.message || '执行失败'));
+      streamTerminal.observe(ev.type, ev.status);
       const effect = projection.apply(ev);
-      if (effect.revision !== undefined) session.revision = Math.max(session.revision ?? 0, effect.revision);
+      if (ev.type === 'error' && !effect.flush) throw new Error(String(ev.message || '执行失败'));
       allMessages = projection.messages;
-      streamContent = projection.content;
-      if (effect.firstOutput) { firstTokenReceived = true; clearInterval(waitInterval); }
-      if (Object.hasOwn(effect, 'taskboard')) ctx.onTaskboard?.(effect.taskboard ?? null);
-      if (Object.hasOwn(effect, 'usage')) {
-        if (effect.usage) session.tokenUsage = effect.usage;
-        else delete session.tokenUsage;
-        refreshSessions(agent);
-      }
-      if (ev.type === 'model-request' || ev.type === 'current-input') refreshSessions(agent);
-      if (effect.flush === 'immediate') doFlush();
-      else if (effect.flush === 'throttled') scheduleFlush();
-    };
-
-    for await (const event of readMonsoonEvents(res.body)) await processEvent(event);
+      applyStreamProjectionEffects(session, ev, effect, refresh, ctx.onTaskboard);
+      if (effect.flush) flusher.update(allMessages, effect.flush);
+    }
     streamTerminal.assertClosed(abortController.signal.aborted);
-    completeStream = !abortController.signal.aborted;
-    // 流正常结束：强制最终刷新，保证节流期间未渲染的尾部 token 全部呈现
-    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    setMessages([...allMessages]);
+    completeStream = !abortController.signal.aborted && !streamTerminal.aborted && !streamTerminal.failed;
+    flusher.finish(allMessages);
   } catch (e) {
     titleCompletion.observe('error');
-    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    clearInterval(waitInterval);
+    flusher.cancel();
     // 主动中断：用户点停止 / 切走被淘汰。跨 origin 直连时 abort 抛的是
     // TypeError「Failed to fetch」而非 AbortError，故以 signal.aborted 为准。
     // 主动中断不写错误气泡，已收到的部分内容静默存盘即可。
-    if (!abortController.signal.aborted) {
-      const reason = requestStarted
-        ? await reconcileMonsoonInterruption(session.id, assistantMsgId, (e as Error).message, request)
-        : (e as Error).message;
-      const errContent = interruptedStreamContent(streamContent, reason);
-      allMessages = allMessages.map(m => m.id === assistantMsgId ? { ...m, content: errContent } : m);
-      setMessages([...allMessages]);
+    if (!abortController.signal.aborted && !ctx.isAbandoned?.()) {
+      const fallback = e instanceof Error ? e.message : String(e);
+      const resolved = requestStarted
+        ? await recoverMonsoonInterruption(session, assistantMsgId, e, request) : { detail: fallback };
+      if (resolved.snapshot && !abortController.signal.aborted && !ctx.isAbandoned?.()) {
+        setMessages(resolved.snapshot.messages);
+        refreshSessions(agent);
+        ctx.onFinish?.(true);
+        return;
+      }
+      if (!abortController.signal.aborted && !ctx.isAbandoned?.()) {
+        if (resolved.stopped) allMessages = retainStopped(allMessages, assistantMsgId);
+        else {
+          allMessages = allMessages.map(m => m.id === assistantMsgId
+            ? { ...clearStreamProgress(m), content: interruptedStreamContent(m.content, resolved.detail) } : m);
+        }
+        setMessages([...allMessages]);
+      }
     }
   }
 

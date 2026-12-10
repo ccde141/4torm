@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteFile } from '../../shared/atomic-io.js';
+import { frameworkError } from '../../shared/framework-error.js';
 import { compactMessages, createCompactionCaller } from '../../shared/compaction/index.js';
 import type { CompactionProgress } from '../../shared/compaction/index.js';
 import type { ContextMessage } from '../../shared/types.js';
@@ -16,7 +17,7 @@ import { tradewindCompactionGuidance } from './compaction-guidance.js';
 import { publishMeetingCompaction } from './meeting-compaction-progress.js';
 import { withMeetingModelUsage } from './meeting-usage.js';
 import { meetingDisplayMessages, meetingDisplaySnapshot } from './meeting-display.js';
-import { buildMeetingChairSystem } from './meeting-handlers.js';
+import { buildMeetingChairSystem } from './meeting-prompts.js';
 
 export interface ChairContextBoundary {
   publicAnchor?: { timestamp: number; content: string };
@@ -84,13 +85,15 @@ function chairCompactionOptions(dataDir: string, session: MeetingSessionData, ag
 
 export async function compactChairManually(
   dataDir: string, session: MeetingSessionData, agent: LoadedAgent, signal?: AbortSignal,
-): Promise<void> {
+) {
   const messages = buildChairContext(buildMeetingChairSystem(agent, session), session);
   const plan = await withMeetingModelUsage(session, () => compactMessages({
     ...chairCompactionOptions(dataDir, session, agent, signal),
     messages, mode: 'full', reason: 'manual' }),
   event => broadcastToMeeting(session.nodeId, event, session.executionId));
-  if (!plan) throw new Error('近期私聊原文已保留，暂无更早的可压缩内容');
+  if (!plan) throw frameworkError({ code: 'TRADEWIND_CHAIR_CONTEXT_NOT_COMPACTABLE', kind: 'conflict',
+    message: '近期私聊原文已保留，暂无更早的可压缩内容', source: 'tradewind.meeting.chair', retryable: false });
+  return { messagesBefore: plan.before.length - 1, messagesAfter: plan.messages.length - 1, summaryUpdated: true };
 }
 
 export function finishChairContext(

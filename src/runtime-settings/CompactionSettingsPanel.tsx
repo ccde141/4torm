@@ -37,7 +37,7 @@ function ThresholdFields({ settings }: { settings: Settings }) {
   const { t } = useLocale();
   const { policy, update } = settings;
   if (!policy) return null;
-  return <section className="compaction-settings__group" aria-labelledby="compaction-trigger-title">
+  return <section className="compaction-settings__group glass-panel-backing" aria-labelledby="compaction-trigger-title">
     <h3 id="compaction-trigger-title">{t('compaction.trigger')}</h3>
     <label className="compaction-settings__toggle">
       <span><strong>{t('compaction.enabled')}</strong><small>{t('compaction.enabledHint')}</small></span>
@@ -60,7 +60,7 @@ function RetentionFields({ settings }: { settings: Settings }) {
   const { t } = useLocale();
   const { policy, update } = settings;
   if (!policy) return null;
-  return <section className="compaction-settings__group" aria-labelledby="compaction-retention-title">
+  return <section className="compaction-settings__group glass-panel-backing" aria-labelledby="compaction-retention-title">
     <h3 id="compaction-retention-title">{t('compaction.retention')}</h3>
     <label className="compaction-settings__field"><span>{t('compaction.ratio')}</span>
       <select value={policy.prefixRatio} onChange={event => update({ prefixRatio: Number(event.target.value) })}>
@@ -74,7 +74,7 @@ function ModelFields({ settings }: { settings: Settings }) {
   const { t } = useLocale();
   const { policy, update, busy, models, act } = settings;
   if (!policy) return null;
-  return <section className="compaction-settings__group" aria-labelledby="compaction-model-title">
+  return <section className="compaction-settings__group glass-panel-backing" aria-labelledby="compaction-model-title">
     <h3 id="compaction-model-title">{t('compaction.model')}</h3>
     <select aria-label={t('compaction.model')} value={policy.modelMode}
       onChange={event => update({ modelMode: event.target.value as CompactionPolicy['modelMode'] })}>

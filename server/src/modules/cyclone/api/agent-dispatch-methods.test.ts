@@ -3,10 +3,13 @@ import test from 'node:test';
 import type { CycloneAgentDispatchService } from '../application/agent-dispatch-service.js';
 import { cycloneAgentDispatchHandlers, cycloneAgentDispatchManifests } from './agent-dispatch-methods.js';
 
-test('Agent 派发工具只允许分页查、分段读与带入，不允许忽略', async () => {
-  const names = cycloneAgentDispatchManifests().map(method => method.agentTool?.name);
+test('Agent 派发工具覆盖分页、带入、已读和忽略，每项决策独立授权', async () => {
+  const methods = cycloneAgentDispatchManifests();
+  const names = methods.map(method => method.agentTool?.name);
   assert.deepEqual(names, ['list_collaboration_dispatches',
-    'read_collaboration_dispatch', 'include_collaboration_dispatch']);
+    'read_collaboration_dispatch', 'include_collaboration_dispatch', 'dismiss_collaboration_dispatch',
+    'mark_collaboration_dispatch_read', 'mark_collaboration_seat_dispatches_read']);
+  assert.ok(methods.slice(3).every(method => method.permission === 'intervene'));
   let action: unknown;
   const service = { include: async (...args: unknown[]) => { action = args; return { id: 'd-a' }; } };
   const handlers = cycloneAgentDispatchHandlers(service as unknown as CycloneAgentDispatchService);

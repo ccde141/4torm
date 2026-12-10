@@ -6,7 +6,7 @@
  * ============================================================
  */
 
-import { memo, useState, useEffect } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { NavItem } from '../../types';
 import { getSkinConfig, subscribeSkin, type SkinConfig } from '../../store/skin';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -127,18 +127,64 @@ interface SidebarProps {
   activePage: string;
   collapsed: boolean;
   onNavigate: (page: string) => void;
+  onWarm?: (page: string) => void;
   onToggle: () => void;
 }
 
-const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onToggle }: SidebarProps) {
-  const { t } = useLocale();
+const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onWarm, onToggle }: SidebarProps) {
+  const { locale, t } = useLocale();
   const [skin, setSkin] = useState<SkinConfig>(getSkinConfig());
+  const navRef = useRef<HTMLElement>(null);
+  const selectionRef = useRef<HTMLSpanElement>(null);
+  const previousPage = useRef(activePage);
   useEffect(() => subscribeSkin(setSkin), []);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const selection = selectionRef.current;
+    const current = nav?.querySelector<HTMLButtonElement>('[aria-current="page"]');
+    if (!nav || !selection || !current) return;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const cancelMotion = () => selection.getAnimations().forEach(animation => animation.cancel());
+    const align = (animate: boolean) => {
+      const position = {
+        left: `${current.offsetLeft}px`, top: `${current.offsetTop}px`,
+        width: `${current.offsetWidth}px`, height: `${current.offsetHeight}px`,
+      };
+      if (!selection.hidden && Object.entries(position).every(([name, value]) => selection.style.getPropertyValue(name) === value)) return;
+      // Read the current visual position so a new click can continue an interrupted slide.
+      const from = animate && !selection.hidden && !reducedMotion.matches ? selection.getBoundingClientRect() : null;
+      cancelMotion();
+      Object.assign(selection.style, position);
+      selection.hidden = false;
+      if (from) {
+        const to = selection.getBoundingClientRect();
+        selection.animate([
+          { transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)` },
+          { transform: 'none' },
+        ], { duration: 200, easing: 'cubic-bezier(.2, .65, .3, 1)' });
+      }
+    };
+
+    align(previousPage.current !== activePage);
+    previousPage.current = activePage;
+    const resize = new ResizeObserver(() => align(false));
+    resize.observe(nav);
+    resize.observe(current);
+    const settle = () => { if (reducedMotion.matches) cancelMotion(); };
+    reducedMotion.addEventListener('change', settle);
+    return () => {
+      resize.disconnect();
+      reducedMotion.removeEventListener('change', settle);
+    };
+  }, [activePage, collapsed, locale]);
+
   const badge = skin.badge;
   const showBadge = badge?.enabled && (badge.text.trim() || badge.subtitle.trim());
 
   return (
-    <aside className={`sidebar${collapsed ? ' sidebar--collapsed' : ''}`}>
+    <aside className={`sidebar glass-panel-backing glass-primary-rail${collapsed ? ' sidebar--collapsed' : ''}`}>
       {/* Brand */}
       <div className="sidebar__brand">
         <div className="sidebar__brand-identity" aria-hidden={collapsed}>
@@ -165,7 +211,8 @@ const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onTog
 
       {/* One navigation stays mounted and interactive in both the full sidebar and icon rail. */}
       <div className="sidebar__body">
-      <nav id="app-sidebar-navigation" className="sidebar__nav">
+      <nav ref={navRef} id="app-sidebar-navigation" className="sidebar__nav">
+        <span ref={selectionRef} className="sidebar__nav-selection" aria-hidden="true" hidden />
         <div className="sidebar__nav-group">
           <div className="sidebar__nav-label">{t('nav.workspace')}</div>
           {NAV_ITEMS.map(item => {
@@ -176,6 +223,7 @@ const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onTog
                 type="button"
                 className={`sidebar__nav-item${activePage === item.id ? ' sidebar__nav-item--active' : ''}`}
                 onClick={() => onNavigate(item.id)}
+                onPointerEnter={() => onWarm?.(item.id)} onFocus={() => onWarm?.(item.id)}
                 title={t(item.label)}
                 aria-label={t(item.label)}
                 aria-current={activePage === item.id ? 'page' : undefined}
@@ -200,6 +248,7 @@ const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onTog
                 type="button"
                 className={`sidebar__nav-item${activePage === item.id ? ' sidebar__nav-item--active' : ''}`}
                 onClick={() => onNavigate(item.id)}
+                onPointerEnter={() => onWarm?.(item.id)} onFocus={() => onWarm?.(item.id)}
                 title={t(item.label)}
                 aria-label={t(item.label)}
                 aria-current={activePage === item.id ? 'page' : undefined}
@@ -221,6 +270,7 @@ const Sidebar = memo(function Sidebar({ activePage, collapsed, onNavigate, onTog
                 type="button"
                 className={`sidebar__nav-item${activePage === item.id ? ' sidebar__nav-item--active' : ''}`}
                 onClick={() => onNavigate(item.id)}
+                onPointerEnter={() => onWarm?.(item.id)} onFocus={() => onWarm?.(item.id)}
                 title={t(item.label)}
                 aria-label={t(item.label)}
                 aria-current={activePage === item.id ? 'page' : undefined}

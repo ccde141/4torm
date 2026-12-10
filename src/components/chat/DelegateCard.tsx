@@ -4,9 +4,12 @@ import type { ChatMessage } from '../../types';
 import { formatTimestamp } from '../../utils/time';
 import { visibleDelegateProgress } from '../../engine/chat/delegate-progress';
 import { useLocale } from '../../i18n/LocaleContext';
+import { StreamGlyph } from '../common/StreamGlyph';
 import type { ToolImageRef, ToolMediaScope } from '../../engine/tool-media';
 import ToolResultImages from '../common/ToolResultImages';
 import ToolRecordDetails from './ToolRecordDetails';
+import { ProcessScrollText } from './ProcessScrollText';
+import './monsoon-dispatch-records.css';
 
 type Step = { type: 'tool' | 'thought'; tool?: string; args?: Record<string, unknown>; result?: string; ok?: boolean; text?: string; toolImages?: ToolImageRef[] };
 
@@ -19,8 +22,9 @@ type Step = { type: 'tool' | 'thought'; tool?: string; args?: Record<string, unk
  * - 折叠时：任务摘要 + 步骤计数 + 状态
  * - 展开后：结构化步骤列表 + 最终结果
  */
-export default function DelegateCard({ toolCall, content, actions, timestamp, mediaScope }: {
+export default function DelegateCard({ toolCall, content, actions, timestamp, mediaScope, trackEdgeDistance }: {
   mediaScope?: ToolMediaScope;
+  trackEdgeDistance?: boolean;
   toolCall: NonNullable<ChatMessage['toolCall']> & { steps?: Step[] };
   content?: string;
   actions?: React.ReactNode;
@@ -55,12 +59,10 @@ export default function DelegateCard({ toolCall, content, actions, timestamp, me
 
   return (
     <div className="chat__message chat__message--assistant chat__message--tool" style={{ paddingLeft: '24px' }}>
-      <div className="chat__bubble" style={{
+      <div className="chat__bubble delegate-card" style={{
         minWidth: '280px', maxWidth: '600px',
         border: `1px solid var(--glass-border)`,
         borderLeft: `3px solid ${st.color}`,
-        background: 'var(--glass-bg)',
-        backdropFilter: 'blur(var(--glass-blur))',
         borderRadius: 'var(--border-radius-md)',
         padding: 0, overflow: 'hidden',
       }}>
@@ -79,7 +81,7 @@ export default function DelegateCard({ toolCall, content, actions, timestamp, me
             fontSize: '11px', fontWeight: 'bold', flexShrink: 0,
           }}>
             {status === 'running'
-              ? <span style={{ animation: 'spin 1.5s linear infinite' }}>{st.icon}</span>
+              ? <StreamGlyph kind="tool" tool="delegate" />
               : st.icon}
           </span>
           <span style={{ flex: 1, fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -128,7 +130,7 @@ export default function DelegateCard({ toolCall, content, actions, timestamp, me
                       {s.result.slice(0, 60)}
                     </span>}
                   </div>
-                  <ToolRecordDetails params={s.args} result={s.result} />
+                  <ToolRecordDetails params={s.args} result={s.result} trackEdgeDistance={trackEdgeDistance} />
                   {mediaScope && s.toolImages?.length ? <ToolResultImages images={s.toolImages} scope={mediaScope} /> : null}
                   </div>
                 ))}
@@ -138,14 +140,16 @@ export default function DelegateCard({ toolCall, content, actions, timestamp, me
             {thought && (
               <div style={{ marginTop: 'var(--space-2)' }}>
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>{t('chat.delegate.reasoning')}</div>
-                <pre style={{ margin: 0, padding: 'var(--space-2)', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap', maxHeight: '200px', overflow: 'auto' }}><BoundedText text={(thought) ?? ''} /></pre>
+                {trackEdgeDistance ? <ProcessScrollText label={t('chat.delegate.reasoning')} text={thought} maxHeight={200} />
+                  : <pre className="delegate-card__text monsoon-dispatch-output"><BoundedText text={thought} /></pre>}
               </div>
             )}
             {/* 最终结果 */}
             {summary && (
               <div style={{ marginTop: 'var(--space-2)' }}>
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)', marginBottom: '2px' }}>{t('chat.delegate.result')} {st.icon}</div>
-                <pre style={{ margin: 0, padding: 'var(--space-2)', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap', maxHeight: '300px', overflow: 'auto' }}><BoundedText text={(summary) ?? ''} /></pre>
+                {trackEdgeDistance ? <ProcessScrollText label={t('chat.delegate.result')} text={summary} maxHeight={300} />
+                  : <pre className="delegate-card__text delegate-card__text--result monsoon-dispatch-output"><BoundedText text={summary} /></pre>}
               </div>
             )}
           </div>

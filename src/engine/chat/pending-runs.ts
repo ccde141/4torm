@@ -1,3 +1,4 @@
+import { applyMessageDeletions } from './message-deletion';
 import type { ChatSession } from '../../store/chat';
 import type { ChatMessage } from '../../types';
 import { MonsoonMessageProjection } from './monsoon-projection';
@@ -9,6 +10,7 @@ import { buildConversationHistory } from './conversation-history';
 
 export interface PendingMonsoonRun {
   runId: string;
+  startedAt?: string;
   events: MonsoonBrowserEvent[];
   truncated: boolean;
 }
@@ -18,7 +20,9 @@ export function hydratePendingRuns(
   runs: PendingMonsoonRun[],
 ): ChatSession {
   let current = structuredClone(session);
-  for (const run of runs) current = hydrateRun(current, run);
+  const deleted = new Set(session.deletedMessageIds ?? []);
+  for (const run of runs) if (!deleted.has(run.runId)) current = hydrateRun(current, run);
+  current.messages = applyMessageDeletions(current.messages, deleted);
   return current;
 }
 
@@ -29,17 +33,18 @@ function hydrateRun(session: ChatSession, run: PendingMonsoonRun): ChatSession {
   const questions = savedQuestions(session.messages, run);
   const replayedIds = new Set(questions.flatMap(message => message ? [message.id] : []));
   let messages = ensurePlaceholder(session.messages.filter(message => !replayedIds.has(message.id)),
-    run.runId, session.agentId).map(message => message.id === run.runId ? replayPlaceholder(message, run) : message);
+    run.runId, session.agentId, run.startedAt).map(message => message.id === run.runId ? replayPlaceholder(message, run) : message);
   let generated = 0;
   const projection = new MonsoonMessageProjection(
     messages, run.runId, session.agentId, () => questions[generated++]?.id ?? `recovered-${run.runId}-${generated}`,
+    run.startedAt,
   );
   let failure = '';
   let compacted: ChatMessage | undefined;
   let accepted: { id: string; answer: string } | undefined;
   for (const event of run.events) {
     if (event.type === 'error') {
-      failure = typeof event.message === 'string' ? event.message : '执行失败';
+      if (!projection.apply(event).flush) failure = typeof event.message === 'string' ? event.message : '执行失败';
       continue;
     }
     if (event.type === 'reply-accepted') {
@@ -55,6 +60,13 @@ function hydrateRun(session: ChatSession, run: PendingMonsoonRun): ChatSession {
   }
   messages = restoreQuestionOrder(restoreSavedState(projection.messages, run, original, questions, compacted),
     session.messages, run.runId);
+  // Replayed records have elapsed samples, but the time of a phase transition was not observed live.
+  messages = messages.map(message => {
+    if (message.id !== run.runId || message.phaseStartedAt === undefined) return message;
+    const record = { ...message };
+    delete record.phaseStartedAt;
+    return record;
+  });
   if (accepted) messages = markAcceptedAsk(messages, accepted);
   messages = closeRecoveredRun(messages, run, failure);
   return { ...session, messages };
@@ -75,7 +87,7 @@ function replayPlaceholder(message: ChatMessage, run: PendingMonsoonRun): ChatMe
   const result = { ...message, content: '' };
   const fields: Array<keyof ChatMessage> = ['reasoningContent', 'reasoningBreaks', 'toolSteps', 'activitySequence',
     'native', 'streamStopped', 'inputSkipped', 'compactionNotice',
-    'streamingPhase', 'streamingStatus', 'streamingTool', 'streamingArgumentChars', 'phaseElapsed'];
+    'streamingPhase', 'streamingStatus', 'streamingTool', 'streamingArgumentChars', 'phaseStartedAt', 'phaseElapsed'];
   if (run.events.some(event => event.type === 'input-context' || event.type === 'context-compacted'
     || (event.type === 'answer' && Array.isArray(event.nativeContext)))) fields.push('nativeContext', 'contextExact');
   for (const field of fields) delete result[field];
@@ -218,10 +230,11 @@ function ensurePlaceholder(
   messages: ChatMessage[],
   runId: string,
   agentId: string,
+  startedAt?: string,
 ): ChatMessage[] {
   if (messages.some(message => message.id === runId)) return messages;
   return [...messages, {
     id: runId, inputRunId: runId, role: 'assistant', content: '', agentId,
-    timestamp: new Date(0).toISOString(), streamingPhase: 'llm-waiting',
+    timestamp: startedAt ?? new Date(0).toISOString(), streamingPhase: 'llm-waiting',
   }];
 }

@@ -11,20 +11,20 @@ test('Agent 后台轮次与人类流式轮次共享会议事件源', async () =>
   const feed = new ConvectionConferenceFeed();
   const types: string[] = [];
   let terminalSawLive = false;
-  let service!: ConvectionRoundService;
-  feed.subscribe(event => {
-    types.push(event.type);
-    if (event.type === 'round-end') terminalSawLive = service.liveSnapshot('conv-a') !== null;
-  });
-  service = new ConvectionRoundService(sessions(), commands([]), rounds(), {
+  const service = new ConvectionRoundService(sessions(), commands([]), rounds(), {
     speak: async (_session, _message, emit) => {
       emit({ type: 'agent-start', agentId: 'agent-a', label: '成员' });
       emit({ type: 'token', agentId: 'agent-a', label: '成员', chunk: '正在发言' });
     },
   } as unknown as ConvectionRoundExecutor, feed);
+  feed.subscribe(event => {
+    types.push(event.type);
+    if (event.type === 'round-end') terminalSawLive = service.liveSnapshot('conv-a') !== null;
+  });
   await service.start({ sessionId: 'conv-a', round: 'public', message: '议题' });
   await service.drain();
-  assert.deepEqual(types, ['round-start', 'round-event', 'round-event', 'round-end']);
+  assert.deepEqual(types, ['round-start', 'room-activity-changed', 'round-event', 'round-event',
+    'plan-changed', 'room-activity-changed', 'round-end']);
   assert.equal(terminalSawLive, false);
 });
 
@@ -34,7 +34,11 @@ test('Agent 启动对流后立即取得句柄，执行完成后记录终态', as
   const pending = new Promise<void>(resolve => { release = resolve; });
   const service = new ConvectionRoundService(
     sessions(), commands(calls), rounds(), {
-      speak: async () => { calls.push('execute'); await pending; },
+      speak: async session => {
+        calls.push('execute'); await pending;
+        session.runPlan!.steps[0].state = 'completed';
+        session.runPlan!.currentStepIndex = 1;
+      },
     } as unknown as ConvectionRoundExecutor,
   );
   const receipt = await service.start({ sessionId: 'conv-a', round: 'public', message: '开始' });
@@ -75,7 +79,7 @@ test('运行中保留最新内存发言快照，完成后清除草稿', async ()
   const pending = new Promise<void>(resolve => { release = resolve; });
   const session = { id: 'conv-a', participantAgentIds: ['agent-a'],
     publicMessages: [], chairMessages: [] };
-  const service = new ConvectionRoundService({ require: async () => session } as ConvectionSessionService,
+  const service = new ConvectionRoundService({ require: async () => session, save: async () => {} } as unknown as ConvectionSessionService,
     commands([]), rounds(), { speak: async (_session, _message, emit) => {
       emit({ type: 'agent-start', agentId: 'agent-a', label: '成员' });
       emit({ type: 'token', agentId: 'agent-a', label: '成员', chunk: '进行' });
@@ -93,9 +97,11 @@ test('人类流式轮次与 Agent 后台轮次共用服务并转发执行事件'
   const streamed: unknown[] = [];
   const service = new ConvectionRoundService(
     sessions(), commands(calls), rounds(), {
-      speak: async (_session, message, emit) => {
+      speak: async (session, message, emit) => {
         calls.push(`execute:${message}`);
         emit({ type: 'notice', message });
+        session.runPlan!.steps[0].state = 'completed';
+        session.runPlan!.currentStepIndex = 1;
       },
     } as unknown as ConvectionRoundExecutor,
   );
@@ -106,7 +112,9 @@ test('人类流式轮次与 Agent 后台轮次共用服务并转发执行事件'
   assert.equal(prepared.receipt.runId, 'run-a');
   await prepared.run(event => streamed.push(event));
 
-  assert.deepEqual(streamed, [{ type: 'notice', message: '开始' }]);
+  assert.deepEqual(streamed, [{ type: 'notice', message: '开始' }, {
+    type: 'round-result', status: 'completed', seatResults: { total: 1, completed: 1, failed: 0, skipped: 0 },
+  }]);
   assert.deepEqual(calls, ['begin', 'execute:开始', 'finish:completed']);
 });
 
@@ -160,7 +168,7 @@ test('对流后台执行失败与退出中止都形成明确终态', async () =>
 });
 
 function sessions(): ConvectionSessionService {
-  return { require: async () => ({ id: 'conv-a', participantAgentIds: ['agent-a'] } as never),
+  return { save: async () => {}, require: async () => ({ id: 'conv-a', participantAgentIds: ['agent-a'] } as never),
   } as ConvectionSessionService;
 }
 

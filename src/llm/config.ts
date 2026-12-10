@@ -1,4 +1,6 @@
 import { modelRuntimeRequest } from './runtime-client';
+import type { EffectiveModelRuntime } from '../../server/src/model-runtime/contracts/effective-model-runtime.js';
+import type { VisionProbeResult } from '../../server/src/shared/model-image-input.js';
 import type { ProviderProfileId } from './provider-profiles';
 import type { ProviderProtocol } from './provider-protocol';
 import {
@@ -39,6 +41,8 @@ export interface ProviderEntry {
   modelCapabilities?: ModelCapabilityMap;
   toolTransports?: ToolTransportMap;
   modelProfiles?: Record<string, ProviderProfileId>;
+  modelReasoningHistory?: Record<string, 'auto' | 'omit' | 'reasoning' | 'reasoning_content' | 'reasoning_details'>;
+  readonly modelRuntime?: Readonly<Record<string, EffectiveModelRuntime>>;
   modelResponseWaitMinutes?: Record<string, number>;
 }
 
@@ -100,7 +104,7 @@ export async function addProvider(
   return mutate('/configuration/providers', 'POST', { label, baseUrl, apiKey, models: [], protocol, ...selection });
 }
 
-export async function updateProvider(id: string, patch: Partial<Omit<ProviderEntry, 'id'>>) {
+export async function updateProvider(id: string, patch: Partial<Omit<ProviderEntry, 'id' | 'modelRuntime'>>) {
   // JSON omits undefined; explicit null resets optional provider defaults on the server.
   const payload = Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, value === undefined ? null : value]));
   await mutate(`/configuration/providers/${encodeURIComponent(id)}`, 'PATCH', payload);
@@ -157,15 +161,13 @@ export async function probeAndStore(providerId: string, model: string): Promise<
   return result;
 }
 
-export async function probeVisionAndStore(providerId: string, model: string): Promise<{
-  status: 'supported' | 'unsupported' | 'inconclusive'; error?: string;
-}> {
+export async function probeVisionAndStore(providerId: string, model: string): Promise<VisionProbeResult> {
   await flushProviderChanges();
-  const result = await modelRuntimeRequest<{
-    status: 'supported' | 'unsupported' | 'inconclusive'; error?: string;
-  }>('/probes', 'POST', { providerId, model, capability: 'vision' });
+  const result = await modelRuntimeRequest<VisionProbeResult | { status: 'supported'; error?: string }>(
+    '/probes', 'POST', { providerId, model, capability: 'vision' },
+  );
   invalidateCache();
-  return result;
+  return result.status === 'supported' ? { ...result, status: 'accepted' } : result;
 }
 
 export async function getModelCapability(modelKey: string, capability: 'tools' | 'vision') {

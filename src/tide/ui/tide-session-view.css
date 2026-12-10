@@ -22,9 +22,7 @@
   padding-top: 16px; border-top: 1px solid var(--glass-border); color: var(--color-text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .tide-session__agent { font-weight: 500; color: var(--color-text-primary); }
 .tide-session__usage { margin-left: auto; font-variant-numeric: tabular-nums; }
-.tide-session__running { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
-  color: var(--color-info); font-size: var(--text-xs); }
-.tide-session__running i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.tide-session__header > .tide-stream-feedback { grid-column: 1 / -1; margin: 0; }
 .tide-session__messages.chat__messages { gap: 24px; padding: 28px 0 0; overflow: visible; }
 .tide-session .chat__message { width: 100%; max-width: 100%; min-width: 0; }
 .tide-session .chat__message--user { max-width: 88%; }
@@ -37,6 +35,8 @@
 .tide-session .chat__message--user .chat__bubble::after { display: none; }
 .tide-session .chat__message--system .chat__bubble { width: 100%; color: var(--color-text-secondary);
   background: var(--glass-bg-soft); border: 1px dashed var(--glass-border-hover); }
+.tide-session .chat__message--system .chat__bubble, .tide-session__tool {
+  backdrop-filter: var(--glass-bubble-filter); -webkit-backdrop-filter: var(--glass-bubble-filter); }
 .tide-session .chat__bubble pre:has(> .md-code-block) { padding: 0; margin: 8px 0; background: transparent; }
 .tide-session .md-code-block { background: var(--glass-bg-soft); border-color: var(--glass-border); border-radius: 10px; }
 .tide-session .md-code-block__header { background: var(--glass-bg-soft); border-color: var(--glass-border); }

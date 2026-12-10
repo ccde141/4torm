@@ -1,4 +1,4 @@
-import { SUB_AGENT_MAX_ROUNDS } from '../shared/sub-agent-budget.js';
+import { SUB_AGENT_MAX_ROUNDS } from './sub-agent-lifecycle.js';
 import { subAgentReport } from '../shared/sub-agent-result.js';
 /**
  * 气旋 Contact 执行器 —— 工位间联络的投递层
@@ -23,7 +23,6 @@ import { runReActLoop } from '../shared/react/text-loop';
 import { callLLM } from '../shared/llm-bridge';
 import { buildSeatContactSystemPrompt } from './seat-prompt';
 import {
-  buildCycloneMemoryPrompt,
   executeCycloneMemoryTool,
   isCycloneMemoryTool,
   withCycloneMemoryTools,
@@ -38,6 +37,7 @@ import { listOtherSeats, tryRegisterWait, clearWait } from './contact-registry';
 import { resolveAuthorizedTarget } from './organization/organization-authorization.js';
 import { FrameworkError } from '../shared/framework-error.js';
 import { workshopWorkspace } from './paths';
+import { loadWorkshop } from './workshop-store.js';
 import type { SeatData } from './types';
 import { beginExternalSeatActivity } from './seat-activity.js';
 import { toSeatProgressEvent, type LoopProgressEvent } from './loop-event-forwarder.js';
@@ -236,7 +236,6 @@ export async function runContactedTurn(
     { workshopId, seatId: targetSeatId },
   );
   if ((await loadSupervisor(dataDir, workshopId)).agentId) toolDefs.push(SUPERVISOR_REPORT_TOOL);
-  const memorySection = await buildCycloneMemoryPrompt(dataDir, agent.id, message, { workshopId, seatId: targetSeatId });
   const native = (await resolveNativeMode(dataDir, agent.model)).native;
   const wsDir = wsRel(dataDir, workshopId);
 
@@ -274,11 +273,11 @@ export async function runContactedTurn(
         );
       }
       if (tool === 'delegate') {
-        const { runSubAgent } = await import('../shared/sub-agent-runner');
+        const { runSubAgent } = await import('./sub-agent-runner.js');
         const r = await runSubAgent({
           task: args.task || '', context: args.context || '', systemPrompt: args.systemPrompt || '',
           agentId: agent.id, dataDir, signal: signal ?? new AbortController().signal, maxRounds: SUB_AGENT_MAX_ROUNDS,
-          compactionArea: 'cycloneConversation',
+          workspaceDir: wsDir,
           parentSandboxLevel: agent.sandboxLevel,
         });
         return { result: `[${r.status}] ${subAgentReport(r)}`, ok: r.status === 'success' };
@@ -298,12 +297,13 @@ export async function runContactedTurn(
   await persistContactMessage(dataDir, workshopId, seat, fromTitle, message, signal);
 
   const runtimeToolDefs = buildContactToolCatalog(toolDefs, contactTargets, seatCollaborationPolicy(seat));
+  const workshopTitle = (await loadWorkshop(dataDir, workshopId))?.title;
   const system: ContextMessage = {
     role: 'system',
     content: buildSeatContactSystemPrompt({
-      dataDir, workshopId, seat, agent,
+      dataDir, workshopId, workshopTitle, seat, agent,
       toolDefs: runtimeToolDefs,
-      native, wsRelPath: wsDir, fromTitle, memorySection,
+      native, wsRelPath: wsDir, fromTitle,
     }),
   };
   const messages = [system, ...seat.messages];

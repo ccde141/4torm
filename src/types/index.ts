@@ -1,4 +1,5 @@
 import type { ToolImageRef } from '../engine/tool-media';
+import type { AgentPromptProfile } from '../../server/src/shared/agent-prompt-profile';
 
 /** Agent 的持久化可用状态；实时 busy 由服务端活动表覆盖。 */
 export type AgentStatus = string;
@@ -37,11 +38,22 @@ export interface ImageAttachment {
   size: number;
 }
 
+export interface ImageOmission {
+  included: number;
+  omitted: number;
+  sourceMessageId?: string;
+}
+
 export interface NativeContextMessage {
+  modelHistoryState?: { providerId: string; model: string; revision: string; chainId: string };
+  reasoningEnvelope?: { field: 'reasoning_details' | 'anthropic_thinking'; value: unknown[] };
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   origin?: 'human' | 'framework';
   placement?: 'before-human';
+  humanInputId?: string;
+  /** Original user message holding draft attachment refs. */
+  messageId?: string;
   images?: ImageAttachment[];
   toolImages?: ToolImageRef[];
   reasoningContent?: string;
@@ -51,12 +63,15 @@ export interface NativeContextMessage {
 
 /** 单条消息 */
 export interface ChatMessage {
+  branchHistory?: boolean;
   /** Display order only; model history continues to use nativeContext/toolSteps. */
   activitySequence?: ChatActivity[];
   /** Display-only observation boundaries; absent in legacy sessions. */
   reasoningBreaks?: number[];
   streamStopped?: boolean;
   inputRunId?: string;
+  /** Receipt state retained if the surrounding assistant reply was removed. */
+  inputHistoryState?: 'received' | 'included' | 'retained';
   /** True only after a complete run is included in a saved session. */
   runCommitted?: boolean;
   inputReady?: boolean;
@@ -67,8 +82,10 @@ export interface ChatMessage {
   contextExact?: boolean;
   contextOmitted?: boolean;
   compactionNotice?: string;
+  /** Delivery status shown in the chat and excluded from model history. */
+  imageOmission?: ImageOmission;
   inputRecoveryError?: string;
-  inputSkipped?: string[];
+  inputSkipped?: Array<string | { inputId: string; tool: string }>;
   id: string;
   role: MessageRole;
   content: string;
@@ -97,7 +114,9 @@ export interface ChatMessage {
    */
   toolSteps?: ToolStep[];
   /** 流式阶段标识（运行时字段，不持久化） */
-  streamingPhase?: 'queued' | 'llm-waiting' | 'model-output' | 'tool-preparing' | 'tool-exec' | 'team-waiting' | 'memory-recalling';
+  streamingPhase?: 'queued' | 'llm-waiting' | 'reasoning' | 'model-output' | 'tool-preparing' | 'tool-exec' | 'team-waiting' | 'delegation-waiting' | 'memory-recalling';
+  /** Observed phase start or the server elapsed sample projected onto the client clock. */
+  phaseStartedAt?: number;
   /** 当前阶段已等待秒数（运行时字段） */
   phaseElapsed?: number;
   /** 正在准备或执行的工具名（运行时字段） */
@@ -136,6 +155,7 @@ export type ChatActivity =
   | { kind: 'text'; content: string }
   | { kind: 'tool'; index: number }
   | { kind: 'team'; event: TeamActivity }
+  | { kind: 'human-input'; inputId: string; timestamp: string; reasoningOffset: number; toolOffset: number }
   | { kind: 'compact'; markerId: string; toolOffset: number; timestamp: string; reasoningOffset?: number };
 
 /** 工具调用步骤（StructuredMessage 与流式期间共用） */
@@ -227,6 +247,7 @@ export interface SkillMeta {
 /** Agent 配置 */
 export interface AgentConfig {
   masterPrompt?: string;
+  promptProfile?: AgentPromptProfile;
   rolePrompt?: string;
   compactionPrompt?: string;
   temperature?: number;

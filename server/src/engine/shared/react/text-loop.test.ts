@@ -6,9 +6,38 @@ import { parseTextToolResult } from '../text-tool-protocol.js';
 import { runReActLoop } from './text-loop.js';
 const CONTINUED_FRAGMENTS = 8;
 
+for (const first of ['', 'partial answer']) {
+  test(`a length-limited response must add body text to continue: ${JSON.stringify(first)}`, async () => {
+    let requests = 0;
+    const result = await runReActLoop({ messages: [], llm: { call: async () => {
+      if (++requests > 3) throw new Error('fixture guard');
+      return { content: requests === 1 ? first : '', reasoningContent: 'thinking', finishReason: 'length' };
+    } } });
+    assert.equal(requests, first ? 2 : 1);
+    assert.equal(result.termination.status, 'failed');
+    if (first) assert.equal(result.content, first);
+  });
+}
+
 function reply(content: string) {
   return { content, finishReason: 'stop' as const };
 }
+
+test('text loop clips long tool text at whole graphemes and reports the actual omitted length', async () => {
+  const family = '👨‍👩‍👧‍👦';
+  const output = 'a'.repeat(2499) + family + 'b'.repeat(2000) + family + 'z'.repeat(2499);
+  const messages: ContextMessage[] = [{ role: 'user', content: 'Read.' }];
+  const responses = [reply('{"type":"tool_call","name":"read_file","arguments":{}}'), reply('Done.')];
+  await runReActLoop({
+    messages, llm: { call: async () => responses.shift()! },
+    tools: { call: async () => output },
+  });
+  const result = parseTextToolResult(messages.at(-2)?.content ?? '');
+  assert.equal(result?.content, 'a'.repeat(2499)
+    + `\n\n[${output.length - 4998} characters omitted]\n\n` + 'z'.repeat(2499));
+  assert.equal(result.content.isWellFormed(), true);
+  assert.ok(result.content.length < 6000);
+});
 
 test('text loop executes a JSON tool call and accepts a natural-language answer', async () => {
   const messages: ContextMessage[] = [{ role: 'user', content: 'Read the file.' }];
@@ -200,6 +229,7 @@ test('text extended continuation preserves readable body and completed side effe
   const messages: ContextMessage[] = [{ role: 'user', content: 'write then explain' }];
   const tokens: string[] = [];
   let requests = 0; let executions = 0;
+  const historyState = { providerId: 'fixture', model: 'continuation', revision: 'config', chainId: 'chain' };
   const result = await runReActLoop({ messages,
     llm: { call: async (_messages, _options, onChunk) => {
       requests++;
@@ -207,6 +237,8 @@ test('text extended continuation preserves readable body and completed side effe
       onChunk?.(content);
       if (requests === 3) messages.push({ role: 'system', content: '运行中新增事实' });
       return { content, finishReason: requests === 1 || requests === CONTINUED_FRAGMENTS + 2 ? 'stop' : 'length',
+        reasoningContent: requests === 2 ? 'think before writing' : undefined,
+        modelHistoryState: requests === 2 ? { ...historyState, reasoningField: 'reasoning' as const } : historyState,
         usage: { promptTokens: requests, completionTokens: 1, totalTokens: requests + 1 } };
     } },
     tools: { call: async () => { executions++; return '原件已保存'; } },
@@ -221,6 +253,9 @@ test('text extended continuation preserves readable body and completed side effe
   assert.equal(result.usage?.promptTokens, requests);
   assert.ok(messages.some(message => message.content === '运行中新增事实'));
   assert.equal(messages.filter(message => message.role === 'assistant').length, 2);
+  const answer = messages.findLast(message => message.role === 'assistant');
+  assert.equal(answer?.reasoningContent, 'think before writing');
+  assert.equal(answer?.modelHistoryState?.reasoningField, 'reasoning');
   assert.ok(!messages.some(message => message.content.startsWith('[System: continuation]')));
 });
 
@@ -235,8 +270,11 @@ for (const variant of ['complete', 'incomplete', 'early-type', 'early-fence'] as
         if (requests > CONTINUED_FRAGMENTS + 1) throw new Error('provider stopped');
         const prefix = variant === 'early-type' ? '{"type":"tool_ca' : variant === 'early-fence' ? '```tool_ca'
           : '{"type":"tool_call","name":"write","arguments":{';
-        const content = requests === 1 ? prefix
-          : requests === CONTINUED_FRAGMENTS + 1 && variant === 'complete' ? '}}' : ' ';
+        const early = variant === 'early-type' || variant === 'early-fence';
+        const content = early ? (requests === 1 ? prefix.slice(0, -CONTINUED_FRAGMENTS)
+          : prefix[prefix.length - CONTINUED_FRAGMENTS + requests - 2])
+          : requests === 1 ? prefix + '"path":"'
+          : requests === CONTINUED_FRAGMENTS + 1 && variant === 'complete' ? '"}}' : 'a';
         onChunk?.(content);
         return { content, finishReason: 'length' };
       } },
@@ -268,7 +306,7 @@ test('text output exhaustion still hands pending human input to steering before 
         assert.equal(messages.at(-1)?.content, 'new task');
         return reply('new answer');
       }
-      return { content: requests === 1 ? '{"type":"tool_call","name":"write","arguments":' : ' ',
+      return { content: requests === 1 ? '{"type":"tool_call","name":"write","arguments":{"path":"' : 'a',
         finishReason: 'length' };
     } }, tools: { call: async () => { assert.fail('Old partial tool call must not run'); } },
   });

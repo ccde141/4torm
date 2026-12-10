@@ -11,6 +11,7 @@ import { commitTideCompaction } from '../sessions/compaction-store.js';
 import { readTideSession, writeTideSession } from '../sessions/session-store.js';
 import { FileTideTaskRepository } from './task-repository.js';
 import { createTideFeature } from '../api/factory.js';
+import { createMonsoonExternalSessionPort } from '../../monsoon/public.js';
 
 async function fixture(t: test.TestContext) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tide-compaction-crash-'));
@@ -100,4 +101,25 @@ test('crash after marker commit but before done notification recovers successful
   assert.equal((await reloaded.get(task.id))?.compaction?.type, 'compact-done');
   assert.equal((await reloaded.get(task.id))?.compaction?.aborted, undefined);
   assert.deepEqual(await readTideSession(directory, task.agentId, session.id, task), next);
+});
+
+test('潮汐重启通过工厂注入的季风会话接口核对已提交摘要', async t => {
+  const { directory, task, session, repository, run } = await fixture(t);
+  const startedAt = Date.now();
+  const externalId = 'external-session';
+  await repository.recordCompactionProgress(task.id, run.runId, { type: 'compact-start', id: 'external-compact',
+    operation: 'compact', reason: 'threshold', startedAt, updatedAt: startedAt }, externalId, 1);
+  const seasonSessions = createMonsoonExternalSessionPort(directory);
+  const read = t.mock.method(seasonSessions, 'read', async (agentId: string, sessionId: string) => {
+    assert.deepEqual([agentId, sessionId], [task.agentId, externalId]);
+    return { ...session, id: externalId, revision: 2, messageRevision: 2, messages: [{
+      id: 'marker', role: 'system' as const, type: 'compact-marker', compactionId: 'external-compact',
+      content: '已提交摘要', timestamp: new Date().toISOString(),
+    }] };
+  });
+  const feature = createTideFeature({ dataDir: directory, seasonSessions });
+
+  assert.equal(await feature.runStates.recoverCrashed(), 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal((await feature.runStates.get(task.id))?.compaction?.type, 'compact-done');
 });

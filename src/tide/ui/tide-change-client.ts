@@ -3,6 +3,7 @@ import { createBackendEventSource } from '../../lib/backend-client';
 export type TideChangeEvent = { type: 'change'; revision: number } & (
   | { scope: 'task'; agentId: string; taskId: string }
   | { scope: 'run'; agentId?: string; taskId: string; runId: string }
+  | { scope: 'stream'; agentId: string; taskId: string; runId: string; sessionId?: string }
   | { scope: 'record'; taskId: string; runId?: string }
   | { scope: 'session'; agentId: string; sessionId: string; taskId?: string }
 );
@@ -27,6 +28,9 @@ function parseChange(value: unknown): TideChangeEvent | null {
   } else if (item.scope === 'run') {
     if (typeof item.taskId !== 'string' || typeof item.runId !== 'string'
       || (item.agentId !== undefined && typeof item.agentId !== 'string')) return null;
+  } else if (item.scope === 'stream') {
+    if (typeof item.taskId !== 'string' || typeof item.runId !== 'string' || typeof item.agentId !== 'string'
+      || (item.sessionId !== undefined && typeof item.sessionId !== 'string')) return null;
   } else if (item.scope === 'record') {
     if (typeof item.taskId !== 'string'
       || (item.runId !== undefined && typeof item.runId !== 'string')) return null;

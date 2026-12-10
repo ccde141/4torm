@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inspectCurrentMonsoonRun, inspectMonsoonRun,
-  reconcileMonsoonInterruption } from './run-reconciliation';
+  recoverMonsoonInterruption } from './run-reconciliation';
+import type { ChatSession } from '../../store/chat';
+
+const session = { id: 'session-a', agentId: 'agent-a', agentName: 'A', title: 'session-a',
+  messages: [], model: 'model', systemPrompt: '', createdAt: 'now', updatedAt: 'now', revision: 7 } satisfies ChatSession;
 
 function response(status: string, extra: Record<string, unknown> = {}) {
   return async () => new Response(JSON.stringify({
@@ -11,26 +15,47 @@ function response(status: string, extra: Record<string, unknown> = {}) {
 
 test('reports the persisted terminal state without resending the turn', async () => {
   let calls = 0;
-  const request = async (...args: Parameters<typeof fetch>) => {
+  const request = async (url: string | URL | Request, init?: RequestInit) => {
     calls++;
-    return response('completed')(...args);
+    if (url === '/api/collaboration/invoke') return response('completed')(url, init);
+    assert.equal(url, '/api/conversation/sessions/agent-a/session-a');
+    assert.equal(init?.method ?? 'GET', 'GET');
+    return new Response('', { status: 404 });
   };
-  const result = await reconcileMonsoonInterruption('session-a', 'run-a', 'socket closed', request);
-  assert.equal(result, '执行已完成，但回复未完整送达');
-  assert.equal(calls, 1);
+  const result = await recoverMonsoonInterruption(session, 'run-a', 'socket closed', request);
+  assert.deepEqual(result, { detail: '执行已完成，但回复未完整送达' });
+  assert.equal(calls, 2);
 });
 
 test('preserves public failure details and distinguishes an active run', async () => {
-  assert.equal(await reconcileMonsoonInterruption('session-a', 'run-a', 'closed',
-    response('failed', { errorMessage: '模型请求失败' })), '执行失败：模型请求失败');
-  assert.equal(await reconcileMonsoonInterruption('session-a', 'run-a', 'closed',
-    response('running')), '后端仍报告执行中');
+  assert.equal((await recoverMonsoonInterruption(session, 'run-a', 'closed',
+    response('failed', { errorMessage: '模型请求失败' }))).detail, '执行失败：模型请求失败');
+  assert.equal((await recoverMonsoonInterruption(session, 'run-a', 'closed',
+    response('running'))).detail, '后端仍报告执行中');
+  assert.deepEqual(await recoverMonsoonInterruption(session, 'run-a', 'closed', response('aborted')),
+    { detail: '执行已中止', stopped: true });
 });
 
 test('falls back to the transport error when reconciliation is unavailable', async () => {
   const request = async () => new Response('{}', { status: 404 });
-  assert.equal(await reconcileMonsoonInterruption('session-a', 'run-a', 'Failed to fetch', request),
-    'Failed to fetch');
+  assert.deepEqual(await recoverMonsoonInterruption(session, 'run-a', 'Failed to fetch', request),
+    { detail: 'Failed to fetch' });
+});
+
+test('same-run recovery rejects older revisions, deletions and incomplete or unrelated journal entries', async () => {
+  const answer = { type: 'answer', content: 'should not appear' };
+  const run = { runId: 'run-a', truncated: false, events: [answer, { type: 'done', status: 'completed' }] };
+  for (const wire of [
+    { ...session, revision: 6, pendingRuns: [run] },
+    { ...session, deletedMessageIds: ['run-a'], pendingRuns: [run] },
+    { ...session, pendingRuns: [{ ...run, truncated: true }] },
+    { ...session, pendingRuns: [{ ...run, runId: 'other-run' }] },
+    { ...session, pendingRuns: [{ ...run, events: [{ type: 'token', content: 'part' }] }] },
+  ]) {
+    const request: typeof fetch = async url => url === '/api/collaboration/invoke'
+      ? response('completed')() : Response.json(wire);
+    assert.equal((await recoverMonsoonInterruption(session, 'run-a', 'socket closed', request)).snapshot, undefined);
+  }
 });
 
 test('ask state inspection distinguishes waiting, terminal and missing runs', async () => {

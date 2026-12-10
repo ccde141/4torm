@@ -8,6 +8,7 @@ const bilingualPages = [
   'guide/getting-started.md',
   'guide/concepts.md',
   'guide/agents.md',
+  'guide/memory.md',
   'guide/providers.md',
   'guide/troubleshooting.md',
   'modes/chat.md',

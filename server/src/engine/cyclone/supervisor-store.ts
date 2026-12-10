@@ -9,7 +9,7 @@ import type { SeatData, SeatContextMessage } from './types.js';
 
 export const SUPERVISOR_ID = 'supervisor';
 export type SupervisorGoalOrigin = { kind: 'human' }
-  | { kind: 'agent'; agentId: string; sessionId: string };
+  | { kind: 'agent'; agentId: string; sessionId: string; allowAdminister?: boolean };
 export interface SupervisorMessage extends SeatContextMessage {
   supervisorInboxId?: string;
   supervisorSourceTitle?: string;
@@ -94,7 +94,8 @@ function validGoalOrigin(value: unknown): value is SupervisorGoalOrigin {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return item.kind === 'human' || (item.kind === 'agent' && typeof item.agentId === 'string'
-    && Boolean(item.agentId.trim()) && typeof item.sessionId === 'string' && Boolean(item.sessionId.trim()));
+    && Boolean(item.agentId.trim()) && typeof item.sessionId === 'string' && Boolean(item.sessionId.trim())
+    && (item.allowAdminister === undefined || typeof item.allowAdminister === 'boolean'));
 }
 /** Field updates commit against the latest record; incoming information has a separate owner file. */
 export async function mutateSupervisor<T>(dataDir: string, workshopId: string,

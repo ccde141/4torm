@@ -1,0 +1,118 @@
+/* The drawer shares a component with Cyclone; all material and motion here belong to Monsoon. */
+.taskboard-drawer.glass-panel-backing {
+  --panel-backing-surface: var(--glass-taskboard-bg);
+  --panel-backing-filter: var(--floating-filter);
+  background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.monsoon-taskboard.taskboard-drawer { --panel-backing-surface: var(--glass-panel-surface); }
+.monsoon-taskboard :is(.taskboard-task, .taskboard-execution-row) {
+  backdrop-filter: var(--glass-inset-filter); -webkit-backdrop-filter: var(--glass-inset-filter);
+}
+.monsoon-task-rail.taskboard-rail {
+  --work-radius: 10px;
+  position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column;
+  align-items: center; gap: var(--space-2); padding: var(--space-4) 0;
+  appearance: none; cursor: pointer; text-shadow: var(--glass-small-text-shadow);
+}
+.monsoon-task-rail[data-work-tone],
+.monsoon-taskboard :is(.taskboard-task, .taskboard-execution-row) {
+  border-color: var(--work-edge);
+}
+.monsoon-task-rail[data-unseen] > svg { color: var(--work-lamp); stroke-width: 2; }
+.monsoon-taskboard.taskboard-drawer {
+  --work-radius: 12px 0 0 12px;
+  position: absolute; inset: 0 0 0 auto; z-index: 12; max-width: 100%; min-width: 0;
+  display: flex; flex-direction: column; font: inherit; text-shadow: var(--glass-small-text-shadow);
+  animation: taskboard-open var(--work-enter-time) var(--work-ease) both; will-change: auto;
+}
+@keyframes taskboard-open { from { transform: translateX(8px); } to { transform: translateX(0); } }
+@keyframes taskboard-close { from { transform: translateX(0); opacity: 1; } to { transform: translateX(8px); opacity: 0; } }
+.monsoon-taskboard.taskboard-drawer[data-closing] { pointer-events: none; animation: taskboard-close var(--work-exit-time) var(--work-ease) both; }
+.monsoon-taskboard.taskboard-drawer > * { animation: none; }
+.monsoon-taskboard .taskboard-header { padding: 15px 14px 10px; row-gap: 11px; }
+.monsoon-taskboard .taskboard-header__primary { gap: 8px; }
+.monsoon-taskboard .taskboard-header__primary > svg { flex-shrink: 0; }
+.monsoon-taskboard .taskboard-header__title { font-size: var(--text-lg); font-weight: var(--font-semibold); }
+.monsoon-taskboard .taskboard-header__count { color: var(--glass-text-muted); font-family: var(--font-mono); font-size: var(--text-xs); }
+.monsoon-taskboard .taskboard-header__toolbar { gap: 6px; }
+.monsoon-taskboard :is(.taskboard-act, .execution-surface-shortcut) {
+  backdrop-filter: var(--glass-control-filter); -webkit-backdrop-filter: var(--glass-control-filter);
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px;
+  padding: 2px 8px; border: 1px solid var(--glass-border-hover); border-radius: 7px;
+  color: var(--glass-text-secondary); background: rgb(255 255 255 / .035); font: inherit; font-size: var(--text-xs);
+  cursor: pointer; text-shadow: inherit; white-space: nowrap;
+}
+.monsoon-taskboard :is(.taskboard-act, .execution-surface-shortcut):hover:enabled,
+.monsoon-taskboard :is(.taskboard-status, .taskboard-remove):hover:enabled {
+  color: var(--color-text-primary); border-color: var(--work-idle-edge); background-color: rgb(255 255 255 / .08); transform: none;
+}
+.monsoon-taskboard :is(.taskboard-act--danger,.taskboard-remove):hover:enabled { color: var(--work-error-lamp); border-color: var(--work-error-edge); }
+.monsoon-taskboard button:disabled { cursor: default; opacity: .48; }
+.monsoon-taskboard .execution-surface-shortcut[data-work-tone] .execution-surface-shortcut__icon { color: var(--work-lamp); }
+.monsoon-taskboard .taskboard-progress {
+  flex: none; height: 3px; margin: 2px 14px 0; overflow: hidden;
+  border-radius: 2px; background: rgb(199 218 235 / .16);
+}
+.monsoon-taskboard .taskboard-progress > div {
+  height: 100%; background: var(--work-success-lamp); transition: width var(--work-enter-time) var(--work-ease);
+}
+.monsoon-taskboard .taskboard-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 14px; }
+.monsoon-taskboard .taskboard-goal { margin-bottom: 10px; color: var(--glass-text-secondary); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.monsoon-taskboard .taskboard-tasks { display: grid; gap: 7px; }
+.monsoon-taskboard .taskboard-task {
+  --work-radius: 9px; --work-shadow: 0 1px 4px rgb(0 0 0 / .07);
+  display: flex; align-items: center; gap: 5px; padding: 9px 8px 9px 12px;
+}
+.monsoon-taskboard .taskboard-task__copy {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  appearance: none; border: 0; border-radius: 4px; padding: 2px 3px; background: transparent;
+  text-align: left; text-shadow: inherit; font: inherit; cursor: text;
+}
+.monsoon-taskboard .taskboard-task__title { color: var(--color-text-primary); font-size: var(--text-sm); font-weight: var(--font-semibold); overflow-wrap: anywhere; }
+.monsoon-taskboard .taskboard-task__note { color: var(--glass-text-muted); font-size: var(--text-xs); line-height: 1.4; overflow-wrap: anywhere; }
+.monsoon-taskboard .taskboard-status, .monsoon-taskboard .taskboard-remove {
+  appearance: none; order: 1; flex: none; min-height: 25px; padding: 0 4px; border: 1px solid transparent;
+  border-radius: 5px; background: transparent; font: inherit; font-size: var(--text-xs); color: var(--work-lamp);
+  text-shadow: inherit; cursor: pointer;
+}
+.monsoon-taskboard .taskboard-remove { order: 2; color: var(--glass-text-muted); width: 24px; font-size: 16px; }
+.monsoon-taskboard .taskboard-task input { min-height: 26px; }
+.monsoon-taskboard .taskboard-execution-dock { display: grid; gap: 5px; border-top: 1px solid var(--glass-border-hover); padding: 10px 14px 14px; }
+.monsoon-taskboard .taskboard-execution-row {
+  --work-radius: 7px; --work-shadow: 0 0 transparent;
+  appearance: none; display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%;
+  padding: 7px 10px; text-align: left; cursor: pointer; font: inherit; text-shadow: inherit;
+  animation: none; transform: none;
+}
+.monsoon-taskboard .taskboard-execution-row > span:last-child { color: var(--work-lamp) !important; }
+
+.execution-surface-backdrop.monsoon-execution-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
+  animation: mo-fade-in var(--work-enter-time) var(--work-ease) backwards;
+}
+@keyframes taskboard-execution-out { from { opacity: 1; } to { opacity: 0; } }
+.monsoon-execution-backdrop[data-closing] { animation: taskboard-execution-out var(--work-exit-time) var(--work-ease) both; }
+.monsoon-execution-panel.execution-surface-panel {
+  display: flex; flex-direction: column; animation: none;
+}
+.monsoon-execution-panel .execution-surface-viewport { min-width: 0; padding: 0 10px 12px; }
+.monsoon-execution-panel .execution-surface-open {
+  max-inline-size: min(32%, 160px); min-height: 30px; padding-inline: 6px;
+  font: inherit; font-size: var(--text-xs); color: var(--color-text-primary);
+  background: rgb(255 255 255 / .045); border: 1px solid var(--secondary-panel-rule); border-radius: 7px;
+  text-overflow: ellipsis; cursor: pointer;
+}
+.monsoon-execution-panel .execution-surface-open option { color: CanvasText; background-color: Canvas; }
+.monsoon-execution-panel .execution-surface-error { padding: 5px 20px; color: var(--work-error-lamp); font-size: var(--text-xs); }
+.monsoon-execution-panel .execution-surface-tab { animation: none; }
+.monsoon-execution-panel .execution-surface-tab__select {
+  --work-cut: 4px; --work-radius: 7px; --work-shadow: 0 0 transparent;
+  flex: 1; min-width: 0; padding: 5px 9px; display: flex; align-items: center;
+  cursor: pointer; font: inherit; font-size: var(--text-xs); text-shadow: inherit;
+}
+.monsoon-execution-panel :is(.execution-surface-tab__select,.execution-surface-tab__close,.execution-surface-action):hover { transform: none; }
+@media(prefers-reduced-motion: reduce) {
+  .monsoon-taskboard.taskboard-drawer, .monsoon-taskboard.taskboard-drawer[data-closing], .monsoon-execution-backdrop,
+  .monsoon-execution-backdrop[data-closing], .monsoon-execution-panel.execution-surface-panel { animation: none; }
+}

@@ -2,16 +2,19 @@ import { applyModelRequest, type ModelUsageProgress } from '../../../lib/model-u
 import type { CompactionActivity } from '../../../components/common/compaction-activity';
 import { reduceCycloneCompaction } from './cyclone-compaction-activity';
 import { formatStreamStatus } from '../../../components/chat/stream-status';
+import { getToolTarget } from '../../../lib/stream-feedback';
 import type { Locale } from '../../../i18n/locale';
 import type { CycloneUsage } from './cyclone-token-usage';
 import { compactionFeedbackEvent } from '../../../components/common/compaction-feedback';
 import { projectContactResult } from './contact-result';
+import { markCyclonePhase, type CycloneStreamState } from './cyclone-stream-feedback';
 import {
   appendRoomDispatch, appendRoomText, appendRoomTool, completeRoomTool,
   reconcileRoomAnswer, type FeedTool, type RoomReplySegment,
 } from './room-reply-segments';
 
 export interface FeedMsg {
+  timestamp?: number;
   key: string;
   sourceIndex?: number;
   turnId?: string;
@@ -22,6 +25,7 @@ export interface FeedMsg {
   compactionId?: string;
   streaming?: boolean;
   phase?: string;
+  streamFeedback?: CycloneStreamState;
   reasoning?: string;
   kind?: 'dispatch-result' | 'membership';
   dispatchId?: string;
@@ -48,6 +52,9 @@ export function applyRoomEvent(ev: any, state: RoomEventState, locale: Locale = 
   if (feedback !== undefined) state.compactionNotice = feedback;
   const feed = state.roundFeed;
   switch (ev.type) {
+    case 'compact-start':
+      updateSpeaker(feed, state.activeSpeaker, message => { message.phase = ''; message.streamFeedback = undefined; });
+      break;
     case 'compact-done':
       if (ev.operation === 'compact' && typeof ev.id === 'string' && typeof ev.summary === 'string' && ev.summary.trim()) {
         updateSpeaker(feed, state.activeSpeaker, message => {
@@ -71,44 +78,58 @@ export function applyRoomEvent(ev: any, state: RoomEventState, locale: Locale = 
       state.activeSpeaker = ev.speaker;
       feed.push({ key: ev.turnId || `intro-${ev.speaker}-${feed.length}`, turnId: ev.turnId,
         speaker: ev.speaker, content: '', isHuman: false, streaming: true,
-        phase: formatStreamStatus('llm-waiting', 0, undefined, undefined, locale), tools: [], segments: [] });
+        phase: formatStreamStatus('llm-waiting', 0, undefined, undefined, locale),
+        streamFeedback: markCyclonePhase(undefined, 'llm-waiting'), tools: [], segments: [] });
       break;
     case 'seat-waiting': updateSpeaker(feed, ev.speaker, message => {
       message.phase = locale === 'en-US' ? "Waiting for this Agent's current task" : '等待同一 Agent 的当前任务结束';
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'waiting-agent');
     }); break;
     case 'token': updateSpeaker(feed, state.activeSpeaker, message => {
       message.content += ev.content; appendRoomText(message.segments!, ev.content);
       message.phase = formatStreamStatus('model-output', 0, undefined, undefined, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'model-output');
     }); break;
     case 'reasoning': updateSpeaker(feed, state.activeSpeaker, message => {
       message.reasoning = (message.reasoning || '') + ev.content;
       message.phase = formatStreamStatus('model-output', 0, undefined, undefined, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'reasoning');
     }); break;
     case 'tool-progress': updateSpeaker(feed, ev.speaker, message => {
       message.phase = formatStreamStatus('tool-preparing', Math.round((ev.elapsed || 0) / 1000), ev.tool, ev.argumentChars, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'tool-preparing',
+        { tool: ev.tool, argumentChars: ev.argumentChars }, ev.elapsed);
     }); break;
     case 'tool-call': updateSpeaker(feed, state.activeSpeaker, message => {
       message.tools.push({ tool: ev.tool, args: ev.args, status: 'running' });
       appendRoomTool(message.segments!, ev.tool, ev.args);
       message.phase = formatStreamStatus('tool-exec', 0, ev.tool, undefined, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'tool-exec', { tool: ev.tool, target: getToolTarget(ev.args) });
     }); break;
     case 'heartbeat': updateSpeaker(feed, ev.speaker, message => {
-      const tool = message.tools.findLast(item => item.status === 'running')?.tool;
-      message.phase = formatStreamStatus(ev.phase === 'tool-exec' ? 'tool-exec' : 'llm-waiting',
-        Math.round((ev.elapsed || 0) / 1000), tool, undefined, locale);
+      const phase = ev.phase === 'tool-exec' ? 'tool-exec' : 'llm-waiting';
+      const tool = phase === 'tool-exec' ? message.tools.findLast(item => item.status === 'running') : undefined;
+      message.phase = formatStreamStatus(phase, Math.round((ev.elapsed || 0) / 1000), tool?.tool, undefined, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, phase, { tool: tool?.tool, target: getToolTarget(tool?.args) }, ev.elapsed);
     }); break;
     case 'tool-result': updateSpeaker(feed, state.activeSpeaker, message => {
       completeTool(message, ev); completeRoomTool(message.segments!, ev.result, ev.ok, ev.toolImages);
       message.phase = formatStreamStatus('llm-waiting', 0, undefined, undefined, locale);
+      message.streamFeedback = markCyclonePhase(message.streamFeedback, 'llm-waiting');
     }); break;
     case 'dispatch-created': updateSpeaker(feed, state.activeSpeaker,
       message => appendRoomDispatch(message.segments!, ev.dispatch.id)); break;
     case 'seat-done':
       updateSpeaker(feed, ev.speaker, message => {
         message.content = ev.content || message.content; reconcileRoomAnswer(message.segments!, message.content);
-        message.streaming = false; message.phase = '';
+        message.streaming = false; message.phase = ''; message.streamFeedback = undefined;
       });
       state.activeSpeaker = ''; break;
+    case 'input-accepted': {
+      const input = [...feed].reverse().find(message => message.isHuman);
+      if (input && typeof ev.timestamp === 'number') input.timestamp = ev.timestamp;
+      break;
+    }
     case 'error': feed.push({ key: `error-${feed.length}`, speaker: '系统', content: ev.message, isHuman: false, tools: [] }); break;
   }
 }

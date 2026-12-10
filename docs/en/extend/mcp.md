@@ -28,9 +28,9 @@ After saving, a server is enabled and connection begins immediately. A successfu
 
 ## Manage MCP Servers
 
-![MCP Server management](/images/extend/mcp-server-current.png)
-
 Each card shows its transport, command or URL, and connection state. Discovered tool counts appear after connection. Disabled or failed services provide no tools to agents.
+
+![MCP Server management with connected example server](/images/extend/mcp.webp)
 
 Turning a server off disconnects it while preserving both its configuration and agents' existing tool selections. Enabling it reconnects and reads the tool list again.
 
@@ -106,9 +106,9 @@ Add and update use the server structures above. Bulk import accepts `{ "configs"
 
 MCP arguments retain their JSON types, including numbers, booleans, arrays, and nested objects. Text and structured results reach the agent; images use separate media references rather than base64 in the result text.
 
-When the model's image-input check reports support, subsequent requests include tool images. A tool result can save up to four images of 8 MiB each; a model request includes at most the two most recent tool images, up to 12 MiB combined. Older references remain in history, and compaction does not delete image files. With a cloud model, included images are sent to the selected provider.
+A tool result can save up to four images of 8 MiB each. New images get priority in the next model request, subject to that request's image budget. When selecting older tool images again, 4torm uses a carry-over budget of two images and 12 MiB total. Older references remain in history, and compaction preserves the image files. When you use a cloud model, any included images are sent to its provider.
 
-Results explain unavailable or unconfirmed image support, invalid or oversized images, and missing files while retaining other text and metadata. Audio and other binary resources currently receive descriptive notices rather than becoming model input. Resource links are not downloaded automatically. Media-storage failures never automatically replay the tool.
+When image support is unconfirmed, 4torm can try sending new images in the actual request. Results explain why an image was omitted if the model lacks image support, an image is invalid or too large, or a file cannot be read. Other text and metadata are kept. Audio and other binary resources receive descriptive notices. Resource links are not downloaded automatically. Media-storage failures never automatically replay the tool.
 
 Tool records include previews of saved images and links to their originals, scoped to the owning conversation or execution. Reloading an image only reads the saved file; it does not repeat capture or input tools. A visible frontend preview does not prove that a model received the image: model capability checks and the actual provider request still determine that.
 
@@ -136,4 +136,4 @@ For a separately installed `vision-desktop` project:
 
 Hosts without MCP can provide ordinary tool adapters for the same execution layer, retaining JSON argument types, images, observation identifiers, and error semantics. Copying a Skill does not create executable tools. Describing an image also does not prove accurate coordinate selection.
 
-`vision-desktop` currently provides local Windows stdio. Linux or Docker backends need a separate controlled relay or executor on the target Windows desktop; a Windows frontend alone does not supply one. Services with a single binding and observation state should have one active controlling conversation per instance. Serialized requests do not isolate conversation state. After disconnection, timeout, or cancellation, observe and establish the outcome before continuing instead of replaying clicks.
+`vision-desktop` currently provides local Windows stdio. Services with a single binding and observation state should have one active controlling conversation per instance. Serialized requests do not isolate conversation state. After disconnection, timeout, or cancellation, observe and establish the outcome before continuing instead of replaying clicks.

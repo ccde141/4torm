@@ -12,6 +12,7 @@ import {
   clearDispatchAdmissionTimers,
   recoverCycloneDispatches,
   resumeCycloneDispatches,
+  shutdownCycloneDispatches,
 } from './dispatch-queue.js';
 import { createRoom, saveRoom } from './room-store.js';
 import { createWorkshop } from './workshop-store.js';
@@ -42,9 +43,10 @@ test('派发挂起前后创建的后台执行累计保留，恢复后等待真�
   await retainAwaitingDispatchExecutions(dataDir, workshop.id, target.id, [second.executionId]);
   const resumed = completeAwaitingDispatch(dataDir, workshop.id, target.id, '模型已回复', [second.executionId]);
   let waiting = false;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     if ((await loadDispatch(dataDir, workshop.id, item.id))?.status === 'running') { waiting = true; break; }
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.ok(waiting);
   complete(); fail();
@@ -73,6 +75,35 @@ test('同一目标工位按创建顺序串行处理派发', async (t) => {
     return 'completed';
   });
   assert.deepEqual(order, ['first', 'second']);
+});
+
+test('停止派发队列会取消已接入执行，并保留后续排队项供恢复', async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), '4torm-dispatch-shutdown-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const workshop = await createWorkshop(dataDir);
+  const seat = await addSeat(dataDir, workshop.id, { agentId: 'worker', title: '工位' });
+  const queued = [];
+  for (const task of ['active', 'pending']) {
+    queued.push(await createDispatch(dataDir, { workshopId: workshop.id, sourceKind: 'seat',
+      sourceRoomId: '', sourceSeatId: 'source', sourceSeatTitle: '来源', sourceTurnId: task,
+      sourceRoundSeq: 0, dispatchOrder: 0, targetSeatId: seat.id, targetSeatTitle: seat.title, task }));
+  }
+  const started = Promise.withResolvers<AbortSignal>();
+  kickDispatchQueue(dataDir, workshop.id, seat.id, (root, item, signal) =>
+    executeDispatchRecord(root, item, {
+      executeSeat: () => new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+        started.resolve(signal!);
+      }),
+      getCompletedRoundSeq: async () => 0,
+    }, signal));
+  const signal = await started.promise;
+  const stopped = shutdownCycloneDispatches(dataDir);
+  assert.equal(signal.aborted, true);
+  await stopped;
+  const [first, second] = await Promise.all(queued.map(item => loadDispatch(dataDir, workshop.id, item.id)));
+  assert.equal(first?.errorCode, 'DISPATCH_ABORTED');
+  assert.equal(second?.status, 'queued');
 });
 
 test('目标仍忙时停止排队消费，后续任务不会越过', async (t) => {

@@ -71,10 +71,12 @@ export class NodeEventEmitter {
 /** 只合并回放缓存；实时事件仍保留原始分片和连续序号。 */
 function mergeAdjacentText(previous: NodeRunnerEvent, current: NodeRunnerEvent): NodeRunnerEvent | null {
   if (previous.type === 'token' && current.type === 'token') {
-    return { ...current, content: previous.content + current.content };
+    return { ...current, content: previous.content + current.content,
+      ...(previous.observedAt !== undefined ? { observedAt: previous.observedAt } : {}) };
   }
   if (previous.type === 'reasoning' && current.type === 'reasoning') {
-    return { ...current, content: previous.content + current.content };
+    return { ...current, content: previous.content + current.content,
+      ...(previous.observedAt !== undefined ? { observedAt: previous.observedAt } : {}) };
   }
   if (previous.type === 'delegate-token' && current.type === 'delegate-token'
     && previous.delegateId === current.delegateId) {

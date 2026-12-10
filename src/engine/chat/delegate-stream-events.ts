@@ -1,5 +1,6 @@
 import type { ChatMessage, NativeContextMessage, ToolStep } from '../../types';
 import { normalizeDelegateProgressAtToolBoundary } from './delegate-progress';
+import { retainFinalActivityText } from './activity-sequence';
 import type { ToolImageRef } from '../tool-media';
 
 type DelegateEvent =
@@ -42,16 +43,18 @@ export function finalizeStreamAnswer(
   event: AnswerEvent,
   agentId: string,
 ): ChatMessage[] {
+  const content = event.rawContent || event.content;
   return messages.map(message => message.id === assistantId ? {
-    ...message,
+    ...retainFinalActivityText(message, content, event.native !== false),
     streamingPhase: undefined,
     streamingStatus: undefined,
     streamingTool: undefined,
     streamingArgumentChars: undefined,
+    phaseStartedAt: undefined,
     phaseElapsed: undefined,
     id: assistantId,
     role: 'assistant',
-    content: event.rawContent || event.content,
+    content,
     timestamp: new Date().toISOString(),
     agentId,
     toolSteps: message.toolSteps,
@@ -78,6 +81,7 @@ function startDelegate(message: ChatMessage, event: Extract<DelegateEvent, { typ
     ...message,
     toolSteps: [...(message.toolSteps || []), step],
     streamingPhase: 'tool-exec',
+    phaseStartedAt: Date.now(),
     phaseElapsed: 0,
     streamingStatus: undefined,
     streamingTool: 'delegate',

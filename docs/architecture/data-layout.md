@@ -44,6 +44,9 @@ data/
 │       │   └── avatar.webp
 │       │           Agent 头像
 │       │
+│       ├── recall/
+│       │       记忆与工作记录召回索引及缓存
+│       │
 │       ├── sessions/
 │       │   ├── _index.json
 │       │   ├── {sessionId}.json
@@ -151,8 +154,11 @@ data/
 │           MCP 工具返回的图片文件；会话中只保存引用
 │
 ├── runtime/
-│   └── execution-observations.json
-│           任务板中的后台命令和执行视窗记录
+│   ├── execution-observations.json
+│   │       任务板中的后台命令和执行视窗记录
+│   ├── delegations/
+│   └── delegation-participants/
+│           跨功能区委托状态与统筹记录
 │
 ├── providers.json
 │       模型提供商、地址和 API Key
@@ -162,10 +168,16 @@ data/
 │       后端本机 HTTPS 证书与私钥
 ├── labels.json
 │       旧版 Agent 分类标签遗留文件；当前版本不读取、不写入
+├── compaction-policy.json
+│       全局会话压缩配置
+├── memory-recall-settings.json
+│       记忆召回配置
 ├── skin-config.json
 │       当前界面外观配置
-└── skin-textures/
-        用户导入的自定义图片
+├── skin-textures/
+│       用户导入的自定义图片
+└── skin-videos/
+        用户导入的自定义背景视频
 ```
 
 ## 当前输入预估

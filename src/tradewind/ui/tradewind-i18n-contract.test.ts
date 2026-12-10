@@ -13,14 +13,14 @@ test('tradewind shell localizes chrome without changing workflow protocol values
     read('pages/TradeWindPage.tsx'),
     read('workspace/useWorkspaceCommands.ts'),
     read('panels/Toolbar.tsx'),
-    read('panels/WorkflowListPanel.tsx'),
+    read('workspace/WorkflowSidebar.tsx'),
   ].join('\n');
   assert.match(source, /useLocale/);
   assert.match(source, /tradewind\.toolbar\.manualRun/);
-  assert.match(source, /tradewind\.workflowList\.nodeCount/);
+  assert.match(source, /\{item\.nodeCount\} \{copy\.nodes\}/);
   assert.match(source, /onRun\('manual'\)/);
   assert.match(source, /execution\.start\([^;]*mode/s);
-  assert.match(source, /formatTime\(wf\.updatedAt, locale/);
+  assert.match(source, /date\.toLocaleString\(locale/);
 });
 
 test('tradewind config keeps shell and node-specific fields below the file limit', () => {
@@ -43,19 +43,23 @@ test('tradewind config localizes guidance without changing persisted field keys'
 
 test('tradewind profiles localize controls without changing profile values', () => {
   const source = read('panels/ProfilePanel.tsx');
+  const picker = read('panels/ProfileCarryPicker.tsx');
   assert.match(source, /tradewind\.profile\.singleRun/);
   assert.match(source, /onRun\('auto', p\.id\)/);
-  assert.match(source, /carryOver: e\.target\.value as 'accumulate' \| 'reset' \| 'summary'/);
+  assert.match(source, /onChange\(\{ \.\.\.draft, carryOver \}\)/);
+  assert.match(picker, /\['accumulate', 'reset', 'summary'\]/);
+  assert.match(picker, /tradewind\.profile\.carryOver/);
   assert.match(source, /cadence: \{ kind: 'relative'/);
 });
 
-test('tradewind info panel localizes status without translating streamed payloads', () => {
-  const source = read('panels/WorkflowInfoPanel.tsx');
-  assert.match(source, /tradewind\.info\.nodeProgress/);
-  assert.match(source, /tradewind\.info\.currentEnvelope/);
-  assert.match(source, /e\.split\('当前信封：'\)/);
-  assert.match(source, /BoundedText text=\{\(finalOutput\) \?\? ''\}/);
-  assert.match(source, /subscribeAll\(handler\)/);
+test('tradewind runtime details localize labels while rendering the original envelope', () => {
+  const details = read('workspace/RuntimeNodeDetails.tsx');
+  const history = read('workspace/RuntimeEnvelopeHistory.tsx');
+  assert.match(details, /useLocale/);
+  assert.match(details, /节点状态.*Node status/);
+  assert.match(details, /当前信封.*Current envelope/);
+  assert.match(details, /EnvelopeContents value=\{body\}/);
+  assert.match(history, /MarkdownText text=\{value\.content\}/);
 });
 
 test('tradewind agent chat separates rendering from stream reconciliation', () => {
@@ -74,7 +78,7 @@ test('tradewind agent chat separates rendering from stream reconciliation', () =
 test('tradewind chat cards localize chrome without translating tool payloads', () => {
   const source = ['DelegateCard.tsx', 'ContactCard.tsx', 'ToolCallMessage.tsx',
     'TwReasoningBlock.tsx', 'TwToolActivityGroup.tsx', 'HumanGatePanel.tsx',
-    'FileDiffCard.tsx', 'StructuredMessage.tsx'].map(file => read(`chat/${file}`)).join('\n');
+    'FileDiffCard.tsx'].map(file => read(`chat/${file}`)).join('\n');
   assert.match(source, /tradewind\.chat\.tools\.activity/);
   assert.match(source, /tradewind\.chat\.delegate\.task/);
   assert.match(source, /tradewind\.chat\.contact\.label/);
@@ -141,7 +145,7 @@ test('tradewind canvas localizes menus and node chrome without changing node typ
   assert.match(palette, /tradewind\.canvas\.palette\.nodes/);
   assert.match(model, /labelKey: 'tradewind\.canvas\.node\.entry'/);
   assert.match(store, /getDefaultLabel\(type, t\)/);
-  assert.match(nodes, /tradewind\.canvas\.agent\.openChat/);
+  assert.match(read('canvas/nodes/NodePresentation.tsx'), /tradewind\.canvas\.node\.viewConversation/);
   assert.match(nodes, /tradewind\.canvas\.gate\.review/);
   assert.match(nodes, /tradewind\.canvas\.output\.reached/);
   assert.match(model, /type: 'human-gate'/);
@@ -150,15 +154,9 @@ test('tradewind canvas localizes menus and node chrome without changing node typ
   assert.match(nodes, /\{memo\}/);
 });
 
-test('tradewind validation localizes framework errors while preserving node labels', () => {
-  const validation = read('workflow-validation.ts');
+test('the workspace validates the current graph and mode through the authoritative API', () => {
   const page = read('workspace/useWorkspaceCommands.ts');
-  assert.match(validation, /tradewind\.validation\.autoMeeting/);
-  assert.match(validation, /tradewind\.validation\.missingOutput/);
-  assert.match(validation, /\{ name: node\.label \}/);
-  assert.match(page, /prepareValidatedStart/);
+  assert.match(page, /prepareValidatedStart\(\{ current, validate: validateWorkflow/);
+  assert.match(page, /result: result\.validation/);
   assert.match(read('workspace/validation-client.ts'), /'validateWorkflow', \{ graph, mode \}/);
-  assert.match(validation, /node\.type === 'human-gate'/);
-  assert.match(validation, /node\.type === 'entry'/);
-  assert.match(validation, /node\.type === 'output'/);
 });

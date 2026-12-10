@@ -1,0 +1,9 @@
+.monsoon-floating-panel {
+  box-sizing: border-box;
+  inline-size: min(1180px, 100%);
+  block-size: min(840px, calc(100dvh - 24px));
+}
+.monsoon-floating-panel:modal {
+  max-inline-size: calc(100% - 24px);
+  max-block-size: none;
+}

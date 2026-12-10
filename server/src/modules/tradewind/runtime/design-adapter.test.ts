@@ -61,9 +61,7 @@ test('Agent 创建和更新与前端共用单一工作流仓储', async () => {
       ],
       edges: [{ source: 'entry', target: 'planner' }, { source: 'planner', target: 'output' }],
     };
-    const created = await design.createWorkflow(spec);
-    const workflowId = /wf-[a-z0-9-]+/.exec(created)?.[0];
-    assert.ok(workflowId);
+    const { workflowId } = await design.createWorkflow(spec);
     const original = await store.read(workflowId);
     assert.equal(original.graph.nodes.length, 3);
     const originalPosition = original.graph.nodes.find(node => node.id === 'planner')?.position;

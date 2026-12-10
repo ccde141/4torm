@@ -6,7 +6,7 @@
 
 | Mode | Best suited for |
 |---|---|
-| **Monsoon · Conversations** | Keep talking and working with an Agent; it can form a team in the current conversation when useful. |
+| **Monsoon · Conversations** | Keep talking and working with an Agent; it can form an agent team in the current conversation when useful. |
 | **Convection · Meeting Rooms** | Bring several Agents together to discuss a topic in order, with a private meeting assistant available to you. |
 | **Cyclone · Workshops** | Give a long-term project stable seats, shared files, and collaboration relationships, with private seat chats and group rooms. |
 | **Tradewind · Workflows** | Arrange repeatable steps for Agents to hand work along, with points for human review. |

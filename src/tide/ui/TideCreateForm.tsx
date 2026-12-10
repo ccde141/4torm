@@ -75,7 +75,7 @@ export default function CreateForm({ agentId, onDone, onCancel }: CreateFormProp
   };
 
   return <div className="tide-form-shell">
-    <form className="tide-form" aria-labelledby={`${id}-title`} aria-busy={submitting}
+    <form className="glass-panel-backing tide-form" aria-labelledby={`${id}-title`} aria-busy={submitting}
       onSubmit={event => { event.preventDefault(); void submit(); }}>
       <header className="tide-form__header">
         <span className="tide-form__symbol"><TideIcon name="clock" /></span>
@@ -90,13 +90,13 @@ export default function CreateForm({ agentId, onDone, onCancel }: CreateFormProp
             onChange={event => { setName(event.target.value); setError(''); }} />
         </div>
         <div className="tide-form__columns">
-          <section className="tide-form__section" aria-labelledby={`${id}-schedule`}>
+          <section className="glass-panel-backing tide-form__section" aria-labelledby={`${id}-schedule`}>
             <h3 id={`${id}-schedule`}><TideIcon name="calendar" />{t('tide.create.scheduleTitle')}</h3>
             <TideScheduleFields value={scheduleForm} onChange={patch => { setScheduleForm(value => ({ ...value, ...patch })); setError(''); }} />
             <div className="tide-form__repeat-section"><TideRepeatField value={delivery.selfLoop ? -1 : repeatCount}
               onChange={value => { setRepeatCount(value); setError(''); }} disabled={delivery.selfLoop} /></div>
           </section>
-          <section className="tide-form__section tide-form__instructions">
+          <section className="glass-panel-backing tide-form__section tide-form__instructions">
             <label className="tide-form__section-label" htmlFor={`${id}-prompt`}>
               <TideIcon name="message" />{t('tide.create.promptLabel')}</label>
             <textarea id={`${id}-prompt`} value={prompt} placeholder={t('tide.create.promptExample')} rows={8}

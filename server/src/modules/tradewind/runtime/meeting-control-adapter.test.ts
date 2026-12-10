@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createMeetingSession } from '../../../engine/tradewind/execution/meeting-session.js';
+import { meetingContextMessages } from '../../../engine/tradewind/execution/meeting-compaction-context.js';
 import { activeMeetings, type ActiveMeeting } from '../../../engine/tradewind/nodes/meeting.js';
 import { createTradewindMeetingCommands } from './meeting-control-adapter.js';
 import { subscribeMeeting } from '../../../engine/tradewind/streaming/meeting-broadcast.js';
+import { getMeetingFileName, getMeetingsDir } from '../../../engine/tradewind/foundation/archive-paths.js';
 
 const writer = { nodeId: 'writer', agentId: 'agent-w', label: '撰写' };
 const reviewer = { nodeId: 'reviewer', agentId: 'agent-r', label: '复核' };
@@ -39,6 +41,82 @@ test('会议轮次进行时拒绝修改成员', async t => {
   await assert.rejects(createTradewindMeetingCommands('').join({
     executionId: 'exec-1', nodeId: 'meeting-1', participantNodeId: 'reviewer',
   }), hasCode('TRADEWIND_MEETING_ROUND_ACTIVE'));
+});
+
+test('统筹公开发言以真实身份入档，归档中的轮次尚未完成时不可修改座次', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tw-speaker-'));
+  const nodeId = 'meeting-speaker';
+  const session = createMeetingSession({ nodeId, meetingLabel: '评审',
+    chairAgentId: 'chair', participants: [writer], topic: '发布' });
+  session.phase = 'discussion';
+  const live = { ...meeting(session), workflowId: 'wf-speaker', dataDir: directory, runDir: directory };
+  activeMeetings.set(nodeId, live);
+  t.after(async () => { activeMeetings.delete(nodeId, live.executionId);
+    await fs.rm(directory, { recursive: true, force: true }); });
+  const commands = createTradewindMeetingCommands(directory);
+  const input = { executionId: live.executionId, nodeId, message: '查看交付' };
+  const actor = { type: 'agent' as const, id: 'coordinator:tradewind', actingAs: 'human' as const };
+  const run = commands.speak(input, { actor });
+  session.busy = false;
+  await assert.rejects(commands.join({ ...input, participantNodeId: 'reviewer' }), hasCode('TRADEWIND_MEETING_ROUND_ACTIVE'));
+  assert.equal((await run).completed, true);
+  assert.deepEqual(session.publicMessages.map(({ speaker, actor: origin, content }) =>
+    ({ speaker, origin, content })), [{ speaker: actor.id, origin: { type: actor.type, id: actor.id }, content: input.message }]);
+  const archive = await fs.readFile(path.join(getMeetingsDir(directory), getMeetingFileName(nodeId, 1)), 'utf8');
+  assert.deepEqual(JSON.parse(archive).publicMessages[0].actor, { type: actor.type, id: actor.id });
+  assert.deepEqual(meetingContextMessages(session.publicMessages), [
+    { role: 'user', origin: 'framework', content: '[代办方 coordinator:tradewind] 查看交付' },
+  ]);
+  assert.equal(live.roundIdentity, null);
+});
+
+test('停止发言轮次归档已发生记录并返回取消，不回报已完成', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tw-speak-stop-'));
+  const nodeId = 'meeting-stop';
+  const session = createMeetingSession({ nodeId, meetingLabel: '评审',
+    chairAgentId: 'chair', participants: [writer], topic: '发布' });
+  session.phase = 'discussion';
+  const live = { ...meeting(session), workflowId: 'wf-stop', dataDir: directory, runDir: directory };
+  activeMeetings.set(nodeId, live);
+  const unsubscribe = subscribeMeeting(nodeId, event => {
+    if (event.type === 'round-start') activeMeetings.get(nodeId, live.executionId)?.roundAbort?.abort();
+  }, live.executionId);
+  t.after(async () => { unsubscribe(); activeMeetings.delete(nodeId, live.executionId);
+    await fs.rm(directory, { recursive: true, force: true }); });
+  await assert.rejects(createTradewindMeetingCommands(directory).speak({
+    executionId: live.executionId, nodeId, message: '继续核对',
+  }), hasCode('TRADEWIND_MEETING_ROUND_CANCELLED'));
+  const archive = await fs.readFile(path.join(getMeetingsDir(directory), getMeetingFileName(nodeId, 1)), 'utf8');
+  assert.equal(JSON.parse(archive).publicMessages[0].content, '继续核对');
+  assert.equal(session.busy, false);
+  assert.equal(live.roundIdentity, null);
+});
+
+test('会长生成纪要失败时保留讨论态，不交给下游', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tw-minutes-error-'));
+  const nodeId = 'meeting-end-error';
+  await fs.mkdir(path.join(directory, 'agents'), { recursive: true });
+  await fs.writeFile(path.join(directory, 'agents', 'registry.json'), JSON.stringify({
+    chair: { name: '会长', model: 'p:chair', config: {} },
+  }));
+  await fs.writeFile(path.join(directory, 'providers.json'), JSON.stringify({ providers: [
+    { id: 'p', baseUrl: 'https://summary.test/v1', models: ['chair'], nativeMode: 'text' },
+  ] }));
+  const session = createMeetingSession({ nodeId, meetingLabel: '评审',
+    chairAgentId: 'chair', participants: [writer], topic: '发布' });
+  session.phase = 'discussion';
+  let released = false;
+  const live = { ...meeting(session), workflowId: 'wf-minutes', dataDir: directory, runDir: directory,
+    resolve: () => { released = true; } };
+  activeMeetings.set(nodeId, live);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('synthetic bad request', { status: 400 });
+  t.after(async () => { globalThis.fetch = originalFetch; activeMeetings.delete(nodeId, live.executionId);
+    await fs.rm(directory, { recursive: true, force: true }); });
+  await assert.rejects(createTradewindMeetingCommands(directory).end({ executionId: live.executionId, nodeId }));
+  assert.equal(released, false);
+  assert.equal(session.phase, 'discussion');
+  assert.deepEqual(session.publicMessages, []);
 });
 
 test('rejected human input keeps compaction notice, accepted reset clears it and holds a round lock', async t => {

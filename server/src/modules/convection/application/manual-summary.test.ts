@@ -32,7 +32,7 @@ test('manual public compaction keeps three complete human rounds and their tool 
       .filter((message: { role: string }) => message.role !== 'system'));
     assert.match(source, /ROUND-0/); assert.match(source, /ROUND-1/);
     assert.doesNotMatch(source, /ROUND-2|ROUND-3|ROUND-4/);
-    assert.equal(source.match(/read_file/g)?.length, 2, 'each old reply contributes its tool facts once');
+    assert.doesNotMatch(source, /read_file|record-0\.md|证据0/, 'the summary receives public speech only');
     return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: '早期核验已完成。' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
       { headers: { 'content-type': 'text/event-stream' } });
   };

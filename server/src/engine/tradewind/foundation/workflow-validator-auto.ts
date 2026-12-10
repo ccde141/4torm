@@ -7,7 +7,7 @@
  * 自动模式 = 无人类在场、全自动跑完，因此：
  * - 否决「会议室」节点（会议需人类在场）
  * - 否决「暂停点(Human Gate)」节点（全自动无人恢复）
- * - 要求每个 Agent 节点的模型具备原生工具调用能力（终结/信封工具建在 native tool_calls 上）
+ * - 严格依赖无人值守要求 Agent 节点的模型具备原生工具调用能力
  * - 无环：基础 R14 已全模式通用，此处不重复
  */
 
@@ -41,11 +41,9 @@ export const autoModeSyncRules: ValidationRule[] = [
 ];
 
 /**
- * 每个 Agent 节点的模型须具备原生工具调用能力（异步：需读 provider 配置 + 探测缓存）。
+ * 严格依赖无人值守模式的模型准入检查（异步：需读 provider 配置及探测缓存）。
  *
- * 自动模式的终结判定/信封工具建在 native `tool_calls` 上，文本循环的最终正文
- * 启发式不可靠，故启动前拦下。判定为文本模式 → 报错并引导去模型提供区探测/切换。
- * 无 model 信息的节点跳过（由基础 R4/R5 负责报错，避免假阳性）。
+ * 文本工具模式可通过交互运行使用。无 model 信息的节点由基础校验规则报错。
  */
 export async function checkAgentsNativeCapable(
   ctx: ValidationContext,

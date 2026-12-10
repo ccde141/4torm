@@ -37,6 +37,7 @@ export function formatSeatDispatchActivity(
   if (!activity) return { label: t ? t('cyclone.dispatch.asyncRunning') : '异步任务执行中' };
   const elapsed = activity.elapsedSeconds ? ` · ${activity.elapsedSeconds}s` : '';
   if (activity.phase === 'llm-waiting') return { label: t ? t('cyclone.dispatch.waitingModel', { elapsed }) : `等待模型响应${elapsed}` };
+  if (activity.phase === 'reasoning') return { label: t ? t('chat.reasoning.active') : '思考中' };
   if (activity.phase === 'model-output') return { label: t ? t('cyclone.dispatch.modelOutput', { elapsed }) : `模型正在生成${elapsed}` };
   if (activity.phase === 'tool-preparing') {
     if (!t) return { label: `${activity.tool ? `正在准备 ${activity.tool} 参数` : '正在准备工具参数'}${elapsed}` };

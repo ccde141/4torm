@@ -134,6 +134,22 @@ test('stale image submission includes persisted external append', async () => {
   assert.equal(launched.at(-1)?.images?.[0]?.id, 'image-a');
 });
 
+test('reattached pictures reuse their ids in the same session and can require the full set', async () => {
+  const images = ['image-a', 'image-b'].map(id => ({ id, name: `${id}.png`, mimeType: 'image/png', size: 1 }));
+  const drafts = images.map(image => ({ ...image, key: `retained:${image.id}`,
+    source: { agentId: agent.id, sessionId: session.id } }));
+  const result = await submitMonsoonTurn({ agent, model: agent.model, sessionId: session.id, text: '一起对照',
+    drafts, requireAllImages: true, messages: [] }, ports({
+    uploadImage: async () => { throw new Error('stored images must not be uploaded again'); },
+    launch: turn => {
+      assert.deepEqual(turn.messages.at(-1)?.images, images);
+      assert.equal(turn.requireAllImages, true);
+      return true;
+    },
+  }));
+  assert.equal(result, 'launched');
+});
+
 test('a deleted or reassigned session rolls back the optimistic message and never launches', async () => {
   let rollbacks = 0;
   let launches = 0;

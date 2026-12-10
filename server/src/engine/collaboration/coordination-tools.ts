@@ -1,6 +1,6 @@
 import { frameworkError } from '../shared/framework-error.js';
 import {
-  COLLABORATION_FEATURES,
+  COLLABORATION_FEATURES, isCollaborationFeatureId,
   type AgentToolDefinition,
   type CollaborationContext,
   type CollaborationFeature,
@@ -35,8 +35,13 @@ const definitions: AgentToolDefinition[] = [{
   },
 }];
 
-export function coordinationToolDefinitions(): AgentToolDefinition[] {
-  return [...structuredClone(definitions), ...recordToolDefinitions()];
+export function coordinationToolDefinitions(features: readonly CollaborationFeature[] = COLLABORATION_FEATURES): AgentToolDefinition[] {
+  const tools = [...structuredClone(definitions), ...recordToolDefinitions()];
+  for (const tool of tools) {
+    const properties = tool.parameters.properties as Record<string, unknown>;
+    properties.feature = { type: 'string', enum: [...features] };
+  }
+  return tools;
 }
 
 export function isCoordinationTool(name: string): boolean {
@@ -73,7 +78,7 @@ function parseIdentity(value: unknown): {
 } {
   if (!isRecord(value)
     || Object.keys(value).some(key => !['feature', 'operationId', 'runId', 'timeoutMs'].includes(key))
-    || !isFeature(value.feature)) throw invalidInput();
+    || !isCollaborationFeatureId(value.feature)) throw invalidInput();
   const timeoutMs = parseTimeout(value.timeoutMs);
   return {
     feature: value.feature,
@@ -97,11 +102,6 @@ function identifier(value: unknown): string {
     throw invalidInput();
   }
   return value;
-}
-
-function isFeature(value: unknown): value is CollaborationFeature {
-  return typeof value === 'string'
-    && (COLLABORATION_FEATURES as readonly string[]).includes(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

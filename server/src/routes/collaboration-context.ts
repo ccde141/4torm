@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { frameworkError } from '../engine/shared/framework-error.js';
 import {
-  COLLABORATION_FEATURES, COLLABORATION_PERMISSIONS,
+  COLLABORATION_FEATURES, COLLABORATION_PERMISSIONS, isCollaborationFeatureId,
   type CollaborationContext, type CollaborationFeature,
   type CollaborationPermission,
 } from '../engine/collaboration/contracts.js';
@@ -49,7 +49,7 @@ function validPrincipal(value: HumanPrincipal): boolean {
   return typeof value.id === 'string'
     && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/.test(value.id)
     && Array.isArray(value.enabledFeatures)
-    && value.enabledFeatures.every(feature => COLLABORATION_FEATURES.includes(feature))
+    && value.enabledFeatures.every(isCollaborationFeatureId)
     && Array.isArray(value.permissions)
     && value.permissions.every(permission => COLLABORATION_PERMISSIONS.includes(permission));
 }

@@ -1,15 +1,10 @@
 /**
  * 信风 Agent 节点浮动对话窗口
  *
- * 参照季风会话形态复制解耦，独立演进。
- * 精简版：无会话列表、无 Agent 切换、无工具确认弹窗。
+ * 精简对话面板：无会话列表、无 Agent 切换、无工具确认弹窗。
  * 通过 React Portal 渲染到 body 层级（避免 xyflow z-index 冲突）。
- *
- * v2 变更：持久 SSE 连接替代单次 POST SSE。
- * 打开面板即建立 GET /chat/:nodeId/events 连接，
- * 信封/人类消息触发的 ReAct 均实时流式推送。
- *
- * 信风独立副本，可自主演进。
+ * 打开面板即建立 GET /chat/:nodeId/events 持久 SSE 连接，
+ * 信封与人类消息触发的 ReAct 均实时流式推送。
  */
 
 import { backendFetch } from '../../../lib/backend-client';
@@ -34,8 +29,12 @@ import { mergeNodeUserMessage } from './node-message-identity';
 import { appendNodeCompaction, nodeCompactionMarker, nodeContinuationAnswer } from './node-compaction';
 import { compactionActivity, reduceCompactionActivity, type CompactionActivity } from '../../../components/common/compaction-activity';
 import { pendingCompaction, type CompactionEvent } from '../compaction-events';
+import { draftSendOutcome, useComposerDraft } from '../workspace/composer-drafts';
 import type { ToolImageRef } from '../../../engine/tool-media';
 import type { CurrentInputEstimate, ModelRequestUsage } from '../../../lib/model-usage';
+import { finishNodeAnswer, nodeQuestionText, recordNodeToolBoundary } from './node-turn-display';
+import { getToolTarget } from '../../../lib/stream-feedback';
+import { advanceReplyFeedback, reportedReplyStart, type ReplyFeedback } from './reply-feedback';
 
 interface AgentChatWindowProps {
   nodeId: string;
@@ -52,7 +51,7 @@ interface AgentChatWindowProps {
 
 // ── SSE 连接事件类型 ───────────────────────────────────────────────
 
-type StreamEvent =
+type StreamEvent = (
   | { type: 'model-request'; request: ModelRequestUsage }
   | { type: 'connected'; busy: boolean }
   | { type: 'transport-disconnected'; message: string }
@@ -62,6 +61,8 @@ type StreamEvent =
   | { type: 'reasoning'; content: string }
   | { type: 'usage'; usage: ProviderUsage | null }
   | { type: 'tool-call'; tool: string; args: Record<string, unknown> }
+  | { type: 'tool-progress'; tool?: string; argumentChars: number }
+  | { type: 'heartbeat'; phase: 'llm-waiting' | 'tool-exec'; elapsed: number }
   | { type: 'tool-result'; tool: string; result: string; ok: boolean; toolImages?: ToolImageRef[]; meta?: { before?: string } }
   | { type: 'delegate-start'; task: string; delegateId: string }
   | { type: 'delegate-token'; delegateId: string; content: string }
@@ -78,25 +79,28 @@ type StreamEvent =
   | { type: 'done'; outcome?: 'completed' | 'stopped' | 'error' }
   | CompactionEvent
   | { type: 'compaction-notice'; message: string }
-  | { type: 'context-compacted'; messages: NodeHistoryMessage[] };
+  | { type: 'context-compacted'; messages: NodeHistoryMessage[] }
+) & { observedAt?: number };
 
 
 // ── 组件 ──────────────────────────────────────────────────────────
 
 export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, onClose, visible = true, sealed = false }: AgentChatWindowProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
+  const [motionBaseline, setMotionBaseline] = useState(0);
+  const [draft, setInput, beginSend, finishSend, draftSendState] = useComposerDraft(workflowId, executionId, nodeId, 'node');
+  const input = draft?.text ?? '';
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [compactionNotice, setCompactionNotice] = useState<string | null>(null);
   const [compaction, setCompaction] = useState<CompactionActivity>();
   const submittingRef = useRef(false);
-  const manualCompactionRef = useRef(false);
   // 当前轮来源：'human' 可自由停止；'envelope'/'contact' 只能暂停/续跑或停整个工作流
   const [roundSource, setRoundSource] = useState<'human' | 'envelope' | 'contact' | null>(null);
   // 已暂停（扣住信封、待续跑）
   const [paused, setPaused] = useState(false);
   const [activity, setActivity] = useState<AgentChatActivity>('idle');
+  const [replyFeedback, setReplyFeedback] = useState<ReplyFeedback>();
   const [usageDisplay, setUsageDisplay] = useState<ProviderUsageDisplay>();
   const [currentInput, setCurrentInput] = useState<{ scope: string; value?: CurrentInputEstimate }>();
   const usageScope = JSON.stringify([workflowId, executionId ?? null, nodeId]);
@@ -134,30 +138,27 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
     let snapshotController: AbortController | null = null;
     let transportIssue = false;
     const snapshotGate = createSnapshotGate<StreamEvent & { scope?: string; nodeId?: string; seq?: number }>();
-    const flushStreamFrame = () => {
-      if (streamFrameRef.current !== null) {
-        window.cancelAnimationFrame(streamFrameRef.current);
-        streamFrameRef.current = null;
-      }
+    const publishStreamFrame = () => {
       const current = streamRef.current;
       if (!current) return;
-      setMessages(prev => prev.map(message => message.id === current.id ? {
+      const { id, content, reasoningContent } = current;
+      setMessages(prev => prev.map(message => message.id === id ? {
         ...message,
-        content: current.content,
-        reasoningContent: current.reasoningContent || undefined,
+        content,
+        reasoningContent: reasoningContent || undefined,
       } : message));
+    };
+    const flushStreamFrame = () => {
+      if (streamFrameRef.current === null) return;
+      window.cancelAnimationFrame(streamFrameRef.current);
+      streamFrameRef.current = null;
+      publishStreamFrame();
     };
     const scheduleStreamFrame = () => {
       if (streamFrameRef.current !== null) return;
       streamFrameRef.current = window.requestAnimationFrame(() => {
         streamFrameRef.current = null;
-        const current = streamRef.current;
-        if (!current) return;
-        setMessages(prev => prev.map(message => message.id === current.id ? {
-          ...message,
-          content: current.content,
-          reasoningContent: current.reasoningContent || undefined,
-        } : message));
+        publishStreamFrame();
       });
     };
     const delegateBuffer = createDelegateFrameBuffer(
@@ -174,6 +175,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
     // 硬重置会话视图：executionId 变化（循环换圈）时清空上一圈残留，
     // 随后 /snapshot 会拉到新圈全新 runner 的干净历史（仅 system prompt）。
     setMessages([]);
+    setMotionBaseline(current => current + 1);
     setStreaming(false);
     setPaused(false);
     setRoundSource(null);
@@ -182,13 +184,15 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
     setCompactionNotice(null);
     setCompaction(undefined);
     submittingRef.current = false;
-    manualCompactionRef.current = false;
     setActivity('idle');
+    setReplyFeedback(undefined);
 
     // applyEvent：纯 reducer，回放与实时共用（不含 seq 去重）
-    const applyEvent = (ev: StreamEvent & { scope?: string; nodeId?: string }) => {
+    const applyEvent = (ev: StreamEvent & { scope?: string; nodeId?: string }, replayed = false) => {
       if (ev.scope && ev.nodeId && ev.nodeId !== nodeId) return;
       if (ev.type !== 'connected') statusRequestGateRef.current.advanceEvent();
+      const at = ev.observedAt ?? (replayed ? undefined : Date.now());
+      const show = (feedback: ReplyFeedback) => setReplyFeedback(current => advanceReplyFeedback(current, feedback));
       switch (ev.type) {
         case 'connected':
           // 统一 stream 的 connected 仅表示 SSE 通道建立。
@@ -200,6 +204,10 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           break;
         case 'model-request':
           updateUsage(ev);
+          if (ev.request.purpose === 'conversation' && ev.request.state === 'sent') {
+            setActivity('waiting');
+            setReplyFeedback({ phase: 'waiting', startedAt: ev.request.updatedAt });
+          }
           break;
 
         case 'round-start':
@@ -209,6 +217,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           setRoundSource(ev.source);
           setStreaming(true);
           setActivity('waiting');
+          setReplyFeedback({ phase: 'waiting', startedAt: ev.startedAt });
           if (ev.source === 'human') {
             setCompactionNotice(null);
             setCompaction(current => reduceCompactionActivity(current, { type: 'input-accepted' }));
@@ -259,6 +268,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         }
 
         case 'reasoning': {
+          if (ev.content) show({ phase: 'reasoning', startedAt: at });
           const cur = streamRef.current;
           if (!cur) {
             const id = nextId();
@@ -277,6 +287,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         }
 
         case 'token': {
+          if (ev.content) show({ phase: 'streaming', startedAt: at });
           const cur = streamRef.current;
           if (!cur) {
             const id = nextId();
@@ -293,19 +304,43 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
 
         case 'tool-call': {
           flushStreamFrame();
-          setActivity('tool');
+          const args = ev.args ?? {};
+          const question = nodeQuestionText(ev.tool, args);
+          setActivity(question ? 'responding' : 'tool');
+          setReplyFeedback(question ? undefined
+            : { phase: 'tool-exec', startedAt: at, tool: ev.tool, target: getToolTarget(args) });
           if (!streamRef.current) {
             const id = nextId();
             streamRef.current = { id, content: '', reasoningContent: '' };
             setMessages(previous => [...previous, { id, role: 'assistant', content: '', timestamp: new Date().toISOString() }]);
           }
           const placeholderId = streamRef.current.id;
-          setMessages(prev => appendToolStep(prev, placeholderId, ev.tool, ev.args || {}));
+          setMessages(prev => appendToolStep(prev, placeholderId, ev.tool, args).map(message =>
+            message.id === placeholderId && message.toolSteps?.length
+              ? recordNodeToolBoundary(message, message.toolSteps.length - 1) : message));
+          break;
+        }
+
+        case 'tool-progress':
+          setActivity('preparing');
+          show({ phase: 'tool-preparing', startedAt: at, ...(ev.tool ? { tool: ev.tool } : {}),
+            argumentChars: ev.argumentChars });
+          break;
+
+        case 'heartbeat': {
+          const phase = ev.phase === 'tool-exec' ? 'tool-exec' : 'waiting';
+          const startedAt = reportedReplyStart(at, ev.elapsed);
+          if (startedAt !== undefined) {
+            setReplyFeedback(current => current?.phase === phase
+              ? current.startedAt === undefined ? { ...current, startedAt } : current
+              : current);
+          }
           break;
         }
 
         case 'tool-result': {
           setActivity('waiting');
+          setReplyFeedback({ phase: 'waiting', copySeed: at });
           const placeholderId = streamRef.current?.id;
           setMessages(prev => {
             const before = ev.meta?.before;
@@ -319,6 +354,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         case 'delegate-start': {
           flushStreamFrame();
           setActivity('delegate');
+          setReplyFeedback({ phase: 'tool-exec', startedAt: at, tool: 'delegate', target: getToolTarget({ target: ev.task }) });
           const placeholderId = streamRef.current?.id;
           setMessages(prev => {
             const delMsg: ChatMessage = {
@@ -388,6 +424,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         case 'delegate-done':
           delegateBuffer.flush();
           setActivity('waiting');
+          setReplyFeedback({ phase: 'waiting', copySeed: at });
           setMessages(prev => {
             const msgs = [...prev];
             for (let i = msgs.length - 1; i >= 0; i--) {
@@ -407,6 +444,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         case 'contact-start': {
           flushStreamFrame();
           setActivity('contact');
+          setReplyFeedback({ phase: 'tool-exec', startedAt: at, tool: 'contact', target: getToolTarget({ target: ev.target }) });
           const placeholderId = streamRef.current?.id;
           setMessages(prev => {
             const contactMsg: ChatMessage = {
@@ -429,6 +467,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
 
         case 'contact-done':
           setActivity('waiting');
+          setReplyFeedback({ phase: 'waiting', copySeed: at });
           setMessages(prev => {
             const msgs = [...prev];
             for (let i = msgs.length - 1; i >= 0; i--) {
@@ -453,7 +492,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           }
           setMessages(prev => prev.map(m =>
             m.id === placeholderId
-              ? { ...m, content }
+              ? finishNodeAnswer(m, content)
               : m,
           ));
           break;
@@ -465,6 +504,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           setError(ev.message);
           setCompaction(current => reduceCompactionActivity(current, ev));
           setActivity('failed');
+          setReplyFeedback(undefined);
           break;
 
         case 'done':
@@ -474,13 +514,10 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           flushStreamFrame();
           streamRef.current = null;
           setStreaming(false);
+          setReplyFeedback(undefined);
           setRoundSource(null);
           setPaused(false);
           setActivity(current => current === 'failed' ? 'failed' : 'idle');
-          if (manualCompactionRef.current && ev.outcome === 'completed') {
-            setInput(current => current.trim() === '/compact' ? '' : current);
-          }
-          manualCompactionRef.current = false;
           setCompaction(current => {
             if (current?.phase !== 'running') return current;
             if (ev.outcome === 'stopped') return reduceCompactionActivity(current, { type: 'aborted' });
@@ -498,6 +535,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
           setCompaction(current => reduceCompactionActivity(current, { type: 'aborted' }));
           streamRef.current = null;
           setStreaming(false);
+          setReplyFeedback(undefined);
           setPaused(true);
           setActivity('idle');
           roundIdRef.current = null;
@@ -511,6 +549,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
       compactedContentRef.current = '';
       compactedIdsRef.current = new Set(projected.filter(message => message.type === 'compact-marker').map(message => message.id));
       setMessages(projected);
+      setMotionBaseline(current => current + 1);
     };
 
     const restoreSnapshot = (snap: NodeSnapshot<StreamEvent>) => {
@@ -531,11 +570,12 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
       const replay = shouldReplaySnapshotRound(snap);
       roundIdRef.current = replay ? snap.runId ?? null : null;
       setPaused(Boolean(snap.paused));
+      setReplyFeedback(undefined);
       if (replay) {
         setStreaming(true);
         setActivity('waiting');
         // Busy snapshots contain completed rounds; stable message IDs also reconcile older full snapshots.
-        for (const event of snap.roundLog) applyEvent(event);
+        for (const event of snap.roundLog) applyEvent(event, true);
       } else {
         setStreaming(false);
         setActivity('idle');
@@ -576,6 +616,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
         for (const event of snapshotGate.disconnect()) applyEvent(event);
         transportIssue = true;
         setError(ev.message);
+        setReplyFeedback(undefined);
         return;
       }
       if (ev.type === 'transport-reconnected') {
@@ -635,6 +676,7 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
       .then(s => {
         if (gate.shouldClearStreaming(ticket, s)) {
           setStreaming(false);
+          setReplyFeedback(undefined);
           streamRef.current = null;
         }
       })
@@ -648,35 +690,35 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
   const send = useCallback(async () => {
     const text = input.trim();
     if (!text || submittingRef.current || streaming || sealed || !executionId || compaction?.phase === 'running') return;
+    if (!beginSend?.(draft)) return;
     submittingRef.current = true;
     updateUsage({ type: 'start', operation: 'node' });
     const manual = text === '/compact';
-    manualCompactionRef.current = manual;
     const pending = manual ? pendingCompaction('compact') : undefined;
     if (pending) setCompaction(current => reduceCompactionActivity(current, pending));
     setError(null);
     const epoch = panelEpochRef.current;
     try {
       const receipt = await sendNodeMessage(executionId, nodeId, text);
+      finishSend?.(draft, receipt.accepted ? 'accepted' : 'unknown');
       if (epoch !== panelEpochRef.current) return;
       if (receipt.messageId && text !== '/compact') setMessages(previous => mergeNodeUserMessage(previous, {
         id: receipt.messageId!, role: 'user', content: text, timestamp: new Date().toISOString(),
       }));
-      if (!manual) setInput(current => current.trim() === text ? '' : current);
     }
     catch (cause) {
+      finishSend?.(draft, draftSendOutcome('node', cause));
       if (epoch !== panelEpochRef.current) return;
-      manualCompactionRef.current = false;
       updateUsage({ type: 'done', operation: 'node' });
       setError((cause as Error).message);
       if (pending) setCompaction(current => current?.id === pending.id
         ? reduceCompactionActivity(current, { ...pending, type: 'compact-failed',
           updatedAt: Date.now(), message: (cause as Error).message }) : current);
     } finally { if (epoch === panelEpochRef.current) submittingRef.current = false; }
-  }, [executionId, input, streaming, nodeId, sealed, compaction?.phase, updateUsage]);
+  }, [executionId, input, draft, beginSend, finishSend, streaming, nodeId, sealed, compaction?.phase, updateUsage]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       send();
     }
@@ -716,14 +758,16 @@ export function AgentChatWindow({ nodeId, nodeLabel, workflowId, executionId, on
 
   const isEnvelopeRound = roundSource === 'envelope' || roundSource === 'contact';
   return <AgentChatView visible={visible} sealed={sealed} paused={paused} streaming={streaming}
+    motionBaseline={motionBaseline} liveMessageId={streamRef.current?.id ?? null}
     mediaScope={executionId ? { feature: 'tradewind', workflowId, executionId, nodeId, kind: 'node' } : undefined}
-    isEnvelopeRound={isEnvelopeRound} activity={activity} nodeLabel={nodeLabel} messages={messages}
+    isEnvelopeRound={isEnvelopeRound} activity={activity} feedback={replyFeedback} nodeLabel={nodeLabel} messages={messages}
     latestUsage={latestUsage}
     currentInput={currentInput?.scope === usageScope ? currentInput.value : undefined}
     modelUsage={usageDisplay?.scope === usageScope ? usageDisplay.modelUsage : undefined}
     compactionNotice={compactionNotice}
     compaction={compaction}
-    error={error} input={input} messagesContainerRef={messagesContainerRef} messagesEndRef={messagesEndRef}
+    error={error} input={input} draftSendState={draftSendState}
+    messagesContainerRef={messagesContainerRef} messagesEndRef={messagesEndRef}
     onClose={onClose} onInput={setInput} onKeyDown={handleKeyDown} onSend={send} onStop={stop}
     onPauseRound={pauseRound} onResumeRound={resumeRound} onStopWorkflow={stopWorkflow} />;
 }
